@@ -787,8 +787,9 @@ void librpa_int::api::build_gw_sigma_for_task(
                                        opts.output_chi0_static == LIBRPA_SWITCH_ON;
     if (chi0_export_requested && !export_bare_chi0)
         global::lib_printf_root(
-            "Warning: output_chi0_rf/output_chi0_static are ignored for this task; "
-            "bare chi0 is exported only by task = rpa and task = g0w0\n");
+            "Warning: output_chi0_rf/output_chi0_static are ignored by this GW build "
+            "(QSGW, or G0W0 with crpa_enabled); bare chi0 is exported only by task = rpa "
+            "and by task = g0w0 without crpa_enabled\n");
     // Validate the static export grid before the expensive build.
     if (export_bare_chi0) prepare_ds_chi0_export(*pds, opts);
 
