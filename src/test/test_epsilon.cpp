@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <valarray>
 #include <vector>
 
 #include "../core/epsilon.h"
@@ -687,7 +688,8 @@ void test_dense_wc_real_ct_matches_complex_real_part(const MAJOR major = MAJOR::
     }
 }
 
-void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h)
+void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h,
+                                                   const bool share_input_storage = false)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0,
@@ -699,7 +701,8 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
 
     // A partial last slice on the owner and empty tiles on the other ranks.
     ArrayDesc desc(blacs_h);
-    desc.init(1, 4101, 1, 4101, 0, 0);
+    desc.init(65, 65, 65, 65, 0, 0);
+    const AtomicBasis basis_aux(std::vector<std::size_t>{65});
     const auto &q = pbc.klist.front();
     const auto &R = pbc.Rlist.front();
     const auto &freq = tfg.get_freq_nodes();
@@ -707,37 +710,55 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
     const auto &weights = tfg.get_costrans_f2t();
     std::map<double, std::map<Vector3_Order<double>, Matz>> input;
     std::map<double, std::map<Vector3_Order<double>, Matz>> real_input;
+    std::map<double, std::map<Vector3_Order<int>, Matd>> native_input;
+    std::vector<std::weak_ptr<std::valarray<double>>> native_storage;
+    Matd retained_frequency_tile;
     for (std::size_t i = 0; i < freq.size(); ++i)
     {
         Matz tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
         Matz real_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        Matd native_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
         for (std::size_t j = 0; j < tile.size(); ++j)
         {
             const double real = 0.1 * i + 0.001 * j;
             tile.ptr()[j] = {real, 0.02 * i * i - 0.0001 * j};
             real_tile.ptr()[j] = real;
+            native_tile.ptr()[j] = real;
         }
         input[freq[i]][q] = std::move(tile);
         real_input[freq[i]][q] = std::move(real_tile);
+        native_storage.emplace_back(native_tile.sptr());
+        if (share_input_storage && i == 0)
+            retained_frequency_tile = native_tile;
+        native_input[freq[i]][R] = std::move(native_tile);
     }
 
     const auto result = librpa_int::CT_FT_Wc_freq_q(
         librpa_int::global::mpi_comm_global_h, input, pbc, tfg, false);
     const auto real_result = librpa_int::CT_FT_Wc_freq_q_real(
         librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
+    const auto native_result = librpa_int::CT_Wc_gamma_real(
+        native_input, pbc, tfg, false, 0, -1, false, ".", desc, basis_aux);
     assert(input.size() == freq.size());
     assert(real_input.empty());
+    assert(native_input.empty());
     assert(result.size() == time.size());
     assert(real_result.size() == time.size());
+    assert(native_result.size() == time.size());
     for (std::size_t itau = 0; itau < time.size(); ++itau)
     {
         const auto &output = result.at(time[itau]).at(R);
         const auto &real_output = real_result.at(time[itau]).at(R);
+        const auto &native_output = native_result.at(time[itau]).at(R);
         assert(output.nr() == desc.m_loc());
         assert(output.nc() == desc.n_loc());
         assert(output.major() == MAJOR::ROW);
         assert(real_output.nr() == output.nr() && real_output.nc() == output.nc());
         assert(real_output.major() == output.major());
+        assert(native_output.nr() == output.nr() && native_output.nc() == output.nc());
+        assert(native_output.major() == output.major());
+        if (native_output.size() && !share_input_storage)
+            assert(native_storage[itau].lock() == native_output.sptr());
         for (std::size_t i = 0; i < output.size(); ++i)
         {
             std::complex<double> expected = 0.0;
@@ -745,8 +766,12 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
                 expected += weights(itau, ifreq) * input.at(freq[ifreq]).at(q).ptr()[i];
             assert_complex_close(output.ptr()[i], expected, 1e-12);
             assert(std::abs(real_output.ptr()[i] - expected.real()) < 1e-12);
+            assert(std::abs(native_output.ptr()[i] - expected.real()) < 1e-12);
         }
     }
+    if (share_input_storage)
+        for (std::size_t i = 0; i < retained_frequency_tile.size(); ++i)
+            assert(retained_frequency_tile.ptr()[i] == input.at(freq.front()).at(q).ptr()[i].real());
 }
 
 void test_compressed_wc_cosine_consumes_frequency_tiles()
@@ -1404,6 +1429,7 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
+        test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h, true);
         test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
