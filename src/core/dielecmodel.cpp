@@ -49,9 +49,9 @@ using RI::Tensor;
 using RI::Communicate_Tensors_Map_Judge::comm_map2;
 using RI::Communicate_Tensors_Map_Judge::comm_map2_first;
 
-bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
-    const ArrayDesc& desc, const ArrayDesc& rhs_desc,
-    bool allow_lu_fallback, std::complex<double>* backup)
+template <typename T>
+static bool solve_dielectric_system_impl(T* epsilon, T* rhs,
+    const ArrayDesc& desc, const ArrayDesc& rhs_desc, bool allow_lu_fallback, T* backup)
 {
     const int n = desc.m(), nrhs = rhs_desc.n();
     const std::size_t count = desc.m_loc() == 0 ? 0 : std::size_t(desc.lld()) * desc.n_loc();
@@ -107,6 +107,18 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
                         rhs, 1, 1, rhs_desc, info);
     require_success(collective_info(info), "LU solve");
     return false;
+}
+
+bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
+    const ArrayDesc& desc, const ArrayDesc& rhs_desc,
+    bool allow_lu_fallback, std::complex<double>* backup)
+{
+    return solve_dielectric_system_impl(epsilon, rhs, desc, rhs_desc, allow_lu_fallback, backup);
+}
+
+void solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc)
+{
+    solve_dielectric_system_impl<double>(epsilon, rhs, desc, desc, false, nullptr);
 }
 
 std::complex<double> compute_pi_det_blacs_2d(Matz &loc_piT, const ArrayDesc &arrdesc_pi, int *ipiv,

@@ -1038,12 +1038,17 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     for (const auto &[freq, q_wc] : expected)
         for (const auto &[q, reference] : q_wc)
         {
-            const auto &distributed = parallel.at(freq).at(q);
-            assert(distributed.major() == MAJOR::COL);
-            for (int i = 0; i != desc_aux.m_loc(); ++i)
-                for (int j = 0; j != desc_aux.n_loc(); ++j)
-                    compare(distributed(i, j),
-                            reference(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j)));
+            const auto compare_tile = [&](const auto &distributed) {
+                assert(distributed.major() == MAJOR::COL);
+                for (int i = 0; i != desc_aux.m_loc(); ++i)
+                    for (int j = 0; j != desc_aux.n_loc(); ++j)
+                        compare(distributed(i, j),
+                                reference(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j)));
+            };
+            if (parallel.real_q.empty())
+                compare_tile(parallel.complex_q.at(freq).at(q));
+            else
+                compare_tile(parallel.real_q.at(freq).at(q));
         }
     double max_error = 0.0;
     MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
@@ -1267,12 +1272,14 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         else
             for (int i = 0; i != n; ++i) expected_channels(i, i) -= 1.0;
         const auto expected = cut_root * eigenvectors * expected_channels * adjoint * cut_root;
-        const auto &result = actual.at(freq).at(pbc.klist[iq]);
+        const auto &q = pbc.klist[iq];
         double local_error = 0.0;
         for (int i = 0; i != desc_aux.m_loc(); ++i)
             for (int j = 0; j != desc_aux.n_loc(); ++j)
             {
-                const auto actual_value = result(i, j);
+                const auto actual_value = actual.real_q.empty()
+                    ? actual.complex_q.at(freq).at(q)(i, j)
+                    : std::complex<double>(actual.real_q.at(freq).at(q)(i, j));
                 const auto expected_value = expected(desc_aux.indx_l2g_r(i),
                                                      desc_aux.indx_l2g_c(j));
                 const double error = std::abs(actual_value - expected_value);
@@ -1341,7 +1348,8 @@ void verify_scalar_mixed_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filt
     for (const auto freq:grids.get_freq_nodes())
     {
         const auto expected=9.0*(1.0/(1.0-std::max(0.0,v)*response(freq))-1.0);
-        const auto &local=result.at(freq).at(q);
+        assert(result.complex_q.empty());
+        const auto &local=result.real_q.at(freq).at(q);
         for (size_t i=0;i<local.size();++i)
         {
             const double e=std::abs(local.ptr()[i]-expected);

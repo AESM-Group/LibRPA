@@ -37,6 +37,8 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
     const ArrayDesc& desc, const ArrayDesc& rhs_desc,
     bool allow_lu_fallback, std::complex<double>* backup = nullptr);
 
+void solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc);
+
 //! double-dispersion Havriliak-Negami model
 struct DoubleHavriliakNegami
 {

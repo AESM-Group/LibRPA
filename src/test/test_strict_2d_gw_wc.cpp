@@ -258,7 +258,7 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
     const auto actual =
         compute_Wc_freq_q(response, coulomb_blocks, wc_coulomb_blocks, threshold, true, 3, epsmac,
                                 &headwing, blacs_h, desc, false, ".",
-                                gpu, "scalapack", gpu ? "ddla" : "scalapack");
+                                gpu, "scalapack", gpu ? "ddla" : "scalapack").complex_q;
     assert(actual.size() == frequencies.size());
     double maximum_error = 0.;
     for (const auto &frequency : expected)

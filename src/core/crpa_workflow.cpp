@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <type_traits>
 
 #include "../io/global_io.h"
 #include "../math/utils_matrix_m_mpi.h"
@@ -155,10 +156,12 @@ atpair_k_cplx_mat_t copy_coulomb(const atpair_k_cplx_mat_t &input)
 
 }  // namespace
 
-ComplexMatrix contract_crpa_blacs(const ComplexMatrix &left_vertex,
-                                  const ComplexMatrix &right_vertex, const Matz &kernel,
-                                  const ArrayDesc &descriptor, int n_left, int n_right,
-                                  const MpiCommHandler &comm)
+template <typename T>
+static ComplexMatrix contract_crpa_blacs_impl(const ComplexMatrix &left_vertex,
+                                             const ComplexMatrix &right_vertex,
+                                             const matrix_m<T> &kernel,
+                                             const ArrayDesc &descriptor, int n_left,
+                                             int n_right, const MpiCommHandler &comm)
 {
     require_collectively(
         descriptor.initialized() && n_left > 0 && n_right > 0 &&
@@ -170,28 +173,63 @@ ComplexMatrix contract_crpa_blacs(const ComplexMatrix &left_vertex,
     bool valid = finite(left_vertex) && finite(right_vertex);
     for (int row = 0; row != kernel.nr(); ++row)
         for (int col = 0; col != kernel.nc(); ++col)
-            valid = valid && std::isfinite(kernel(row, col).real()) &&
-                    std::isfinite(kernel(row, col).imag());
+            valid = valid && std::isfinite(get_real(kernel(row, col))) &&
+                    std::isfinite(get_imag(kernel(row, col)));
     require_collectively(valid, comm, "cRPA: non-finite distributed contraction input");
     if (kernel.nr() && kernel.nc())
     {
-        ComplexMatrix left(left_vertex.nr, kernel.nr());
         ComplexMatrix right(right_vertex.nr, kernel.nc());
-        ComplexMatrix block(kernel.nr(), kernel.nc());
-        for (int row = 0; row != kernel.nr(); ++row)
-        {
-            for (int pair = 0; pair != left.nr; ++pair)
-                left(pair, row) = left_vertex(pair, descriptor.indx_l2g_r(row));
-            for (int col = 0; col != kernel.nc(); ++col) block(row, col) = kernel(row, col);
-        }
         for (int col = 0; col != kernel.nc(); ++col)
             for (int pair = 0; pair != right.nr; ++pair)
                 right(pair, col) = right_vertex(pair, descriptor.indx_l2g_c(col));
-        local = contract_rectangular_ordered_pair_vertex(left, block, right, n_left, n_right);
+        if constexpr (std::is_same_v<T, double>)
+        {
+            // Use the same conjugate-ba left vertex as the complex contraction.
+            // Re and Im of the vertex multiply the real kernel independently.
+            Matd left_real(left_vertex.nr, kernel.nr(), kernel.major());
+            Matd left_imag(left_vertex.nr, kernel.nr(), kernel.major());
+            for (int row = 0; row != kernel.nr(); ++row)
+            {
+                const int global_row = descriptor.indx_l2g_r(row);
+                for (int a = 0; a != n_left; ++a)
+                    for (int b = 0; b != n_left; ++b)
+                    {
+                        const auto value = left_vertex(b * n_left + a, global_row);
+                        left_real(a * n_left + b, row) = value.real();
+                        left_imag(a * n_left + b, row) = -value.imag();
+                    }
+            }
+            auto product_real = left_real * kernel;
+            auto product_imag = left_imag * kernel;
+            ComplexMatrix product(left_vertex.nr, kernel.nc());
+            for (int row = 0; row != product.nr; ++row)
+                for (int col = 0; col != product.nc; ++col)
+                    product(row, col) = {product_real(row, col), product_imag(row, col)};
+            local = product * transpose(right, false);
+        }
+        else
+        {
+            ComplexMatrix left(left_vertex.nr, kernel.nr());
+            ComplexMatrix block(kernel.nr(), kernel.nc());
+            for (int row = 0; row != kernel.nr(); ++row)
+            {
+                for (int pair = 0; pair != left.nr; ++pair)
+                    left(pair, row) = left_vertex(pair, descriptor.indx_l2g_r(row));
+                for (int col = 0; col != kernel.nc(); ++col) block(row, col) = kernel(row, col);
+            }
+            local = contract_rectangular_ordered_pair_vertex(left, block, right, n_left, n_right);
+        }
     }
     ComplexMatrix result(local.nr, local.nc);
     comm.allreduce(local.c, result.c, result.size, MPI_SUM);
     return result;
+}
+
+ComplexMatrix contract_crpa_blacs(const ComplexMatrix &left, const ComplexMatrix &right,
+                                  const Matz &kernel, const ArrayDesc &descriptor,
+                                  int n_left, int n_right, const MpiCommHandler &comm)
+{
+    return contract_crpa_blacs_impl(left, right, kernel, descriptor, n_left, n_right, comm);
 }
 
 CrpaPreparedModel prepare_crpa_model(const AtomicBasis &basis, const BasisConvention &convention,
@@ -448,7 +486,7 @@ CrpaScreenedResponse screen_crpa_response(CrpaContext &context, Chi0QMap respons
                                       ".", context.use_gpu_replace_scalapack,
                                       context.eigensolver_method, context.linear_algorithm);
     if (chi.qpoint_view().restore_mode == SymmetryQPointRestoreMode::FULL_CRYSTAL)
-        for (auto &[frequency, kernels] : wc)
+        for (auto &[frequency, kernels] : wc.complex_q)
         {
             const auto restored = restore_symmetry_dense_wq_map(kernels, chi.pbc, chi.qpoint_view(),
                                                                 chi.symmetry_context, basis, desc);
@@ -494,10 +532,16 @@ std::vector<std::vector<ComplexMatrix>> contract_crpa_interaction(
         {
             ComplexMatrix value(tensor.bare);
             for (const auto &q : chi.pbc.klist)
-                value += q_weight * contract_crpa_blacs(
-                                        vertices[tensor.spin_left][tensor.site_index].at(q),
-                                        vertices[tensor.spin_right][tensor.site_index].at(q),
-                                        screened_response.at(frequency).at(q), desc, n, n, comm);
+            {
+                const auto &left = vertices[tensor.spin_left][tensor.site_index].at(q);
+                const auto &right = vertices[tensor.spin_right][tensor.site_index].at(q);
+                if (screened_response.real_q.empty())
+                    value += q_weight * contract_crpa_blacs_impl(
+                        left, right, screened_response.complex_q.at(frequency).at(q), desc, n, n, comm);
+                else
+                    value += q_weight * contract_crpa_blacs_impl(
+                        left, right, screened_response.real_q.at(frequency).begin()->second, desc, n, n, comm);
+            }
             require_collectively(finite(value), comm, "cRPA: non-finite screened interaction");
             values.back().push_back(std::move(value));
         }

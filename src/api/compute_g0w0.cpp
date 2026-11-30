@@ -2,6 +2,7 @@
 #include "librpa_compute.h"
 
 // Standard C++ headers
+#include <type_traits>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -457,11 +458,11 @@ void write_sigc_matrices_KS_binary(librpa_int::Dataset &ds, const std::string &o
     profiler.stop("g0w0_export_sigc_KS");
 }
 
+template <typename T>
 std::map<double, librpa_int::atom_mapping<std::map<librpa_int::Vector3_Order<double>,
                                                    librpa_int::Matz>>::pair_t_old>
 collect_w_blacs_to_atom_pairs(
-    const std::map<double, std::map<librpa_int::Vector3_Order<double>, librpa_int::Matz>>
-        &Wc_freq_q,
+    const librpa_int::WcFreqQ<T> &Wc_freq_q,
     const librpa_int::AtomicBasis &basis_aux,
     const librpa_int::ArrayDesc &desc_abf,
     const librpa_int::MpiCommHandler &comm_h)
@@ -504,11 +505,11 @@ collect_w_blacs_to_atom_pairs(
         for (const auto &[q, Wc_blacs] : q_Wc)
         {
             const std::array<double, 3> qa{q.x, q.y, q.z};
-            std::map<int, std::map<int, Matz>> Wc_blocks;
+            std::map<int, std::map<int, matrix_m<T>>> Wc_blocks;
             map_block_to_IJ_storage_new(Wc_blocks, basis_aux, local_rows_by_atom,
                                         local_cols_by_atom, Wc_blacs, desc_abf, MAJOR::ROW);
 
-            std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<cplxdb>>>
+            std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>>
                 Wc_tensors;
             for (const auto &[iatom, jatom_Wc] : Wc_blocks)
             {
@@ -517,7 +518,7 @@ collect_w_blacs_to_atom_pairs(
                 {
                     const auto nj = basis_aux.get_atom_nb(jatom);
                     Wc_tensors[iatom][{jatom, qa}] =
-                        RI::Tensor<cplxdb>({ni, nj}, Wc_block.sptr());
+                        RI::Tensor<T>({ni, nj}, Wc_block.sptr());
                 }
             }
 
@@ -527,8 +528,17 @@ collect_w_blacs_to_atom_pairs(
             {
                 const auto ni = basis_aux.get_atom_nb(iatom);
                 const auto nj = basis_aux.get_atom_nb(jatom);
-                Wc_freq_q_atom_pair[freq][iatom][jatom][q] =
-                    Matz(ni, nj, Wc_collected.at(iatom).at({jatom, qa}).data, MAJOR::ROW);
+                const auto &data = Wc_collected.at(iatom).at({jatom, qa}).data;
+                auto &output = Wc_freq_q_atom_pair[freq][iatom][jatom][q];
+                if constexpr (std::is_same_v<T, double>)
+                {
+                    // The existing ABF unfolding consumes complex atom-pair blocks.
+                    output = Matz(ni, nj, MAJOR::ROW);
+                    for (std::size_t i = 0; i < output.size(); ++i)
+                        output.ptr()[i] = (*data)[i];
+                }
+                else
+                    output = Matz(ni, nj, data, MAJOR::ROW);
             }
         }
     }
@@ -881,19 +891,17 @@ void librpa_int::api::build_gw_sigma_for_task(
                                           opts.use_fullcoul_eps == LIBRPA_SWITCH_ON,
                                           opts.use_fullcoul_wc == LIBRPA_SWITCH_ON);
 
-    std::map<double, std::map<Vector3_Order<double>, librpa_int::matrix_m<std::complex<double>>>>
-        Wc_freq_q;
     const auto &wc_desc_abf = use_shrink_abfs ? pds->desc_abf_shrink : pds->desc_abf;
     const auto &coul_eps = opts.use_fullcoul_eps ? pds->vq : pds->vq_cut;
     auto &coul_wc = opts.use_fullcoul_wc ? pds->vq : pds->vq_cut;
-    // One Wc algorithm for every grid size; LaConnector selects local LAPACK
-    // on one host rank and preserves explicitly selected DDLA/ELPA backends.
-    Wc_freq_q = compute_Wc_freq_q(
+    std::map<double, std::map<Vector3_Order<int>, Matd>> Wc_gamma_freq_R;
+    auto Wc = compute_Wc_freq_q(
         chi0, coul_eps, coul_wc, opts.sqrt_coulomb_threshold,
-        opts.replace_w_head == LIBRPA_SWITCH_ON,
-        opts.option_dielect_func, epsmac_LF_imagfreq, pds->p_headwing.get(), pds->blacs_h,
-        wc_desc_abf, debug, opts.output_dir,
-        opts.use_gpu_replace_scalapack, opts.eigensolver_method, opts.linear_algorithm);
+        opts.replace_w_head == LIBRPA_SWITCH_ON, opts.option_dielect_func,
+        epsmac_LF_imagfreq, pds->p_headwing.get(), pds->blacs_h, wc_desc_abf,
+        debug, opts.output_dir, opts.use_gpu_replace_scalapack, opts.eigensolver_method,
+        opts.linear_algorithm);
+    auto &Wc_freq_q = Wc.complex_q;
 
     std::map<double, atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old>
         Wc_freq_q_atom_pair;
@@ -921,17 +929,39 @@ void librpa_int::api::build_gw_sigma_for_task(
         }
         profiler.start("collect_Wc_blacs_to_atom_pairs",
                        "Collect compressed Wc from BLACS to atom pairs");
-        Wc_freq_q_atom_pair =
-            collect_w_blacs_to_atom_pairs(Wc_freq_q, pds->basis_aux_shrink,
-                                          pds->desc_abf_shrink, pds->comm_h);
+        if (Wc.real_q.empty())
+            Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
+                Wc_freq_q, pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
+        else
+            Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
+                Wc.real_q, pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
         profiler.stop("collect_Wc_blacs_to_atom_pairs");
-
         Wc_freq_q.clear();
     }
+    else
+    {
+        const Vector3_Order<int> origin{0, 0, 0};
+        for (auto &[frequency, tiles] : Wc.real_q)
+            Wc_gamma_freq_R[frequency].emplace(origin, std::move(tiles.begin()->second));
+    }
+    Wc.real_q.clear();
+    const bool have_real_Wc = !Wc_gamma_freq_R.empty();
     profiler.stop("g0w0_wc");
 
     if (global::should_output(LIBRPA_VERBOSE_DEBUG))
     { // debug, check Wc
+        if (have_real_Wc)
+        {
+            const auto iq = pds->pbc.get_k_index_full(chi0.active_qpoints().front());
+            for (const auto &[freq, R_Wc] : Wc_gamma_freq_R)
+            {
+                const auto ifreq = chi0.tfg.get_freq_index(freq);
+                const auto name = "Wcfq_ifreq_" + std::to_string(ifreq)
+                                  + "_iq_" + std::to_string(iq) + ".csc";
+                const auto fn = librpa_int::path_as_directory(opts.output_dir) + name;
+                write_matrix_elsi_csc_parallel(fn, R_Wc.begin()->second, wc_desc_abf, 1e-15, true);
+            }
+        }
         for (const auto &[freq, q_Wc]: Wc_freq_q)
         {
             const int ifreq = chi0.tfg.get_freq_index(freq);
@@ -959,7 +989,8 @@ void librpa_int::api::build_gw_sigma_for_task(
         use_shrink_abfs
             ? &(pds->eigvecs_kpara_2d_ready() ? pds->desc_wfc_kb
                                               : pds->desc_wfc_kb_full)
-            : nullptr);
+            : nullptr,
+        have_real_Wc ? &Wc_gamma_freq_R : nullptr);
     profiler.stop("g0w0_sigc_IJ");
     release_free_mem();
 

@@ -70,19 +70,24 @@ void test_distributed_complex_contraction()
                 }
 }
 
-void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = false)
+void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = false,
+                                    bool gamma_only = false)
 {
     Dataset ds{MPI_COMM_WORLD};
     const std::size_t naux = negative_mode ? 2 : 1;
     ds.basis_wfc.set(std::vector<std::size_t>{2});
     ds.basis_aux.set(std::vector<std::size_t>{naux});
     const int nspins = spin_polarized ? 2 : 1;
-    ds.mf.set(nspins, 4, 2, 2, 1);
+    const int nk = gamma_only ? 1 : 4;
+    ds.mf.set(nspins, nk, 2, 2, 1);
     ds.mf.get_efermi() = 0;
     ds.pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
     const double pi = std::acos(-1.0);
-    ds.pbc.set_kgrids_kvec(4, 1, 1, {0, 0, 0, pi / 2, 0, 0, pi, 0, 0, -pi / 2, 0, 0});
-    ds.scfk_blacs_ctxt.init(KPointBlacsProcessShape(1, ds.comm_h.nprocs, true), MPI_COMM_WORLD, 4);
+    if (gamma_only)
+        ds.pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+    else
+        ds.pbc.set_kgrids_kvec(4, 1, 1, {0, 0, 0, pi / 2, 0, 0, pi, 0, 0, -pi / 2, 0, 0});
+    ds.scfk_blacs_ctxt.init(KPointBlacsProcessShape(1, ds.comm_h.nprocs, true), MPI_COMM_WORLD, nk);
     ds.desc_wfc_kb_full = ds.scfk_blacs_ctxt.create_array_desc(2, 2, 2, 2);
     ds.desc_abf.reset_handler(ds.blacs_h);
     ds.desc_abf.init_1b1p(naux, naux, 0, 0);
@@ -100,7 +105,7 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
         down_frame = std::make_unique<CorrelatedSubspace>(std::vector<SiteOrbitalGroup>{site},
                                                           ds.pbc.kfrac_list, ds.pbc.Rlist, 2, 2, 1);
     constexpr double down_angle = 0.31, down_gap = 1.6;
-    for (int k = 0; k < 4; ++k)
+    for (int k = 0; k < nk; ++k)
     {
         ComplexMatrix eigenvectors(2, 2), overlap(2, 2), trial(2, 1);
         eigenvectors.set_as_identity_matrix();
@@ -110,7 +115,7 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
         ds.mf.get_eigenvectors()[0][0][k] = eigenvectors;
         ds.mf.get_eigenvals()[0](k, 0) = -0.5;
         ds.mf.get_eigenvals()[0](k, 1) = 0.5;
-        ds.mf.get_weight()[0](k, 0) = spin_polarized ? 0.25 : 0.5;
+        ds.mf.get_weight()[0](k, 0) = (spin_polarized ? 1.0 : 2.0) / nk;
         ds.mf.get_weight()[0](k, 1) = 0;
         frame.set_S_k(k, overlap);
         frame.set_W_k(k, trial);
@@ -120,7 +125,7 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
             ds.mf.get_eigenvectors()[1][0][k] = eigenvectors;
             ds.mf.get_eigenvals()[1](k, 0) = -down_gap / 2;
             ds.mf.get_eigenvals()[1](k, 1) = down_gap / 2;
-            ds.mf.get_weight()[1](k, 0) = 0.25;
+            ds.mf.get_weight()[1](k, 0) = 1.0 / nk;
             ds.mf.get_weight()[1](k, 1) = 0;
             trial(0, 0) = std::cos(down_angle);
             trial(1, 0) = Complex(0, -std::sin(down_angle));
@@ -172,7 +177,7 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
     std::vector<CorrelatedSubspace*> frames{&frame};
     if (down_frame) frames.push_back(down_frame.get());
     const auto original_mf = ds.mf;
-    Chi0::BandSelection selection(nspins, std::vector<std::vector<double>>(4, {1, 0}));
+    Chi0::BandSelection selection(nspins, std::vector<std::vector<double>>(nk, {1, 0}));
     for (const bool all_bands : {false, true})
     {
         for (auto& spin : selection)
@@ -188,6 +193,12 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
         omp_set_num_threads(1);
         const auto repeated = compute_crpa_onsite(context, selection, frames);
         const auto full = build_crpa_total_response(context);
+        if (gamma_only)
+        {
+            const auto wc = screen_crpa_response(context, full);
+            if (!wc.complex_q.empty() || wc.real_q.size() != result.frequencies.size())
+                throw std::runtime_error("Gamma cRPA did not retain real Wc");
+        }
         auto resident_full = full;
         chi.swap_chi0_q(resident_full);
         auto incoming = selection;
@@ -247,7 +258,7 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
             }
         }
         for (int spin = 0; spin < nspins; ++spin)
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < nk; ++k)
             {
                 for (int band = 0; band < 2; ++band)
                 {
@@ -278,6 +289,7 @@ int main(int argc, char** argv)
     test_native_screening_pipeline(false);
     test_native_screening_pipeline(true);
     test_native_screening_pipeline(false, true);
+    test_native_screening_pipeline(false, false, true);
     global::finalize_global_io();
     global::finalize_global_mpi();
     MPI_Finalize();
