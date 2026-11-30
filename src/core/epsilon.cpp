@@ -11,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 
@@ -2235,6 +2236,14 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
 
     const auto &comm_h = blacs_h.comm_h();
 
+    const auto &active_qpoints = chi0.active_qpoints();
+    const auto &kfrac_list = chi0.pbc.kfrac_list;
+    const bool use_real_coulomb =
+        chi0.mf.get_n_spinor() == 1 && epsmac_LF_imagfreq.empty() &&
+        chi0.pbc.get_n_cells_bvk() == 1 &&
+        kfrac_list.size() == 1 && is_gamma_point(kfrac_list.front()) &&
+        active_qpoints.size() == 1 && is_gamma_point(active_qpoints.front());
+
     if (comm_h.myid == 0)
     {
         cout << "Calculating Wc using descriptor-based linear algebra" << endl;
@@ -2255,7 +2264,8 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
     const auto set_IJ_nabf_nabf = get_necessary_IJ_from_block_2D_sy('U', chi0.atbasis_abf, desc_nabf_nabf);
     const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
     // temp_block is used to collect data from IJ-pair data structure with comm_map2_first
-    auto temp_block = init_local_mat<complex<double>>(desc_nabf_nabf, MAJOR::COL);
+    auto temp_block = use_real_coulomb
+        ? Matz{} : init_local_mat<complex<double>>(desc_nabf_nabf, MAJOR::COL);
     // Below are the working arrays for matrix operations
     auto chi0_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coul_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
@@ -2335,11 +2345,8 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         map_loc_v[I].push_back(iI);
     }
 
-    const vector<Vector3_Order<double>> active_qpoints(chi0.active_qpoints().begin(),
-                                                       chi0.active_qpoints().end());
     const auto &qpts = active_qpoints;
     const auto &klist = chi0.pbc.klist;
-    const auto &kfrac_list = chi0.pbc.kfrac_list;
     const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
     const auto abf_layouts =
         chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
@@ -2462,54 +2469,68 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         // q-array for LibRI object
         std::array<double, 3> qa = {q.x, q.y, q.z};
 
-        // collect the block elements of truncated coulomb matrices first
-        // as we reuse coul_eigen_block to reduce memory usage
+        const auto gather_coulomb = [&](const auto &coulomb, const char *stage, bool truncated,
+                                        auto &transfer, auto &block) {
+            using T = std::decay_t<decltype(*block.ptr())>;
+            std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>> tensors;
+            if (truncated) profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
+            for (const auto &[I, rights] : coulomb)
+                for (const auto &[J, points] : rights)
+                {
+                    const auto &Vq = points.at(q);
+                    const auto n_mu = chi0.atbasis_abf.get_atom_nb(I);
+                    const auto n_nu = chi0.atbasis_abf.get_atom_nb(J);
+                    validate_coulomb_block_shape(stage, I, J, q, Vq, n_mu, n_nu);
+                    std::shared_ptr<std::valarray<T>> values;
+                    if constexpr (std::is_same_v<T, double>)
+                    {
+                        values = std::make_shared<std::valarray<double>>(Vq->size);
+                        for (std::size_t i = 0; i < Vq->size; ++i)
+                            (*values)[i] = Vq->c[i].real();
+                    }
+                    else
+                        values = std::make_shared<std::valarray<T>>(Vq->c, Vq->size);
+                    tensors[I][{J, qa}] = RI::Tensor<T>({n_mu, n_nu}, values);
+                }
+            if (truncated)
+            {
+                profiler.stop("epsilon_prepare_coulwc_sqrt_1");
+                profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
+            }
+            const auto received = comm_map2_first(comm_h.comm, tensors, s0_s1.first, s0_s1.second);
+            if (truncated)
+            {
+                profiler.stop("epsilon_prepare_coulwc_sqrt_2");
+                profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
+            }
+            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
+                transfer, desc_nabf_nabf, chi0.atbasis_abf, qa, true, T(1), received, MAJOR::ROW);
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, transfer.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                         block.ptr(), 1, 1, desc_nabf_nabf_opt.desc, blacs_h.ictxt);
+            if (truncated) profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+        };
+        const auto prepare_coulomb = [&](const auto &coulomb, const char *stage, bool truncated,
+                                         Matz &block) {
+            if (use_real_coulomb)
+            {
+                // The ordinary Gamma Coulomb eigensolver uses Re(V). Project
+                // before redistribution and hand off to its current interface.
+                auto transfer = init_local_mat<double>(desc_nabf_nabf, MAJOR::COL);
+                auto real_block = init_local_mat<double>(desc_nabf_nabf_opt, MAJOR::COL);
+                gather_coulomb(coulomb, stage, truncated, transfer, real_block);
+                for (std::size_t i = 0; i < real_block.size(); ++i)
+                    block.ptr()[i] = real_block.ptr()[i];
+            }
+            else
+                gather_coulomb(coulomb, stage, truncated, temp_block, block);
+        };
+        if (use_real_coulomb)
+            global::lib_printf_root("Collecting Gamma-only Coulomb blocks in real FP64\n");
+
         global::profiler.start("epsilon_prepare_coulwc_sqrt", "Prepare sqrt of truncated Coulomb");
         {
             size_t n_singular_coulwc;
-            // LibRI tensor for communication, release once done
-            std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<complex<double>>>> couleps_libri;
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
-
-            for (const auto& Mu_coulmat: coulmat_wc)
-            {
-                const auto Mu = Mu_coulmat.first;
-                for (const auto &Nu_coulmat : Mu_coulmat.second)
-                {
-                    const auto Nu = Nu_coulmat.first;
-                    const auto &Vq = coulmat_wc.at(Mu).at(Nu).at(q);
-                    const auto n_mu = chi0.atbasis_abf.get_atom_nb(Mu);
-                    const auto n_nu = chi0.atbasis_abf.get_atom_nb(Nu);
-                    validate_coulomb_block_shape("truncated Coulomb", Mu, Nu, q, Vq, n_mu, n_nu);
-                    std::valarray<complex<double>> Vq_va(Vq->c, Vq->size);
-                    auto pvq = std::make_shared<std::valarray<complex<double>>>();
-                    *pvq = Vq_va;
-                    couleps_libri[Mu][{Nu, qa}] = Tensor<complex<double>>({n_mu, n_nu}, pvq);
-                    // coulmat_wc.at(Mu).at(Nu).at(q).reset();
-                }
-            }
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
-
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
-            const auto IJq_coul = RI::Communicate_Tensors_Map_Judge::comm_map2_first(comm_h.comm, couleps_libri, s0_s1.first, s0_s1.second);
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
-
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
-            // for (const auto &IJ: set_IJ_nabf_nabf)
-            // {
-            //     const auto &I = IJ.first;
-            //     const auto &J = IJ.second;
-            //     collect_block_from_IJ_storage_syhe(
-            //         coulwc_block, desc_nabf_nabf, chi0.atbasis_abf, IJ.first,
-            //         IJ.second, true, CONE, IJq_coul.at(I).at({J, qa}).ptr(), MAJOR::ROW);
-            // }
-            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
-                temp_block, desc_nabf_nabf, chi0.atbasis_abf, qa, true, C_ONE, IJq_coul,
-                MAJOR::ROW);
-            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                          coulwc_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                          blacs_h.ictxt);
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+            prepare_coulomb(coulmat_wc, "truncated Coulomb", true, coulwc_block);
             global::profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
             if (is_gamma_point(q))
             {
@@ -2538,68 +2559,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                 global::profiler.get_cpu_time_last("epsilon_prepare_coulwc_sqrt"));
 
         global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
-        // collect the block elements of coulomb matrices
-        {
-            // LibRI tensor for communication, release once done
-            std::map<int,
-                     std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<complex<double>>>>
-                couleps_libri;
-            if (debug_output) ofs_myid << get_timestamp() << " Start build couleps_libri" << endl;
-
-            for (const auto& Mu_coulmat: coulmat_eps)
-            {
-                const auto Mu = Mu_coulmat.first;
-                for(const auto& Nu_coulmat : Mu_coulmat.second){
-                    const auto Nu = Nu_coulmat.first;
-                    const auto &Vq = coulmat_eps.at(Mu).at(Nu).at(q);
-                    const auto n_mu = chi0.atbasis_abf.get_atom_nb(Mu);
-                    const auto n_nu = chi0.atbasis_abf.get_atom_nb(Nu);
-                    validate_coulomb_block_shape("bare Coulomb", Mu, Nu, q, Vq, n_mu, n_nu);
-                    std::valarray<complex<double>> Vq_va(Vq->c, Vq->size);
-                    auto pvq = std::make_shared<std::valarray<complex<double>>>();
-                    *pvq = Vq_va;
-                    couleps_libri[Mu][{Nu, qa}] = Tensor<complex<double>>({n_mu, n_nu}, pvq);
-                }
-            }
-
-            if (debug_output) ofs_myid << get_timestamp() << " Done build couleps_libri" << endl;
-            // ofs_myid << "Couleps_libri" << endl << couleps_libri;
-            // if (couleps_libri.size() == 0)
-            //     throw std::logic_error("data at q-point not found in coulmat_eps");
-
-            // perform communication
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Start collect couleps_libri, targets" << endl;
-#ifdef LIBRPA_DEBUG
-            ofs_myid << set_IJ_nabf_nabf << endl;
-            ofs_myid << "Extended blocks" << endl;
-            ofs_myid << "atom 1: " << s0_s1.first << endl;
-            ofs_myid << "atom 2: " << s0_s1.second << endl;
-#endif
-            // ofs_myid << "Owned blocks\n";
-            // print_keys(ofs_myid, couleps_libri);
-            // comm_h.barrier();
-            const auto IJq_coul = RI::Communicate_Tensors_Map_Judge::comm_map2_first(comm_h.comm, couleps_libri, s0_s1.first, s0_s1.second);
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Done collect couleps_libri, collected blocks"
-                         << endl;
-
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Start construct couleps 2D block" << endl;
-            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
-                temp_block, desc_nabf_nabf, chi0.atbasis_abf, qa, true, C_ONE, IJq_coul,
-                MAJOR::ROW);
-            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                          coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                          blacs_h.ictxt);
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Done construct couleps 2D block" << endl;
-        }
-        // char fn[100];
-        // sprintf(fn, "couleps_iq_%d.mtx", iq);
-        // print_matrix_mm_file_parallel(fn, coul_block, desc_nabf_nabf);
-        // ofs_myid << str(coul_block);
-        // lib_printf("coul_block\n%s", str(coul_block).c_str());
+        prepare_coulomb(coulmat_eps, "bare Coulomb", false, coul_block);
 
         // Extract from V before power_hemat overwrites it with sqrt(V).
         std::vector<double> gamma_s_head;
@@ -2868,6 +2828,8 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         if (gamma_head_only && use_gpu_replace_scalapack)
             ddla::DDLA_CHECK(ddla::ddlaSynchronize(blacs_h.ddla_handle));
 #endif    
+        if (use_real_coulomb)
+            temp_block = init_local_mat<complex<double>>(desc_nabf_nabf, MAJOR::COL);
         for (const auto &freq : chi0.tfg.get_freq_nodes())
         {
             const auto ifreq = chi0.tfg.get_freq_index(freq);
