@@ -4156,6 +4156,61 @@ static dense_wc_freq_r_real_t FT_Wc_freq_q_real(
     return Wc_freq_R;
 }
 
+template <class T>
+static void CT_Wc_freq_R_into(
+    std::map<double, std::map<Vector3_Order<int>, matrix_m<T>>> &Wc_freq_R,
+    std::map<double, std::map<Vector3_Order<int>, matrix_m<T>>> &Wc_tau_R,
+    const PeriodicBoundaryData &pbc, const TFGrids &tfg)
+{
+    const auto &freq_nodes = tfg.get_freq_nodes();
+    const auto &time_nodes = tfg.get_time_nodes();
+    const auto &weights = tfg.get_costrans_f2t();
+    std::vector<const T *> frequency_tiles(freq_nodes.size());
+    std::vector<T *> time_tiles(time_nodes.size());
+    constexpr std::size_t tile_elements = 4096;
+
+    for (const auto &R : pbc.Rlist)
+    {
+        const auto &first_tile = Wc_freq_R.at(freq_nodes.front()).at(R);
+        for (std::size_t ifreq = 0; ifreq < freq_nodes.size(); ++ifreq)
+            frequency_tiles[ifreq] = Wc_freq_R.at(freq_nodes[ifreq]).at(R).ptr();
+        for (std::size_t itau = 0; itau < time_nodes.size(); ++itau)
+        {
+            auto &tile = Wc_tau_R[time_nodes[itau]].try_emplace(
+                R, first_tile.nr(), first_tile.nc(), first_tile.major()).first->second;
+            time_tiles[itau] = tile.ptr();
+        }
+
+        // Accumulate directly into the output over disjoint, cache-sized slices.
+        const auto size = first_tile.size();
+        const auto slices = ceil_div(size, tile_elements);
+        #pragma omp parallel for schedule(static) if(slices > 1)
+        for (std::size_t slice = 0; slice < slices; ++slice)
+        {
+            const auto begin = slice * tile_elements;
+            const auto end = begin + std::min(tile_elements, size - begin);
+            for (std::size_t itau = 0; itau < time_nodes.size(); ++itau)
+            {
+                auto *target = time_tiles[itau];
+                const auto *first = frequency_tiles.front();
+                const auto first_weight = weights(itau, 0);
+                for (std::size_t i = begin; i < end; ++i)
+                    target[i] = first_weight * first[i];
+
+                for (std::size_t ifreq = 1; ifreq < freq_nodes.size(); ++ifreq)
+                {
+                    const auto *source = frequency_tiles[ifreq];
+                    const auto weight = weights(itau, ifreq);
+                    for (std::size_t i = begin; i < end; ++i)
+                        target[i] += weight * source[i];
+                }
+            }
+        }
+        for (const auto freq : freq_nodes)
+            Wc_freq_R.at(freq).erase(R);
+    }
+}
+
 std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const MpiCommHandler &comm_h,
     std::map<double, std::map<Vector3_Order<double>, Matz>> &Wc_freq_q,
@@ -4273,15 +4328,18 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
         }
         global::profiler.stop("write_Wc_freq_R");
     }
-    // if (Params::debug)
-    // {
-    //     const auto &Wc = Wc_freq_R.at(tfg.get_freq_nodes()[0]).at(Rlist[0]);
-    //     std::stringstream ss;
-    //     ss << Params::output_dir << "Wc_freq_R"
-    //         << "_itau_" << std::setfill('0') << std::setw(5) << 0
-    //         << "_iR_" << std::setfill('0') << std::setw(5) << 0 << ".csc";
-    //     librpa_int::utils::write_matrix_elsi_csc_parallel(ss.str(), Wc, librpa_int::envs::array_desc_abf_global);
-    // }
+    if (!global::dev_opts.use_mixed_type_ddla || size == 0)
+    {
+        CT_Wc_freq_R_into(Wc_freq_R, Wc_tau_R, pbc, tfg);
+        librpa_int::global::lib_printf_root("Done converting Wc q,w -> R,t\n");
+        comm_h.barrier();
+        return Wc_tau_R;
+    }
+
+#ifndef LIBRPA_USE_DDLA
+    (void)mixed_cpu_owner;
+    throw LIBRPA_RUNTIME_ERROR("use_mixed_type_ddla requires LIBRPA_USE_DDLA");
+#else
     // Switch to [R][freq] mapping to allow release the intermediate data on-the-fly during inverse cosine transformation
     std::map<Vector3_Order<int>, std::map<double, Matz>> Wc_R_freq;
     for (auto &[freq, Wc_R]: Wc_freq_R)
@@ -4293,61 +4351,23 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     }
     Wc_freq_R.clear();
 
-    // Empty local tiles still need the time/R keys and the final collective barrier.
-    if (size == 0)
-    {
-        for (const auto &tau : tfg.get_time_nodes())
-            for (const auto &R : Rlist)
-                Wc_tau_R[tau][R] = Matz(nr, nc, major_orig);
-        Wc_R_freq.clear();
-        librpa_int::global::lib_printf_root("Done converting Wc q,w -> R,t\n");
-        comm_h.barrier();
-        return Wc_tau_R;
-    }
-
-    // initialize inverse consine tranform matrix.
-    const bool mixed_transform = global::dev_opts.use_mixed_type_ddla;
-    Matz coeff_f2t;
-    Matd real_coeff_f2t;
-#ifdef LIBRPA_USE_DDLA
-    // These batches stay on the host. Local GEMM performs no MPI, so an
-    // existing owning CPU grid can be borrowed without changing Wc ownership.
-    // Keep the previous self-grid fallback when the caller has no CPU handle.
+    // The mixed-DDLA path uses a rank-local host handle for the packed GEMM.
     std::unique_ptr<BlacsCtxtHandler> transform_grid;
-    ddla::DdlaHandle_t transform_handle = nullptr;
-    if (mixed_transform)
+    auto transform_handle = mixed_cpu_owner ? mixed_cpu_owner->ddla_cpu_handle : nullptr;
+    if (transform_handle == nullptr)
     {
-        if (mixed_cpu_owner != nullptr)
-            transform_handle = mixed_cpu_owner->ddla_cpu_handle;
-        if (transform_handle == nullptr)
-        {
-            transform_grid = std::make_unique<BlacsCtxtHandler>(MPI_COMM_SELF);
-            transform_grid->init();
-            transform_grid->set_grid(1, 1);
-            transform_grid->init_ddla_handle(ddla::DdlaBackend::CPU);
-            transform_handle = transform_grid->ddla_cpu_handle;
-        }
-        real_coeff_f2t = Matd(n_freq, n_freq, MAJOR::COL);
-        global::lib_printf_root("Experimental DDLA mixed FP64 host Wc cosine transform enabled\n");
+        transform_grid = std::make_unique<BlacsCtxtHandler>(MPI_COMM_SELF);
+        transform_grid->init();
+        transform_grid->set_grid(1, 1);
+        transform_grid->init_ddla_handle(ddla::DdlaBackend::CPU);
+        transform_handle = transform_grid->ddla_cpu_handle;
     }
-    else
-#else
-    (void)mixed_cpu_owner;
-    if (mixed_transform)
-        throw LIBRPA_RUNTIME_ERROR("use_mixed_type_ddla requires LIBRPA_USE_DDLA");
-#endif
-        coeff_f2t = Matz(n_freq, n_freq, MAJOR::COL);
+    global::lib_printf_root("Experimental DDLA mixed FP64 host Wc cosine transform enabled\n");
+
+    Matd real_coeff_f2t(n_freq, n_freq, MAJOR::COL);
     for (size_t itau = 0; itau < n_freq; itau++)
-    {
         for (size_t ifreq = 0; ifreq < n_freq; ifreq++)
-        {
-            if (mixed_transform)
-                real_coeff_f2t(ifreq, itau) = tfg.get_costrans_f2t()(itau, ifreq);
-            else
-                coeff_f2t(ifreq, itau) = {tfg.get_costrans_f2t()(itau, ifreq), 0.0};
-        }
-    }
-    // global::ofs_myid << coeff_f2t << std::endl;
+            real_coeff_f2t(ifreq, itau) = tfg.get_costrans_f2t()(itau, ifreq);
 
     // To balance performance and memory consumption, we divide basis x Rlist into batches as row indices.
     // Maximal 1GB per process for HPC usage ~ 4 R-vector with 16 frequency points for 1000x1000 matrix.
@@ -4419,16 +4439,9 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
             }
             // Transform
             global::profiler.start("wc_cosine_gemm", LIBRPA_VERBOSE_DEBUG);
-#ifdef LIBRPA_USE_DDLA
-            if (mixed_transform)
-                ddla::gemm(transform_handle, 'N', 'N', row_this, n_freq, n_freq,
-                           C_ONE, fmat.data(), row_max, real_coeff_f2t.ptr(), n_freq,
-                           C_ZERO, tmat.data(), row_max);
-            else
-#endif
-            LapackConnector::gemm_f('N', 'N', row_this, n_freq, n_freq,
-                                    C_ONE, fmat.data(), row_max, coeff_f2t.ptr(), n_freq,
-                                    C_ZERO, tmat.data(), row_max);
+            ddla::gemm(transform_handle, 'N', 'N', row_this, n_freq, n_freq,
+                       C_ONE, fmat.data(), row_max, real_coeff_f2t.ptr(), n_freq,
+                       C_ZERO, tmat.data(), row_max);
             global::profiler.stop("wc_cosine_gemm");
             // librpa_int::global::ofs_myid << tmat << endl;
 
@@ -4460,6 +4473,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     comm_h.barrier();
 
     return Wc_tau_R;
+#endif
 }
 
 std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
@@ -4475,141 +4489,12 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
     if (!tfg.has_time_grids())
         throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
 
-    const auto n_freq = tfg.get_n_grids();
-    const auto freq_nodes = tfg.get_freq_nodes();
-    const auto time_nodes = tfg.get_time_nodes();
-    const auto &Rlist = pbc.Rlist;
-    const auto n_k_points = pbc.get_n_cells_bvk();
-
     global::lib_printf_root("Converting Wc(q,w) -> real W(R,t)\n");
     comm_h.barrier();
     auto Wc_freq_R = FT_Wc_freq_q_real(comm_h, Wc_freq_q, pbc, qpoint_view,
                                        symmetry_context, atbasis_Wc, ad_Wc);
 
-    MAJOR major_orig = MAJOR::AUTO;
-    int nr = 0, nc = 0;
-    std::size_t size = 0;
-    for (const auto &[freq, map_R_mat] : Wc_freq_R)
-    {
-        if (!map_R_mat.empty())
-        {
-            const auto &mat = map_R_mat.begin()->second;
-            nr = mat.nr();
-            nc = mat.nc();
-            major_orig = mat.major();
-            size = mat.size();
-            break;
-        }
-    }
-    if (major_orig == MAJOR::AUTO)
-        throw LIBRPA_RUNTIME_ERROR("Dense real Wc cosine transform input has no matrices");
-
-    std::map<Vector3_Order<int>, std::map<double, Matd>> Wc_R_freq;
-    for (auto &[freq, Wc_R] : Wc_freq_R)
-        for (auto &[R, Wc] : Wc_R)
-            Wc_R_freq[R].emplace(freq, std::move(Wc));
-    Wc_freq_R.clear();
-
-    if (size == 0)
-    {
-        for (const auto &tau : time_nodes)
-            for (const auto &R : Rlist)
-                Wc_tau_R[tau][R] = Matd(nr, nc, major_orig);
-        Wc_R_freq.clear();
-        global::lib_printf_root("Done converting Wc q,w -> real R,t\n");
-        comm_h.barrier();
-        return Wc_tau_R;
-    }
-
-    Matd coeff_f2t(n_freq, n_freq, MAJOR::COL);
-    for (std::size_t itau = 0; itau != n_freq; ++itau)
-        for (std::size_t ifreq = 0; ifreq != n_freq; ++ifreq)
-            coeff_f2t(ifreq, itau) = tfg.get_costrans_f2t()(itau, ifreq);
-
-    const auto maxbytes_tmpmat = gbytes;
-    std::size_t size_batch_max = 0, n_data_batches = 0;
-    std::size_t n_r_batch_max = 0, n_r_batches = 0;
-    const auto n_r_batches_with_whole_size =
-        maxbytes_tmpmat / sizeof(double) / size / n_freq;
-    if (n_r_batches_with_whole_size < 1)
-    {
-        n_r_batch_max = 1;
-        n_r_batches = n_k_points;
-        size_batch_max = std::max<std::size_t>(
-            1, std::min(maxbytes_tmpmat / sizeof(double) / n_freq, size));
-        n_data_batches = ceil_div(size, size_batch_max);
-    }
-    else
-    {
-        size_batch_max = size;
-        n_data_batches = 1;
-        n_r_batch_max = std::min(
-            maxbytes_tmpmat / sizeof(double) / n_freq / size, as_size(n_k_points));
-        n_r_batches = ceil_div(as_size(n_k_points), n_r_batch_max);
-    }
-
-    const std::size_t row_max = size_batch_max * n_r_batch_max;
-    std::vector<double> fmat(row_max * n_freq);
-    std::vector<double> tmat(row_max * n_freq);
-
-    global::ofs_myid << "real size_batch_max/n_r_batch_max " << size_batch_max << " "
-                     << n_r_batch_max << std::endl;
-    global::ofs_myid << "real n_data_batches/n_r_batches " << n_data_batches << " "
-                     << n_r_batches << std::endl;
-    global::ofs_myid << "real row_max " << row_max << std::endl;
-
-    for (std::size_t i_r_batch = 0; i_r_batch != n_r_batches; ++i_r_batch)
-    {
-        const std::size_t disp_r = i_r_batch * n_r_batch_max;
-        const std::size_t n_r_this_batch =
-            std::min(n_r_batch_max, as_size(n_k_points) - disp_r);
-
-        for (std::size_t ir_this = 0; ir_this != n_r_this_batch; ++ir_this)
-        {
-            const auto &R = Rlist[disp_r + ir_this];
-            for (const auto &tau : time_nodes)
-                Wc_tau_R[tau][R] = Matd(nr, nc, major_orig);
-        }
-
-        for (std::size_t i_data_batch = 0; i_data_batch != n_data_batches; ++i_data_batch)
-        {
-            const std::size_t displ_data = i_data_batch * size_batch_max;
-            const std::size_t size_this_batch =
-                std::min(size_batch_max, size - displ_data);
-            const std::size_t row_this = size_this_batch * n_r_this_batch;
-
-            #pragma omp parallel for collapse(2) schedule(static)
-            for (std::size_t ir_this = 0; ir_this < n_r_this_batch; ++ir_this)
-            {
-                for (std::size_t ifreq = 0; ifreq < n_freq; ++ifreq)
-                {
-                    const auto &R = Rlist[disp_r + ir_this];
-                    const auto &mat = Wc_R_freq.at(R).at(freq_nodes[ifreq]);
-                    memcpy(fmat.data() + ifreq * row_max + ir_this * size_this_batch,
-                           mat.ptr() + displ_data, size_this_batch * sizeof(double));
-                }
-            }
-
-            LapackConnector::gemm_f('N', 'N', row_this, n_freq, n_freq,
-                                    1.0, fmat.data(), row_max, coeff_f2t.ptr(), n_freq,
-                                    0.0, tmat.data(), row_max);
-
-            #pragma omp parallel for collapse(2) schedule(static)
-            for (std::size_t itau = 0; itau < n_freq; ++itau)
-            {
-                for (std::size_t ir_this = 0; ir_this < n_r_this_batch; ++ir_this)
-                {
-                    const auto &R = Rlist[disp_r + ir_this];
-                    memcpy(Wc_tau_R.at(time_nodes[itau]).at(R).ptr() + displ_data,
-                           tmat.data() + itau * row_max + ir_this * size_this_batch,
-                           size_this_batch * sizeof(double));
-                }
-            }
-        }
-
-        for (std::size_t ir_this = 0; ir_this != n_r_this_batch; ++ir_this)
-            Wc_R_freq.erase(Rlist[disp_r + ir_this]);
-    }
+    CT_Wc_freq_R_into(Wc_freq_R, Wc_tau_R, pbc, tfg);
 
     global::lib_printf_root("Done converting Wc q,w -> real R,t\n");
     comm_h.barrier();

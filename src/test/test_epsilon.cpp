@@ -612,7 +612,7 @@ void test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(const BlacsCtxtHandl
     assert_dense_wq_rspace_maps_close(actual, expected);
 }
 
-void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_owner,
+void test_dense_wc_real_ct_matches_complex_real_part(const BlacsCtxtHandler &cpu_owner,
                                                    const MAJOR major = MAJOR::COL,
                                                    const bool empty_last_rank = false)
 {
@@ -644,12 +644,12 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
         }
     }
 
-    auto legacy_input = input;
+    auto complex_input = input;
     auto real_input = input;
     const bool saved_mixed = librpa_int::global::dev_opts.use_mixed_type_ddla;
     librpa_int::global::dev_opts.use_mixed_type_ddla = false;
-    const auto legacy = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, legacy_input, pbc, tfg, true,
+    const auto complex_result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, complex_input, pbc, tfg, true,
         false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &cpu_owner);
 #ifdef LIBRPA_USE_DDLA
     auto mixed_input = input;
@@ -657,7 +657,7 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
     const auto mixed = librpa_int::CT_FT_Wc_freq_q(
         librpa_int::global::mpi_comm_global_h, mixed_input, pbc, tfg, true);
     assert(mixed_input.empty());
-    assert_dense_wq_rspace_maps_close(mixed, legacy);
+    assert_dense_wq_rspace_maps_close(mixed, complex_result);
     const auto original_handle = cpu_owner.ddla_cpu_handle;
     assert(original_handle != nullptr);
     for (int repeat = 0; repeat != 2; ++repeat)
@@ -691,10 +691,10 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
     librpa_int::global::dev_opts.use_mixed_type_ddla = saved_mixed;
     const auto actual = librpa_int::CT_FT_Wc_freq_q_real(
         librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
-    assert(legacy_input.empty());
+    assert(complex_input.empty());
     assert(real_input.empty());
 
-    for (const auto &[tau, expected_Rs] : legacy)
+    for (const auto &[tau, expected_Rs] : complex_result)
     {
         assert(actual.count(tau) != 0);
         for (const auto &[R, expected] : expected_Rs)
@@ -705,6 +705,68 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
             assert(result.size() == expected.size());
             for (std::size_t i = 0; i != result.size(); ++i)
                 assert(std::abs(result.ptr()[i] - expected.ptr()[i].real()) < 1e-12);
+        }
+    }
+}
+
+void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0,
+                   0.0, 1.0, 0.0,
+                   0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(6);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+
+    // A partial last slice on the owner and empty tiles on the other ranks.
+    ArrayDesc desc(blacs_h);
+    desc.init(1, 4101, 1, 4101, 0, 0);
+    const auto &q = pbc.klist.front();
+    const auto &R = pbc.Rlist.front();
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &time = tfg.get_time_nodes();
+    const auto &weights = tfg.get_costrans_f2t();
+    std::map<double, std::map<Vector3_Order<double>, Matz>> input;
+    std::map<double, std::map<Vector3_Order<double>, Matz>> real_input;
+    for (std::size_t i = 0; i < freq.size(); ++i)
+    {
+        Matz tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        Matz real_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        for (std::size_t j = 0; j < tile.size(); ++j)
+        {
+            const double real = 0.1 * i + 0.001 * j;
+            tile.ptr()[j] = {real, 0.02 * i * i - 0.0001 * j};
+            real_tile.ptr()[j] = real;
+        }
+        input[freq[i]][q] = std::move(tile);
+        real_input[freq[i]][q] = std::move(real_tile);
+    }
+
+    const auto result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, input, pbc, tfg, false);
+    const auto real_result = librpa_int::CT_FT_Wc_freq_q_real(
+        librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
+    assert(input.size() == freq.size());
+    assert(real_input.empty());
+    assert(result.size() == time.size());
+    assert(real_result.size() == time.size());
+    for (std::size_t itau = 0; itau < time.size(); ++itau)
+    {
+        const auto &output = result.at(time[itau]).at(R);
+        const auto &real_output = real_result.at(time[itau]).at(R);
+        assert(output.nr() == desc.m_loc());
+        assert(output.nc() == desc.n_loc());
+        assert(output.major() == MAJOR::ROW);
+        assert(real_output.nr() == output.nr() && real_output.nc() == output.nc());
+        assert(real_output.major() == output.major());
+        for (std::size_t i = 0; i < output.size(); ++i)
+        {
+            std::complex<double> expected = 0.0;
+            for (std::size_t ifreq = 0; ifreq < freq.size(); ++ifreq)
+                expected += weights(itau, ifreq) * input.at(freq[ifreq]).at(q).ptr()[i];
+            assert_complex_close(output.ptr()[i], expected, 1e-12);
+            assert(std::abs(real_output.ptr()[i] - expected.real()) < 1e-12);
         }
     }
 }
@@ -1236,9 +1298,10 @@ int main(int argc, char *argv[])
 #ifdef LIBRPA_USE_DDLA
         blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
 #endif
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h);
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h, MAJOR::ROW);
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h, MAJOR::COL, true);
+        test_dense_wc_real_ct_matches_complex_real_part(blacs_h);
+        test_dense_wc_real_ct_matches_complex_real_part(blacs_h, MAJOR::ROW);
+        test_dense_wc_real_ct_matches_complex_real_part(blacs_h, MAJOR::COL, true);
+        test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
         test_wc_layout(blacs_h, "scalapack");
