@@ -2269,14 +2269,16 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
     // Below are the working arrays for matrix operations
     auto chi0_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coul_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
-    auto coul_eigen_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
+    // The ordinary real path needs complex eigenvector storage only for
+    // cached Coulomb factors used by the existing mixed-type products.
+    auto coul_eigen_block = use_real_coulomb && !global::dev_opts.use_mixed_type_ddla
+        ? Matz{} : init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coul_chi0_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coulwc_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
 
     std::complex<double>* chi0_block_ptr = chi0_block.ptr();
     std::complex<double>* coul_block_ptr = coul_block.ptr();
     std::complex<double>* coul_chi0_block_ptr = coul_chi0_block.ptr();
-    std::complex<double>* coul_eigen_block_ptr = coul_eigen_block.ptr();
     std::complex<double>* coulwc_block_ptr = coulwc_block.ptr();
     const size_t power_local_count = std::max<size_t>(1, as_size(desc_nabf_nabf_opt.lld()) *
                                                             desc_nabf_nabf_opt.n_loc());
@@ -2509,28 +2511,44 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                                          block.ptr(), 1, 1, desc_nabf_nabf_opt.desc, blacs_h.ictxt);
             if (truncated) profiler.stop("epsilon_prepare_coulwc_sqrt_3");
         };
-        const auto prepare_coulomb = [&](const auto &coulomb, const char *stage, bool truncated,
-                                         Matz &block) {
-            if (use_real_coulomb)
+        const auto prepare_real_coulomb_root = [&](const auto &coulomb, const char *stage,
+                                                   bool truncated, Matz &block, double *mixed_factor) {
+            auto real_block = init_local_mat<double>(desc_nabf_nabf_opt, MAJOR::COL);
             {
-                // The ordinary Gamma Coulomb eigensolver uses Re(V). Project
-                // before redistribution and hand off to its current interface.
                 auto transfer = init_local_mat<double>(desc_nabf_nabf, MAJOR::COL);
-                auto real_block = init_local_mat<double>(desc_nabf_nabf_opt, MAJOR::COL);
                 gather_coulomb(coulomb, stage, truncated, transfer, real_block);
-                for (std::size_t i = 0; i < real_block.size(); ++i)
-                    block.ptr()[i] = real_block.ptr()[i];
             }
-            else
-                gather_coulomb(coulomb, stage, truncated, temp_block, block);
+
+            auto eigenvectors = init_local_mat<double>(desc_nabf_nabf_opt, MAJOR::COL);
+            // Reuse the existing Gamma power workspace on the GPU.
+            auto *device_vectors = use_gpu_replace_scalapack
+                ? reinterpret_cast<double*>(chi0_block_ptr) : nullptr;
+            auto *device_matrix = device_vectors ? device_vectors + power_local_count : nullptr;
+            auto *device_scaled = use_gpu_replace_scalapack
+                ? reinterpret_cast<double*>(coul_chi0_block_ptr) : nullptr;
+            if (truncated) profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
+            LaConnector::sqrt_symmetric_la(real_block, eigenvectors, desc_nabf_nabf_opt,
+                eigenvalues.c, sqrt_coulomb_threshold, use_gpu_replace_scalapack,
+                eigensolver_method, device_matrix, device_vectors, device_scaled);
+            if (truncated) profiler.stop("epsilon_prepare_coulwc_sqrt_4");
+
+            // Hand the powered factors to the existing screening interface.
+            for (std::size_t i = 0; i < real_block.size(); ++i)
+                block.ptr()[i] = real_block.ptr()[i];
+            if (mixed_factor)
+                std::copy_n(real_block.ptr(), real_block.size(), mixed_factor);
         };
         if (use_real_coulomb)
-            global::lib_printf_root("Collecting Gamma-only Coulomb blocks in real FP64\n");
+            global::lib_printf_root("Preparing Gamma-only Coulomb square roots in real FP64\n");
 
         global::profiler.start("epsilon_prepare_coulwc_sqrt", "Prepare sqrt of truncated Coulomb");
+        if (use_real_coulomb)
+            prepare_real_coulomb_root(coulmat_wc, "truncated Coulomb", true, coulwc_block,
+                                      real_coulwc_host);
+        else
         {
             size_t n_singular_coulwc;
-            prepare_coulomb(coulmat_wc, "truncated Coulomb", true, coulwc_block);
+            gather_coulomb(coulmat_wc, "truncated Coulomb", true, temp_block, coulwc_block);
             global::profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
             if (is_gamma_point(q))
             {
@@ -2559,7 +2577,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                 global::profiler.get_cpu_time_last("epsilon_prepare_coulwc_sqrt"));
 
         global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
-        prepare_coulomb(coulmat_eps, "bare Coulomb", false, coul_block);
+        if (use_real_coulomb)
+            prepare_real_coulomb_root(coulmat_eps, "bare Coulomb", false, coul_block,
+                                      real_coul_host);
+        else
+            gather_coulomb(coulmat_eps, "bare Coulomb", false, temp_block, coul_block);
 
         // Extract from V before power_hemat overwrites it with sqrt(V).
         std::vector<double> gamma_s_head;
@@ -2567,10 +2589,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
             (gamma_full_headwing && option_dielect_func == 53))
             gamma_s_head = compute_gamma_s_head_vector(
                 chi0.atbasis_abf, coul_block, &desc_nabf_nabf_opt);
-        size_t n_singular;
+        // The filtered basis is used only by the legacy head/wing paths.
+        size_t n_singular = 0;
         if (debug_output) ofs_myid << get_timestamp() << " Start power hemat couleps\n";
         matrix_m<std::complex<double>> sqrtveig_blacs;
-        if (is_gamma_point(q))
+        if (!use_real_coulomb && gamma_point)
         {
             // The real path preserves descending Coulomb eigenvalues.
             // leads to sub-meV difference
@@ -2584,7 +2607,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                 use_gpu_replace_scalapack ? (double*)coul_chi0_block_ptr : nullptr,
                 real_coul_host);
         }
-        else
+        else if (!use_real_coulomb)
         {
             sqrtveig_blacs = LaConnector::power_hemat_la(
                 coul_block, desc_nabf_nabf_opt, coul_eigen_block, desc_nabf_nabf_opt,
@@ -2817,7 +2840,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                         std::sqrt(std::max(0.0, eigenvalues.c[i]));
             }
         }
-        sqrtveig_blacs.clear();
+        if (!use_real_coulomb) sqrtveig_blacs.clear();
         global::profiler.stop("epsilon_prepare_couleps_sqrt");
         librpa_int::global::lib_printf_root("Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): %f %f\n",
                 global::profiler.get_wall_time_last("epsilon_prepare_couleps_sqrt"),

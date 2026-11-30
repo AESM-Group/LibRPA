@@ -650,6 +650,12 @@ matrix_m<std::complex<T>> power_hemat_la_real(
     const std::string& method = "scalapack", T* d_A = nullptr,
     T* d_Z = nullptr, T* d_scaled = nullptr, T* real_output = nullptr);
 
+// In-place square root of a real symmetric matrix using the caller's layout.
+void sqrt_symmetric_la(Matd& A, Matd& eigenvectors, const ArrayDesc& desc,
+                       double* eigenvalues, double threshold, bool gpu,
+                       const std::string& method, double* d_A = nullptr,
+                       double* d_Z = nullptr, double* d_scaled = nullptr);
+
 }  // namespace LaConnector
 
 }  // namespace librpa_int
