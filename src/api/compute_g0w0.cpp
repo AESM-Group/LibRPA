@@ -462,7 +462,7 @@ template <typename T>
 std::map<double, librpa_int::atom_mapping<std::map<librpa_int::Vector3_Order<double>,
                                                    librpa_int::Matz>>::pair_t_old>
 collect_w_blacs_to_atom_pairs(
-    const librpa_int::WcFreqQ<T> &Wc_freq_q,
+    librpa_int::WcFreqQ<T> &&Wc_freq_q,
     const librpa_int::AtomicBasis &basis_aux,
     const librpa_int::ArrayDesc &desc_abf,
     const librpa_int::MpiCommHandler &comm_h)
@@ -500,14 +500,17 @@ collect_w_blacs_to_atom_pairs(
 
     std::map<double, atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old>
         Wc_freq_q_atom_pair;
-    for (const auto &[freq, q_Wc] : Wc_freq_q)
+    for (auto &[freq, q_Wc] : Wc_freq_q)
     {
-        for (const auto &[q, Wc_blacs] : q_Wc)
+        for (auto tile = q_Wc.begin(); tile != q_Wc.end();)
         {
+            const auto q = tile->first;
             const std::array<double, 3> qa{q.x, q.y, q.z};
             std::map<int, std::map<int, matrix_m<T>>> Wc_blocks;
             map_block_to_IJ_storage_new(Wc_blocks, basis_aux, local_rows_by_atom,
-                                        local_cols_by_atom, Wc_blacs, desc_abf, MAJOR::ROW);
+                                        local_cols_by_atom, tile->second, desc_abf, MAJOR::ROW);
+            // The atom-pair blocks own their entries after the local copy.
+            tile = q_Wc.erase(tile);
 
             std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>>
                 Wc_tensors;
@@ -931,10 +934,10 @@ void librpa_int::api::build_gw_sigma_for_task(
                        "Collect compressed Wc from BLACS to atom pairs");
         if (Wc.real_q.empty())
             Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
-                Wc_freq_q, pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
+                std::move(Wc_freq_q), pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
         else
             Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
-                Wc.real_q, pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
+                std::move(Wc.real_q), pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
         profiler.stop("collect_Wc_blacs_to_atom_pairs");
         Wc_freq_q.clear();
     }
