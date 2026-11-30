@@ -141,7 +141,11 @@ static void test_real_matrix_with_complex_csc_encoding(MAJOR major)
     const int remove_result = std::remove(filename);
     assert(remove_result == 0);
 
-    assert(header[2] == 1 && header[3] == n && header[5] == nnz);
+    constexpr int64_t unset = -910910;
+    const std::array<int64_t, 16> expected_header{
+        170915, unset, 1, n, 0, nnz, unset, unset,
+        unset, unset, unset, unset, unset, unset, unset, unset};
+    assert(header == expected_header);
     assert(column_starts[0] == 1);
     int i = 0;
     for (int col = 1; col < n; ++col)

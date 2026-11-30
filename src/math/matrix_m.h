@@ -3,6 +3,7 @@
  * @brief implementing a matrix template class with support of column-major or row-major style
  */
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -1328,9 +1329,15 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
     // cout << colptr[nc] << " " << nnz + 1 << endl;
     assert (colptr[nc] == int64_t(nnz + 1));
 
+    // ELSI FILE_VERSION and UNSET for the CSC header.
+    constexpr int64_t elsi_file_version = 170915;
+    constexpr int64_t elsi_unset = -910910;
     int64_t header[16];
+    std::fill_n(header, 16, elsi_unset);
+    header[0] = elsi_file_version;
     header[2] = (is_complex<T>() || complex_output) ? 1 : 0;
     header[3] = nr;
+    header[4] = 0; // Use the ELSI default electron count for matrix dumps.
     header[5] = nnz;
 
     std::ofstream wf;
