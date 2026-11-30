@@ -1,3 +1,8 @@
+#include <array>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
 #include "../math/matrix_m.h"
 #include "testutils.h"
 
@@ -85,6 +90,71 @@ static void test_conjugate()
     assert(m == m_conj_ref);
 }
 
+static void test_real_matrix_with_complex_market_encoding()
+{
+    const Matd matrix({{0.25, -2.0}, {0.0, 4.0}}, MAJOR::ROW);
+    std::stringstream output;
+    print_matrix_mm(matrix, output, "", 0.5, true, true);
+
+    std::string line;
+    std::getline(output, line);
+    assert(line == "%%MatrixMarket matrix coordinate complex general");
+    std::getline(output, line);
+    assert(line == "%");
+    int rows = 0, cols = 0, nnz = 0;
+    output >> rows >> cols >> nnz;
+    assert(output && rows == 2 && cols == 2 && nnz == 2);
+    for (int i = 0; i < nnz; ++i)
+    {
+        int row = 0, col = 0;
+        double real = 0.0, imag = 1.0;
+        output >> row >> col >> real >> imag;
+        assert(output && row == i + 1 && col == 2 && real == matrix(i, 1) && imag == 0.0);
+    }
+    assert((output >> std::ws).eof());
+}
+
+static void test_real_matrix_with_complex_csc_encoding()
+{
+    constexpr int n = 17;
+    constexpr int nnz = n * (n - 1); // More than one batch of 256 entries.
+    Matd matrix(n, n, MAJOR::COL);
+    matrix.zero_out();
+    for (int col = 1; col < n; ++col)
+        for (int row = 0; row < n; ++row)
+            matrix(row, col) = -100.0 * (col + 1) - row;
+
+    const char *filename = "test_matrix_m_complex_encoding.csc";
+    write_matrix_elsi_csc(matrix, filename, 1e-15, true);
+    std::ifstream input(filename, std::ios::binary);
+    std::array<int64_t, 16> header{};
+    std::array<int64_t, n> column_starts{};
+    std::array<int32_t, nnz> rows{};
+    std::array<double, 2 * nnz> values{};
+    input.read(reinterpret_cast<char *>(header.data()), sizeof(header));
+    input.read(reinterpret_cast<char *>(column_starts.data()), sizeof(column_starts));
+    input.read(reinterpret_cast<char *>(rows.data()), sizeof(rows));
+    input.read(reinterpret_cast<char *>(values.data()), sizeof(values));
+    assert(input && input.peek() == std::char_traits<char>::eof());
+    input.close();
+    const int remove_result = std::remove(filename);
+    assert(remove_result == 0);
+
+    assert(header[2] == 1 && header[3] == n && header[5] == nnz);
+    assert(column_starts[0] == 1);
+    for (int col = 1; col < n; ++col)
+    {
+        const int offset = n * (col - 1);
+        assert(column_starts[col] == offset + 1);
+        for (int row = 0; row < n; ++row)
+        {
+            const int i = offset + row;
+            assert(rows[i] == row + 1);
+            assert(values[2 * i] == matrix(row, col) && values[2 * i + 1] == 0.0);
+        }
+    }
+}
+
 int main (int argc, char *argv[])
 {
     test_constuctor();
@@ -92,5 +162,7 @@ int main (int argc, char *argv[])
     test_minmax();
     test_power_hemat();
     test_conjugate();
+    test_real_matrix_with_complex_market_encoding();
+    test_real_matrix_with_complex_csc_encoding();
     return 0;
 }
