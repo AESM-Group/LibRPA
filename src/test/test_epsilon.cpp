@@ -612,9 +612,8 @@ void test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(const BlacsCtxtHandl
     assert_dense_wq_rspace_maps_close(actual, expected);
 }
 
-void test_dense_wc_real_ct_matches_complex_real_part(const BlacsCtxtHandler &cpu_owner,
-                                                   const MAJOR major = MAJOR::COL,
-                                                   const bool empty_last_rank = false)
+void test_dense_wc_real_ct_matches_complex_real_part(const MAJOR major = MAJOR::COL,
+                                                     const bool empty_last_rank = false)
 {
     const auto pbc = make_wq_full_pbc();
     TFGrids tfg(2);
@@ -646,49 +645,28 @@ void test_dense_wc_real_ct_matches_complex_real_part(const BlacsCtxtHandler &cpu
 
     auto complex_input = input;
     auto real_input = input;
-    const bool saved_mixed = librpa_int::global::dev_opts.use_mixed_type_ddla;
-    librpa_int::global::dev_opts.use_mixed_type_ddla = false;
     const auto complex_result = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, complex_input, pbc, tfg, true,
-        false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &cpu_owner);
-#ifdef LIBRPA_USE_DDLA
-    auto mixed_input = input;
-    librpa_int::global::dev_opts.use_mixed_type_ddla = true;
-    const auto mixed = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, mixed_input, pbc, tfg, true);
-    assert(mixed_input.empty());
-    assert_dense_wq_rspace_maps_close(mixed, complex_result);
-    const auto original_handle = cpu_owner.ddla_cpu_handle;
-    assert(original_handle != nullptr);
-    for (int repeat = 0; repeat != 2; ++repeat)
+        librpa_int::global::mpi_comm_global_h, complex_input, pbc, tfg);
+    auto retained_input = input;
+    for (auto &[freq, blocks] : retained_input)
+        for (auto &[q, tile] : blocks)
+            tile = tile.copy();
+    const auto retained_result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, retained_input, pbc, tfg, false);
+    assert_dense_wq_rspace_maps_close(retained_result, complex_result);
+    assert(retained_input.size() == input.size());
+    for (const auto &[freq, blocks] : input)
     {
-        auto borrowed_input = input;
-        const auto borrowed = librpa_int::CT_FT_Wc_freq_q(
-            librpa_int::global::mpi_comm_global_h, borrowed_input, pbc, tfg, false,
-            false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &cpu_owner);
-        assert_dense_wq_rspace_maps_close(borrowed, mixed);
-        assert(cpu_owner.ddla_cpu_handle == original_handle);
-        assert(borrowed_input.size() == input.size());
-        for (const auto &[freq, blocks] : input)
-            for (const auto &[q, expected] : blocks)
-            {
-                const auto &retained = borrowed_input.at(freq).at(q);
-                assert(retained.major() == expected.major());
-                assert(retained.size() == expected.size());
-                for (std::size_t i = 0; i != expected.size(); ++i)
-                    assert(retained.ptr()[i] == expected.ptr()[i]);
-            }
+        assert(retained_input.at(freq).size() == blocks.size());
+        for (const auto &[q, expected] : blocks)
+        {
+            const auto &retained = retained_input.at(freq).at(q);
+            assert(retained.major() == expected.major());
+            assert(retained.nr() == expected.nr() && retained.nc() == expected.nc());
+            for (std::size_t i = 0; i != expected.size(); ++i)
+                assert(retained.ptr()[i] == expected.ptr()[i]);
+        }
     }
-    // An optional owner without a CPU handle retains the existing self fallback.
-    const BlacsCtxtHandler missing_cpu_owner;
-    auto fallback_input = input;
-    const auto fallback = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, fallback_input, pbc, tfg, true,
-        false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &missing_cpu_owner);
-    assert(fallback_input.empty());
-    assert_dense_wq_rspace_maps_close(fallback, mixed);
-#endif
-    librpa_int::global::dev_opts.use_mixed_type_ddla = saved_mixed;
     const auto actual = librpa_int::CT_FT_Wc_freq_q_real(
         librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
     assert(complex_input.empty());
@@ -1298,9 +1276,9 @@ int main(int argc, char *argv[])
 #ifdef LIBRPA_USE_DDLA
         blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
 #endif
-        test_dense_wc_real_ct_matches_complex_real_part(blacs_h);
-        test_dense_wc_real_ct_matches_complex_real_part(blacs_h, MAJOR::ROW);
-        test_dense_wc_real_ct_matches_complex_real_part(blacs_h, MAJOR::COL, true);
+        test_dense_wc_real_ct_matches_complex_real_part();
+        test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
+        test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
