@@ -1287,6 +1287,7 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
 {
     const int nr = mat.nr(), nc = mat.nc();
     const int step =  is_complex<T>()? 2 : 1;
+    const bool stream_complex_values = complex_output && !is_complex<T>();
     // ELSI CSC only support square matrices
     assert (nr == nc);
 
@@ -1299,7 +1300,7 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
     // cout << nnz << endl;
     std::vector<int64_t> colptr(nc+1);
     std::vector<int32_t> rowptr(nnz);
-    std::vector<Treal> nnz_val(nnz * step);
+    std::vector<Treal> nnz_val(stream_complex_values ? 0 : nnz * step);
 
     int64_t idx = 0;
     colptr[0] = 1;  // Indices begin from 1
@@ -1310,9 +1311,11 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
         {
             if (std::abs(mat(j, i)) > threshold)
             {
-                const T val = mat(j,i);
-                // cout << val << endl;
-                std::memcpy(nnz_val.data() + idx * step, &val, sizeof(T));
+                if (!stream_complex_values)
+                {
+                    const T val = mat(j, i);
+                    std::memcpy(nnz_val.data() + idx * step, &val, sizeof(T));
+                }
                 rowptr[idx] = j + 1;  // Indices begin from 1
                 nnz_this_col++;
                 idx++;
@@ -1338,19 +1341,26 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
     wf.write((char *) header, 16 * sizeof(int64_t));
     wf.write((char *) colptr.data(), nc * sizeof(int64_t));  // only write the first nc elements
     wf.write((char *) rowptr.data(), nnz * sizeof(int32_t));
-    if (complex_output && !is_complex<T>())
+    if (stream_complex_values)
     {
-        // Preserve the legacy complex file layout without a complex matrix
-        // or a second sparse value buffer of matrix size.
-        Treal values[512] = {};
-        for (std::size_t offset = 0; offset < nnz;)
+        // Read values through the CSC indices and interleave zero imaginary parts.
+        constexpr std::size_t batch_size = 256;
+        Treal values[2 * batch_size] = {};
+        std::size_t count = 0;
+        for (int col = 0; col < nc; ++col)
         {
-            const auto count = std::min<std::size_t>(256, nnz - offset);
-            for (std::size_t i = 0; i < count; ++i)
-                values[2 * i] = nnz_val[offset + i];
-            wf.write(reinterpret_cast<const char *>(values), 2 * count * sizeof(Treal));
-            offset += count;
+            for (auto i = colptr[col] - 1; i < colptr[col + 1] - 1; ++i)
+            {
+                values[2 * count] = get_real(mat(rowptr[i] - 1, col));
+                if (++count == batch_size)
+                {
+                    wf.write(reinterpret_cast<const char *>(values), sizeof(values));
+                    count = 0;
+                }
+            }
         }
+        if (count > 0)
+            wf.write(reinterpret_cast<const char *>(values), 2 * count * sizeof(Treal));
     }
     else
         wf.write(reinterpret_cast<const char *>(nnz_val.data()), nnz * sizeof(T));

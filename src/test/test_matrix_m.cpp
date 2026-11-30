@@ -114,18 +114,19 @@ static void test_real_matrix_with_complex_market_encoding()
     assert((output >> std::ws).eof());
 }
 
-static void test_real_matrix_with_complex_csc_encoding()
+static void test_real_matrix_with_complex_csc_encoding(MAJOR major)
 {
     constexpr int n = 17;
-    constexpr int nnz = n * (n - 1); // More than one batch of 256 entries.
-    Matd matrix(n, n, MAJOR::COL);
+    constexpr int nnz = n * (n - 1) - 1; // More than one batch of 256 entries.
+    Matd matrix(n, n, major);
     matrix.zero_out();
     for (int col = 1; col < n; ++col)
         for (int row = 0; row < n; ++row)
             matrix(row, col) = -100.0 * (col + 1) - row;
+    matrix(5, 1) = 0.25;
 
     const char *filename = "test_matrix_m_complex_encoding.csc";
-    write_matrix_elsi_csc(matrix, filename, 1e-15, true);
+    write_matrix_elsi_csc(matrix, filename, 0.5, true);
     std::ifstream input(filename, std::ios::binary);
     std::array<int64_t, 16> header{};
     std::array<int64_t, n> column_starts{};
@@ -142,17 +143,21 @@ static void test_real_matrix_with_complex_csc_encoding()
 
     assert(header[2] == 1 && header[3] == n && header[5] == nnz);
     assert(column_starts[0] == 1);
+    int i = 0;
     for (int col = 1; col < n; ++col)
     {
-        const int offset = n * (col - 1);
-        assert(column_starts[col] == offset + 1);
+        assert(column_starts[col] == i + 1);
         for (int row = 0; row < n; ++row)
         {
-            const int i = offset + row;
+            if (col == 1 && row == 5)
+                continue;
+            assert(i < nnz);
             assert(rows[i] == row + 1);
             assert(values[2 * i] == matrix(row, col) && values[2 * i + 1] == 0.0);
+            ++i;
         }
     }
+    assert(i == nnz);
 }
 
 int main (int argc, char *argv[])
@@ -163,6 +168,7 @@ int main (int argc, char *argv[])
     test_power_hemat();
     test_conjugate();
     test_real_matrix_with_complex_market_encoding();
-    test_real_matrix_with_complex_csc_encoding();
+    test_real_matrix_with_complex_csc_encoding(MAJOR::COL);
+    test_real_matrix_with_complex_csc_encoding(MAJOR::ROW);
     return 0;
 }
