@@ -510,6 +510,21 @@ void test_wq_to_wr_symmetry_collective_handles_empty_local_rank()
         assert(expected.empty());
         assert(actual.empty());
     }
+
+    // Empty ranks request no rotations, but must reject malformed owner metadata collectively.
+    ctx.kstars.front().members.front().atom_rotations.clear();
+    bool rejected = false;
+    try
+    {
+        librpa_int::FT_Wc_q2R(librpa_int::global::mpi_comm_global_h, basis_abf, ctx, wq_sym,
+                              dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
+    }
+    catch (const std::exception&)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
 }
 
 Matz dense_wq_from_scalar_blocks(const librpa_int::symmetry_atom_block_matrix_map_t &blocks,

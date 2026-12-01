@@ -319,59 +319,13 @@ static librpa_int::symmetry_atom_block_matrix_map_t to_ordered_symmetry_blocks(
 }
 
 static atom_mapping<ComplexMatrix>::pair_t_old to_atom_mapping_blocks(
-    const librpa_int::symmetry_atom_block_matrix_map_t& ordered_blocks)
+    librpa_int::symmetry_atom_block_matrix_map_t ordered)
 {
-    atom_mapping<ComplexMatrix>::pair_t_old atom_blocks;
-    for (const auto& atom_i_pair : ordered_blocks)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            atom_blocks[atom_i_pair.first][atom_j_pair.first] = atom_j_pair.second;
-        }
-    }
-    return atom_blocks;
-}
-
-static std::set<std::pair<atom_t, atom_t>> collect_symmetry_atom_pairs(
-    const librpa_int::symmetry_atom_block_matrix_map_t& atom_blocks)
-{
-    std::set<std::pair<atom_t, atom_t>> atom_pairs;
-    for (const auto& atom_i_pair : atom_blocks)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            atom_pairs.insert({atom_i_pair.first, atom_j_pair.first});
-        }
-    }
-    return atom_pairs;
-}
-
-static std::set<std::pair<atom_t, atom_t>> collect_symmetry_atom_pairs(
-    const atom_mapping<ComplexMatrix>::pair_t_old& atom_blocks)
-{
-    std::set<std::pair<atom_t, atom_t>> atom_pairs;
-    for (const auto& atom_i_pair : atom_blocks)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            atom_pairs.insert({atom_i_pair.first, atom_j_pair.first});
-        }
-    }
-    return atom_pairs;
-}
-
-static std::set<std::pair<atom_t, atom_t>> collect_all_upper_atom_pairs(
-    const std::map<atom_t, size_t>& atom_nabf)
-{
-    std::set<std::pair<atom_t, atom_t>> atom_pairs;
-    for (std::size_t atom_i = 0; atom_i < atom_nabf.size(); ++atom_i)
-    {
-        for (std::size_t atom_j = atom_i; atom_j < atom_nabf.size(); ++atom_j)
-        {
-            atom_pairs.insert({static_cast<atom_t>(atom_i), static_cast<atom_t>(atom_j)});
-        }
-    }
-    return atom_pairs;
+    atom_mapping<ComplexMatrix>::pair_t_old result;
+    for (auto& [i, rights] : ordered)
+        for (auto& [j, block] : rights)
+            result[i][j] = std::move(block);
+    return result;
 }
 
 static std::set<std::pair<atom_t, atom_t>> collect_local_target_atom_pairs_from_qspace(
@@ -451,50 +405,98 @@ ComplexMatrix build_dense_symmetry_hermitian_matrix_from_local_blocks(
     return dense;
 }
 
-static librpa_int::symmetry_atom_block_matrix_map_t build_symmetry_blocks_from_dense_matrix(
-    const ComplexMatrix& dense_matrix,
-    const std::map<atom_t, size_t>& atom_nabf)
+static std::set<atpair_t> required_symmetry_source_pairs(
+    const MpiCommHandler& comm, const SymmetryKStar& star, const Vector3_Order<double>& q_frac,
+    std::set<atpair_t>& targets, bool expand_star)
 {
-    const auto offsets = build_symmetry_atom_offsets(atom_nabf);
-    librpa_int::symmetry_atom_block_matrix_map_t atom_blocks;
-    for (std::size_t atom_i = 0; atom_i < atom_nabf.size(); ++atom_i)
+    std::set<atpair_t> sources;
+    std::string error;
+    try
     {
-        const int row_offset = offsets.at(atom_i);
-        const int nrows = static_cast<int>(atom_nabf.at(static_cast<atom_t>(atom_i)));
-        for (std::size_t atom_j = atom_i; atom_j < atom_nabf.size(); ++atom_j)
-        {
-            const int col_offset = offsets.at(atom_j);
-            const int ncols = static_cast<int>(atom_nabf.at(static_cast<atom_t>(atom_j)));
-            ComplexMatrix block(nrows, ncols);
-            for (int row = 0; row < nrows; ++row)
-            {
-                for (int col = 0; col < ncols; ++col)
-                {
-                    block(row, col) = dense_matrix(row_offset + row, col_offset + col);
-                }
-            }
-            atom_blocks[static_cast<atom_t>(atom_i)][static_cast<atom_t>(atom_j)] =
-                std::move(block);
-        }
+        if (expand_star) targets = build_symmetry_upper_atom_pair_closure(star, targets);
+        sources = symmetry_ibz_source_pairs(star, q_frac, targets);
     }
-    return atom_blocks;
+    catch (const std::exception& ex)
+    {
+        error = ex.what();
+    }
+    // Empty owners must see a bad permutation before peers enter the exchange.
+    check_chi0_collective_error(comm, error);
+    return sources;
 }
 
-static librpa_int::symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_collective(
-    const MpiCommHandler& comm_h,
-    const librpa_int::symmetry_atom_block_matrix_map_t& blocks_ibz_local,
-    const std::map<atom_t, size_t>& atom_nabf)
+// Collect additive contributions only for the upper atom pairs consumed by this rank.
+template <class Blocks>
+static symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_collective(
+    const MpiCommHandler& comm, const Blocks& blocks, const std::map<atom_t, size_t>& sizes,
+    const std::set<atpair_t>& required)
 {
-    if (comm_h.nprocs <= 1)
-    {
-        return blocks_ibz_local;
-    }
+    symmetry_atom_block_matrix_map_t result;
+    int invalid = 0;
+    for (const auto& [i, n] : sizes)
+        invalid |= n && n > as_size(std::numeric_limits<int>::max()) / n;
+    for (const auto& [i, j] : required)
+        invalid |= !sizes.count(i) || !sizes.count(j);
+    for (const auto& [i, rights] : blocks)
+        for (const auto& [j, block] : rights)
+            invalid |= !sizes.count(i) || !sizes.count(j) ||
+                       sizes.at(i) != as_size(block.nr) || sizes.at(j) != as_size(block.nc);
+    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm.comm);
+    if (invalid) throw LIBRPA_RUNTIME_ERROR("Incompatible symmetry atom-block shape");
 
-    const auto dense_ibz_local =
-        build_dense_symmetry_hermitian_matrix_from_local_blocks(blocks_ibz_local, atom_nabf, false);
-    ComplexMatrix dense_ibz_global(dense_ibz_local.nr, dense_ibz_local.nc);
-    allreduce_ComplexMatrix(dense_ibz_local, dense_ibz_global, comm_h.comm);
-    return build_symmetry_blocks_from_dense_matrix(dense_ibz_global, atom_nabf);
+    // Match the original dense assembly if both orientations occur on one rank.
+    const auto source = [&](atom_t i, atom_t j, bool& adjoint) -> const ComplexMatrix* {
+        const auto lower = blocks.find(j);
+        if (i != j && lower != blocks.end() && lower->second.count(i))
+        {
+            adjoint = true;
+            return &lower->second.at(i);
+        }
+        adjoint = false;
+        const auto upper = blocks.find(i);
+        return upper != blocks.end() && upper->second.count(j) ? &upper->second.at(j) : nullptr;
+    };
+#ifdef LIBRPA_USE_LIBRI
+    std::map<atpair_t, RI::Tensor<cplxdb>> send;
+    for (const auto& [left, rights] : blocks)
+        for (const auto& [right, block] : rights)
+        {
+            const atpair_t pair = std::minmax(left, right);
+            if (send.count(pair)) continue;
+            bool adjoint;
+            const auto* input = source(pair.first, pair.second, adjoint);
+            RI::Tensor<cplxdb> tensor({sizes.at(pair.first), sizes.at(pair.second)});
+            if (adjoint)
+                for (int row = 0; row < input->nr; ++row)
+                    for (int col = 0; col < input->nc; ++col)
+                        tensor(col, row) = std::conj((*input)(row, col));
+            else
+                std::copy_n(input->c, input->size, tensor.ptr());
+            send.emplace(pair, std::move(tensor));
+        }
+    const auto received = RI::Communicate_Tensors_Map_Judge::comm_map(comm.comm, send, required);
+    for (const auto& pair : required)
+    {
+        auto& block = result[pair.first][pair.second];
+        block.create(as_int(sizes.at(pair.first)), as_int(sizes.at(pair.second)));
+        const auto it = received.find(pair);
+        if (it != received.end()) std::copy_n(it->second.ptr(), block.size, block.c);
+    }
+#else
+    // The standalone Fourier interface is also built without LibRI.
+    for (const auto& [i, ni] : sizes)
+        for (const auto& [j, nj] : sizes)
+        {
+            if (i > j) continue;
+            ComplexMatrix block(as_int(ni), as_int(nj));
+            bool adjoint;
+            if (const auto* input = source(i, j, adjoint))
+                block = adjoint ? transpose(*input, true) : *input;
+            MPI_Allreduce(MPI_IN_PLACE, block.c, block.size, MPI_DOUBLE_COMPLEX, MPI_SUM, comm.comm);
+            if (required.count({i, j})) result[i][j] = std::move(block);
+        }
+#endif
+    return result;
 }
 
 static abf_rspace_dense_block_map_t allocate_symmetry_full_wr_storage(
@@ -648,50 +650,29 @@ static bool can_symmetrize_symmetry_chi0_ibz_blocks(
 }
 
 static atom_mapping<ComplexMatrix>::pair_t_old symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-    const MpiCommHandler& comm_h,
-    const librpa_int::SymmetryContext& ctx,
+    const MpiCommHandler& comm_h, const SymmetryContext& ctx,
     const std::vector<SpeciesBasisLayout>& abf_layouts,
     const atom_mapping<ComplexMatrix>::pair_t_old& blocks_ibz,
-    const Vector3_Order<double>& q_ibz_internal,
-    const PeriodicBoundaryData& pbc,
-    const std::map<atom_t, size_t>& atom_nabf)
+    const Vector3_Order<double>& q, const PeriodicBoundaryData& pbc,
+    const std::map<atom_t, size_t>& atom_nabf, std::set<atpair_t> local_pairs)
 {
-    if (!can_symmetrize_symmetry_chi0_ibz_blocks(ctx, abf_layouts, atom_nabf, pbc))
+    const auto it = find_matching_symmetry_qpoint_in_sequence(pbc.klist, q);
+    if (it == pbc.klist.end())
     {
-        return blocks_ibz;
+        if (comm_h.nprocs == 1) return blocks_ibz;
+        return to_atom_mapping_blocks(gather_symmetry_ibz_blocks_collective(
+            comm_h, blocks_ibz, atom_nabf, local_pairs));
     }
+    const auto& q_frac = pbc.kfrac_list.at(std::distance(pbc.klist.cbegin(), it));
+    if (comm_h.nprocs == 1)
+        return to_atom_mapping_blocks(symmetrize_symmetry_ibz_kspace_operator_blocks(
+            ctx, abf_layouts, q_frac, to_ordered_symmetry_blocks(blocks_ibz), atom_nabf));
 
-    const auto q_iter = find_matching_symmetry_qpoint_in_sequence(pbc.klist, q_ibz_internal);
-    if (q_iter == pbc.klist.end())
-    {
-        return blocks_ibz;
-    }
-    const auto iq_ibz = static_cast<std::size_t>(std::distance(pbc.klist.cbegin(), q_iter));
-    if (iq_ibz >= pbc.kfrac_list.size())
-    {
-        return blocks_ibz;
-    }
-
-    const auto& q_ibz_frac = pbc.kfrac_list.at(iq_ibz);
-
-    auto blocks_for_symmetrization = to_ordered_symmetry_blocks(blocks_ibz);
-    auto output_atom_pairs = collect_symmetry_atom_pairs(blocks_for_symmetrization);
-    if (comm_h.nprocs > 1)
-    {
-        blocks_for_symmetrization =
-            gather_symmetry_ibz_blocks_collective(
-                comm_h, blocks_for_symmetrization, atom_nabf);
-        output_atom_pairs = collect_all_upper_atom_pairs(atom_nabf);
-    }
-
-    if (output_atom_pairs.empty())
-    {
-        return blocks_ibz;
-    }
-
-    const auto symmetrized_blocks = librpa_int::symmetrize_symmetry_ibz_kspace_operator_blocks(
-        ctx, abf_layouts, q_ibz_frac, blocks_for_symmetrization, atom_nabf, &output_atom_pairs);
-    return to_atom_mapping_blocks(symmetrized_blocks);
+    const auto& star = find_symmetry_kstar_for_ibz_kpoint(ctx, q_frac);
+    auto received = gather_symmetry_ibz_blocks_collective(comm_h, blocks_ibz, atom_nabf,
+        required_symmetry_source_pairs(comm_h, star, q_frac, local_pairs, false));
+    return to_atom_mapping_blocks(symmetrize_symmetry_ibz_kspace_operator_blocks(
+        ctx, abf_layouts, q_frac, received, atom_nabf, &local_pairs));
 }
 
 static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
@@ -734,16 +715,10 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         const auto blocks_ibz_local =
             collect_symmetry_abf_ibz_blocks_for_q(Wc_q, q_ibz_internal);
-        // Decide on the representatives before the gather: with more than one
-        // rank the gather materialises a block for every atom pair, so a
-        // representative that no rank owns would come back as zero-filled blocks
-        // and would look present. Every rank must still take part in the gather,
-        // so the result of this reduction only steers the counting.
+        // A globally absent representative must not be mistaken for zero-filled pairs.
         const int has_local_blocks = blocks_ibz_local.empty() ? 0 : 1;
         int has_blocks = 0;
         comm_h.allreduce(&has_local_blocks, &has_blocks, 1, MPI_MAX);
-        auto blocks_ibz =
-            gather_symmetry_ibz_blocks_collective(comm_h, blocks_ibz_local, atom_nabf);
         if (has_blocks == 0)
         {
             // No rank holds a block for this representative, so the star is
@@ -751,14 +726,12 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
             ++stars_without_blocks;
             continue;
         }
-        if (local_target_pairs.empty())
-        {
-            // This rank owns no target atom pairs, so the star contributes
-            // nothing here; other ranks still accumulate it.
-            continue;
-        }
-        const auto rotation_atom_pairs =
-            librpa_int::build_symmetry_upper_atom_pair_closure(star, local_target_pairs);
+        auto rotation_atom_pairs = local_target_pairs;
+        const auto required = required_symmetry_source_pairs(comm_h, star, q_ibz_frac,
+                                                              rotation_atom_pairs, true);
+        auto blocks_ibz = comm_h.nprocs == 1 ? blocks_ibz_local :
+            gather_symmetry_ibz_blocks_collective(comm_h, blocks_ibz_local, atom_nabf, required);
+        if (local_target_pairs.empty()) continue;
         blocks_ibz = librpa_int::symmetrize_symmetry_ibz_kspace_operator_blocks(
             ctx, abf_layouts, q_ibz_frac, blocks_ibz, atom_nabf, &rotation_atom_pairs);
         if (star.members.size() != star_mapping.member_q_bz_keys.size())
@@ -2308,6 +2281,7 @@ WcFreqQResult compute_Wc_freq_q(
     const auto set_IJ_nabf_nabf = get_necessary_IJ_from_block_2D_sy('U', chi0.atbasis_abf, desc_nabf_nabf);
     const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
 
+    const std::set<atpair_t> local_symmetry_pairs(set_IJ_nabf_nabf.begin(), set_IJ_nabf_nabf.end());
     const auto &qpts = chi0.active_qpoints();
     const auto &klist = chi0.pbc.klist;
     const auto &kfrac_list = chi0.pbc.kfrac_list;
@@ -2317,7 +2291,7 @@ WcFreqQResult compute_Wc_freq_q(
     const bool restore_chi0 = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
         can_symmetrize_symmetry_chi0_ibz_blocks(chi0.symmetry_context, abf_layouts, atom_nabf,
                                                 chi0.pbc);
-    const bool use_symmetry_dense_chi0_collect = restore_chi0 && comm_h.nprocs > 1;
+    const bool distributed_symmetry_chi0 = restore_chi0 && comm_h.nprocs > 1;
     const bool has_head_data = !epsmac_LF_imagfreq.empty();
     const bool use_full_headwing = has_head_data &&
         (option_dielect_func == 3 || option_dielect_func == 53);
@@ -3007,18 +2981,25 @@ WcFreqQResult compute_Wc_freq_q(
             atom_mapping<ComplexMatrix>::pair_t_old restored_chi0;
             const auto &local_chi0 = has_local_chi0_q
                 ? chi0.get_chi0_q().at(freq).at(q) : restored_chi0;
-            if (restore_chi0 && (has_local_chi0_q || use_symmetry_dense_chi0_collect))
+            if (restore_chi0 && (has_local_chi0_q || distributed_symmetry_chi0))
                 restored_chi0 = symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-                    comm_h, chi0.symmetry_context, abf_layouts, local_chi0, q, chi0.pbc, atom_nabf);
+                    comm_h, chi0.symmetry_context, abf_layouts, local_chi0, q, chi0.pbc, atom_nabf, local_symmetry_pairs);
             const auto &chi0_wq = restore_chi0 ? restored_chi0 : local_chi0;
-            if (use_symmetry_dense_chi0_collect)
+            if (distributed_symmetry_chi0)
             {
-                const auto chi0_dense = build_dense_symmetry_hermitian_matrix_from_local_blocks(
-                    to_ordered_symmetry_blocks(chi0_wq), atom_nabf, true);
-                for (int i = 0; i < desc_nabf_nabf.m_loc(); ++i)
-                    for (int j = 0; j < desc_nabf_nabf.n_loc(); ++j)
-                        temp_block(i, j) = chi0_dense(desc_nabf_nabf.indx_l2g_r(i),
-                                                     desc_nabf_nabf.indx_l2g_c(j));
+                for (int j = 0; j < desc_nabf_nabf.n_loc(); ++j)
+                {
+                    const auto [J, col] = chi0.atbasis_abf.get_local_index(desc_nabf_nabf.indx_l2g_c(j));
+                    for (int i = 0; i < desc_nabf_nabf.m_loc(); ++i)
+                    {
+                        const auto [I, row] = chi0.atbasis_abf.get_local_index(desc_nabf_nabf.indx_l2g_r(i));
+                        const auto& block = chi0_wq.at(std::min(I, J)).at(std::max(I, J));
+                        if (I == J)
+                            temp_block(i, j) = 0.5 * (block(row, col) + std::conj(block(col, row)));
+                        else
+                            temp_block(i, j) = I < J ? block(row, col) : std::conj(block(col, row));
+                    }
+                }
                 ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
                                              chi0_block.ptr(), 1, 1, work_desc.desc, blacs_h.ictxt);
                 if (has_local_chi0_q) chi0.free_chi0_q(freq, q);
@@ -3976,9 +3957,8 @@ static void FT_Wc_freq_q_into(
     for (auto it_freq = Wc_freq_q.begin(); it_freq != Wc_freq_q.end();)
     {
         const auto freq = it_freq->first;
-        const bool use_full_crystal_restore_this_freq =
-            use_full_crystal_restore
-            && it_freq->second.size() == qpoint_view->representatives.size();
+        const bool use_full_crystal_restore_this_freq = use_full_crystal_restore &&
+            it_freq->second.size() == qpoint_view->representatives.size();
         std::map<Vector3_Order<double>, Matz> restored_map_q_mat;
         if (use_full_crystal_restore_this_freq)
         {
