@@ -2326,6 +2326,7 @@ WcFreqQResult compute_Wc_freq_q(
     const bool gamma_only = qpts.size() == 1 && gamma_q != qpts.end() &&
         chi0.pbc.get_n_cells_bvk() == 1 && kfrac_list.size() == 1 && is_gamma_point(kfrac_list.front());
     bool use_real_gamma = false;
+    bool shared_coulomb = &coulmat_eps == &coulmat_wc;
 #ifdef LIBRPA_USE_LIBRI
     {
         const auto coulomb_is_real = [&](const auto &coulomb) {
@@ -2338,7 +2339,7 @@ WcFreqQResult compute_Wc_freq_q(
                 }
             return true;
         };
-        int local[3]{}, global_flags[3]{};
+        int local[4] = {0, 0, 0, !shared_coulomb}, global_flags[4]{};
         const bool real_candidate = gamma_only && !use_full_headwing && !restore_chi0 &&
             chi0.mf.get_n_spinor() == 1;
         const bool check_optical_bare = gamma_q != qpts.end() && has_head_data &&
@@ -2347,7 +2348,7 @@ WcFreqQResult compute_Wc_freq_q(
             local[0] = !coulomb_is_real(coulmat_eps);
         if (real_candidate)
         {
-            local[1] = !coulomb_is_real(coulmat_wc);
+            local[1] = shared_coulomb ? local[0] : !coulomb_is_real(coulmat_wc);
             local[2] = !std::all_of(epsmac_LF_imagfreq.begin(), epsmac_LF_imagfreq.end(),
                                     is_real_screening_value);
             for (const auto &[freq, points] : chi0.get_chi0_q())
@@ -2364,7 +2365,8 @@ WcFreqQResult compute_Wc_freq_q(
                         for (std::size_t i = 0; i < block.size(); ++i)
                             local[2] |= !std::isfinite(block.ptr()[i]);
         }
-        comm_h.allreduce(local, global_flags, 3, MPI_MAX);
+        comm_h.allreduce(local, global_flags, 4, MPI_MAX);
+        shared_coulomb = !global_flags[3];
         use_real_gamma = real_candidate && !global_flags[0] && !global_flags[1] && !global_flags[2];
         if (check_optical_bare && global_flags[0])
             throw LIBRPA_RUNTIME_ERROR("Gamma s-head and full head/wing models require real bare Coulomb");
@@ -2376,10 +2378,12 @@ WcFreqQResult compute_Wc_freq_q(
     std::array<Matz, 6> complex_tiles;
     auto &temp_block = complex_tiles[0], &chi0_block = complex_tiles[1],
          &coul_block = complex_tiles[2], &coul_eigen_block = complex_tiles[3],
-         &coul_chi0_block = complex_tiles[4], &coulwc_block = complex_tiles[5];
+         &coul_chi0_block = complex_tiles[4];
+    auto &coulwc_block = shared_coulomb ? coul_block : complex_tiles[5];
     std::array<Matd, 5> real_tiles;
     auto &real_transfer = real_tiles[0], &real_chi = real_tiles[1], &real_work = real_tiles[2],
-         &real_s = real_tiles[3], &real_sc = real_tiles[4];
+         &real_s = real_tiles[3];
+    auto &real_sc = shared_coulomb ? real_s : real_tiles[4];
     const auto &work_desc = desc_nabf_nabf_opt;
     configure_wc_descriptor(desc_nabf_nabf_opt, blacs_h, use_gpu_replace_scalapack,
                             eigensolver_method, linear_algorithm);
@@ -2388,39 +2392,45 @@ WcFreqQResult compute_Wc_freq_q(
     std::unique_ptr<ddla::vector<complex<double>>> device_complex_chi;
     std::array<std::unique_ptr<ddla::vector<double>>, 4> device_real_tiles;
 #endif
-    {
+    const auto prepare_workspace = [&](bool external_factor) {
+        complex_tiles = {};
+        real_tiles = {};
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
+        device_complex_chi.reset();
+        device_real_tiles = {};
         const auto handle = work_desc.ddla_handle();
 #endif
         if (use_real_gamma)
         {
             real_transfer = init_local_mat<double>(desc_nabf_nabf, MAJOR::COL);
-            for (std::size_t i = 1; i < real_tiles.size(); ++i)
+            const std::size_t count = external_factor ? real_tiles.size() : real_tiles.size() - 1;
+            for (std::size_t i = 1; i < count; ++i)
                 real_tiles[i] = init_local_mat<double>(work_desc, MAJOR::COL);
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
             if (use_gpu_replace_scalapack)
-                for (auto &tile : device_real_tiles)
-                    tile = std::make_unique<ddla::vector<double>>(handle, power_local_count);
+                for (std::size_t i = 0; i < count - 1; ++i)
+                    device_real_tiles[i] = std::make_unique<ddla::vector<double>>(handle, power_local_count);
 #endif
         }
         else
         {
             temp_block = init_local_mat<complex<double>>(desc_nabf_nabf, MAJOR::COL);
-            for (std::size_t i = 1; i < complex_tiles.size(); ++i)
+            const std::size_t count = external_factor ? complex_tiles.size() : complex_tiles.size() - 1;
+            for (std::size_t i = 1; i < count; ++i)
                 complex_tiles[i] = init_local_mat<complex<double>>(work_desc, MAJOR::COL);
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
             if (use_gpu_replace_scalapack)
                 device_complex_chi = std::make_unique<ddla::vector<complex<double>>>(handle, power_local_count);
 #endif
         }
-        const double mem_blocks = use_real_gamma
-            ? (real_transfer.size() + 4 * real_chi.size()) * (sizeof(double) * 1e-6)
-            : (chi0_block.size() + coul_block.size() + coul_eigen_block.size() +
-               coul_chi0_block.size() + coulwc_block.size()) * 16.0e-6;
+        std::size_t host_bytes = 0;
+        for (const auto &tile : real_tiles) host_bytes += tile.size() * sizeof(double);
+        for (const auto &tile : complex_tiles) host_bytes += tile.size() * sizeof(complex<double>);
         ofs_myid << get_timestamp()
-                 << " Memory consumption of task-local blocks for screened Coulomb [MB]: "
-                 << mem_blocks << endl;
-    }
+                 << " Initial host workspace for screened Coulomb [MB]: "
+                 << host_bytes * 1e-6 << endl;
+    };
+    bool workspace_initialized = false, external_workspace = false;
 
     const auto atpair_local = librpa_int::dispatch_upper_triangular_tasks(
         natom, blacs_h.myid, blacs_h.nprows, blacs_h.npcols,
@@ -2480,15 +2490,23 @@ WcFreqQResult compute_Wc_freq_q(
                   "legacy shrink Coulomb files cannot be used with full-chi Wc.";
         throw LIBRPA_RUNTIME_ERROR(errmsg.str());
     };
-    const bool strict_2d_requested =
-        strict_2d_complete_wc_requested(replace_w_head, option_dielect_func,
-                                        df_headwing != nullptr && df_headwing->use_2d_dielectric);
     for (const auto &q : qpts)
     {
+        const bool gamma_point = is_gamma_point(q);
+        const bool strict_2d_complete_wc_gamma = use_strict_2d_complete_wc_gamma_route(
+            replace_w_head, option_dielect_func, df_headwing && df_headwing->use_2d_dielectric,
+            gamma_point, has_head_data);
+        const bool external_factor = !shared_coulomb && !strict_2d_complete_wc_gamma;
+        if (!workspace_initialized || external_workspace != external_factor)
+        {
+            prepare_workspace(external_factor);
+            workspace_initialized = true;
+            external_workspace = external_factor;
+        }
         auto *chi0_block_ptr = use_real_gamma ? nullptr : chi0_block.ptr();
         auto *coul_block_ptr = use_real_gamma ? nullptr : coul_block.ptr();
         auto *coul_chi0_block_ptr = use_real_gamma ? nullptr : coul_chi0_block.ptr();
-        auto *coulwc_block_ptr = use_real_gamma ? nullptr : coulwc_block.ptr();
+        auto *coulwc_block_ptr = use_real_gamma || strict_2d_complete_wc_gamma ? nullptr : coulwc_block.ptr();
         auto *real_chi_ptr = use_real_gamma ? real_chi.ptr() : nullptr;
         auto *real_work_ptr = use_real_gamma ? real_work.ptr() : nullptr;
         auto *real_s_ptr = use_real_gamma ? real_s.ptr() : nullptr;
@@ -2502,7 +2520,7 @@ WcFreqQResult compute_Wc_freq_q(
             real_chi_ptr = device_real_tiles[0]->data();
             real_work_ptr = device_real_tiles[1]->data();
             real_s_ptr = device_real_tiles[2]->data();
-            real_sc_ptr = device_real_tiles[3]->data();
+            real_sc_ptr = shared_coulomb ? real_s_ptr : device_real_tiles[3]->data();
         }
 #endif
 
@@ -2521,12 +2539,7 @@ WcFreqQResult compute_Wc_freq_q(
         }
         librpa_int::global::lib_printf_root("Computing Wc(q), %d / %d, q=(%f, %f, %f)\n", iq + 1,
                                             qpts.size(), qf.x, qf.y, qf.z);
-        const bool strict_2d_complete_wc_gamma = use_strict_2d_complete_wc_gamma_route(
-            replace_w_head, option_dielect_func,
-            df_headwing != nullptr && df_headwing->use_2d_dielectric, is_gamma_point(q),
-            !epsmac_LF_imagfreq.empty());
         const bool debug_output = global::should_output(LIBRPA_VERBOSE_DEBUG);
-        const bool gamma_point = is_gamma_point(q);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (use_gpu_replace_scalapack && !use_real_gamma)
         {
@@ -2566,7 +2579,7 @@ WcFreqQResult compute_Wc_freq_q(
             }
         }
         coul_block.zero_out();
-        coulwc_block.zero_out();
+        if (external_factor) coulwc_block.zero_out();
         // lib_printf("coul_block\n%s", str(coul_block).c_str());
 
         // q-array for LibRI object
@@ -2639,27 +2652,30 @@ WcFreqQResult compute_Wc_freq_q(
             return filtered;
         };
 
-        profiler.start("epsilon_prepare_coulwc_sqrt", "Prepare sqrt of truncated Coulomb");
-        if (use_real_gamma)
+        if (external_factor)
         {
-            gather_coulomb(coulmat_wc, "truncated Coulomb", 1.0, real_transfer, real_sc, true);
-            real_root(real_sc, real_sc_ptr);
+            profiler.start("epsilon_prepare_coulwc_sqrt", "Prepare sqrt of truncated Coulomb");
+            if (use_real_gamma)
+            {
+                gather_coulomb(coulmat_wc, "truncated Coulomb", 1.0, real_transfer, real_sc, true);
+                real_root(real_sc, real_sc_ptr);
+            }
+            else
+            {
+                gather_coulomb(coulmat_wc, "truncated Coulomb", C_ONE, temp_block, coulwc_block, true);
+                size_t n_singular_coulwc;
+                profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
+                LaConnector::power_hemat_la(
+                    coulwc_block, desc_nabf_nabf_opt, coul_eigen_block, desc_nabf_nabf_opt,
+                    n_singular_coulwc, eigenvalues.c, 0.5, sqrt_coulomb_threshold, use_gpu_replace_scalapack,
+                    eigensolver_method, coul_block_ptr, chi0_block_ptr, coul_chi0_block_ptr);
+                global::profiler.stop("epsilon_prepare_coulwc_sqrt_4");
+            }
+            global::profiler.stop("epsilon_prepare_coulwc_sqrt");
+            librpa_int::global::lib_printf_root("Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): %f %f\n",
+                    global::profiler.get_wall_time_last("epsilon_prepare_coulwc_sqrt"),
+                    global::profiler.get_cpu_time_last("epsilon_prepare_coulwc_sqrt"));
         }
-        else
-        {
-            gather_coulomb(coulmat_wc, "truncated Coulomb", C_ONE, temp_block, coulwc_block, true);
-            size_t n_singular_coulwc;
-            profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
-            LaConnector::power_hemat_la(
-                coulwc_block, desc_nabf_nabf_opt, coul_eigen_block, desc_nabf_nabf_opt,
-                n_singular_coulwc, eigenvalues.c, 0.5, sqrt_coulomb_threshold, use_gpu_replace_scalapack,
-                eigensolver_method, coul_block_ptr, chi0_block_ptr, coul_chi0_block_ptr);
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_4");
-        }
-        global::profiler.stop("epsilon_prepare_coulwc_sqrt");
-        librpa_int::global::lib_printf_root("Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): %f %f\n",
-                global::profiler.get_wall_time_last("epsilon_prepare_coulwc_sqrt"),
-                global::profiler.get_cpu_time_last("epsilon_prepare_coulwc_sqrt"));
 
         size_t n_singular = 0;
         ArrayDesc desc_gamma_head(blacs_h);
