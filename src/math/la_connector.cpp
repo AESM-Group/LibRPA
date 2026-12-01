@@ -22,7 +22,7 @@ matrix_m<HostScalar> power_hemat_la_impl(
     T power, const T& threshold, bool use_gpu, std::string method,
     std::conditional_t<Real, T, std::complex<T>>* d_A,
     std::conditional_t<Real, T, std::complex<T>>* d_Z,
-    std::conditional_t<Real, T, std::complex<T>>* d_scaled, T* real_output)
+    std::conditional_t<Real, T, std::complex<T>>* d_scaled, T* real_output, bool descending = Real)
 {
     using Scalar = std::conditional_t<Real, T, std::complex<T>>;
     constexpr bool convert_storage = !std::is_same_v<Scalar, HostScalar>;
@@ -118,7 +118,7 @@ matrix_m<HostScalar> power_hemat_la_impl(
         z_storage.resize(z_capacity);
         a = a_storage.data();
         z = z_storage.data();
-        for (size_t i = 0; i < A_local.size(); ++i) a[i] = -A_local.ptr()[i].real();
+        for (size_t i = 0; i < A_local.size(); ++i) a[i] = A_local.ptr()[i].real();
     }
     else
     {
@@ -127,9 +127,9 @@ matrix_m<HostScalar> power_hemat_la_impl(
         z = Z_local.ptr();
         if (A_local.size() < a_capacity) { a_storage.resize(a_capacity); a = a_storage.data(); }
         if (Z_local.size() < z_capacity) { z_storage.resize(z_capacity); z = z_storage.data(); }
-        if constexpr (Real)
-            for (size_t i = 0; i < A_local.size(); ++i) a[i] = -a[i];
     }
+    if (descending)
+        for (size_t i = 0; i < A_local.size(); ++i) a[i] = -a[i];
     int info = 0;
     const std::string solve_label = std::string(label) + "_" + method;
     global::profiler.start(solve_label, LIBRPA_VERBOSE_DEBUG);
@@ -157,14 +157,13 @@ matrix_m<HostScalar> power_hemat_la_impl(
     if (info != 0) throw std::runtime_error("matrix-power pheev failed: info=" + std::to_string(info));
     global::profiler.stop(solve_label);
 
-    if constexpr (Real)
+    if (descending)
         for (int i = 0; i < n; ++i) W[i] = -W[i];
     if constexpr (convert_storage)
         for (size_t i = 0; i < Z_local.size(); ++i) Z_local.ptr()[i] = {z[i], T(0)};
-    // Complex eigenvalues are ascending; real eigenvalues are descending.
     n_filtered = as_size(n);
     for (int i = 0; i < n; ++i)
-        if (W[Real ? n - 1 - i : i] >= threshold)
+        if (W[descending ? n - 1 - i : i] >= threshold)
         {
             n_filtered = as_size(i);
             break;
@@ -263,10 +262,10 @@ matrix_m<std::complex<T>> power_hemat_la(
     matrix_m<std::complex<T>>& A, const ArrayDesc& ad_A,
     matrix_m<std::complex<T>>& Z, const ArrayDesc& ad_Z, size_t& filtered, T* W,
     T power, const T& threshold, bool gpu, const std::string& method,
-    std::complex<T>* d_A, std::complex<T>* d_Z, std::complex<T>* d_scaled)
+    std::complex<T>* d_A, std::complex<T>* d_Z, std::complex<T>* d_scaled, bool descending)
 {
     return power_hemat_la_impl<T, false>(A, ad_A, Z, ad_Z, filtered, W, power, threshold,
-                                        gpu, method, d_A, d_Z, d_scaled, nullptr);
+                                        gpu, method, d_A, d_Z, d_scaled, nullptr, descending);
 }
 
 template <typename T>
@@ -280,21 +279,22 @@ matrix_m<std::complex<T>> power_hemat_la_real(
                                        gpu, method, d_A, d_Z, d_scaled, real_output);
 }
 
-void sqrt_symmetric_la(Matd& A, Matd& eigenvectors, const ArrayDesc& desc,
-                       double* eigenvalues, double threshold, bool gpu,
-                       const std::string& method, double* d_A, double* d_Z, double* d_scaled)
+std::size_t sqrt_symmetric_la(Matd& A, Matd& eigenvectors, const ArrayDesc& desc,
+                             double* eigenvalues, double threshold, bool gpu,
+                             const std::string& method, double* d_A, double* d_Z, double* d_scaled)
 {
     size_t filtered = 0;
     power_hemat_la_impl<double, true>(A, desc, eigenvectors, desc, filtered, eigenvalues,
                                      0.5, threshold, gpu, method, d_A, d_Z, d_scaled,
                                      nullptr);
+    return filtered;
 }
 
 #define INSTANTIATE_POWER(T) \
 template matrix_m<std::complex<T>> power_hemat_la( \
     matrix_m<std::complex<T>>&, const ArrayDesc&, matrix_m<std::complex<T>>&, \
     const ArrayDesc&, size_t&, T*, T, const T&, bool, const std::string&, \
-    std::complex<T>*, std::complex<T>*, std::complex<T>*); \
+    std::complex<T>*, std::complex<T>*, std::complex<T>*, bool); \
 template matrix_m<std::complex<T>> power_hemat_la_real( \
     matrix_m<std::complex<T>>&, const ArrayDesc&, matrix_m<std::complex<T>>&, \
     const ArrayDesc&, size_t&, T*, T, const T&, bool, const std::string&, T*, T*, T*, T*);

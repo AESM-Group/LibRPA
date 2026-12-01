@@ -84,7 +84,7 @@ struct WcFreqQResult
     WcFreqQ<std::complex<double>> complex_q;
 };
 
-//! Store each Wc tile in the same type used by the screening solve.
+//! Only eligible Gamma-only calculations populate real_q. All other calculations populate complex_q.
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,

@@ -37,7 +37,12 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
     const ArrayDesc& desc, const ArrayDesc& rhs_desc,
     bool allow_lu_fallback, std::complex<double>* backup = nullptr);
 
-void solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc);
+bool solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc,
+    bool allow_lu_fallback = false, double* backup = nullptr);
+
+//! A complex macroscopic head can make the dielectric non-Hermitian.
+void solve_general_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
+                                     const ArrayDesc& desc);
 
 //! double-dispersion Havriliak-Negami model
 struct DoubleHavriliakNegami
