@@ -2662,8 +2662,17 @@ WcFreqQResult compute_Wc_freq_q(
                 global::profiler.get_cpu_time_last("epsilon_prepare_coulwc_sqrt"));
 
         size_t n_singular = 0;
-        ArrayDesc desc_real_head(blacs_h);
+        ArrayDesc desc_gamma_head(blacs_h);
         Matd real_head;
+        Matz complex_head;
+        if (gamma_head_only)
+        {
+            desc_gamma_head.init(n_abf, 1, work_desc.mb(), work_desc.nb(), 0, 0);
+            desc_gamma_head.set_linear_algorithm(linear_algorithm);
+#ifdef LIBRPA_USE_DDLA
+            desc_gamma_head.set_ddla_handle(work_desc.ddla_handle());
+#endif
+        }
         global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
         if (use_real_gamma)
         {
@@ -2674,17 +2683,11 @@ WcFreqQResult compute_Wc_freq_q(
             n_singular = real_root(real_s, real_s_ptr);
             if (gamma_head_only)
             {
-                // Column zero has the same ownership in the two descriptors.
-                desc_real_head.init(n_abf, 1, work_desc.mb(), work_desc.nb(), 0, 0);
-                desc_real_head.set_linear_algorithm(linear_algorithm);
-#ifdef LIBRPA_USE_DDLA
-                desc_real_head.set_ddla_handle(work_desc.ddla_handle());
-#endif
-                real_head = init_local_mat<double>(desc_real_head, MAJOR::COL);
-                if (desc_real_head.n_loc() == 1)
-                    for (int row = 0; row < desc_real_head.m_loc(); ++row)
+                real_head = init_local_mat<double>(desc_gamma_head, MAJOR::COL);
+                if (desc_gamma_head.n_loc() == 1)
+                    for (int row = 0; row < desc_gamma_head.m_loc(); ++row)
                         real_head(row, 0) = option_dielect_func == 5
-                            ? s_head[desc_real_head.indx_l2g_r(row)] : real_work(row, 0);
+                            ? s_head[desc_gamma_head.indx_l2g_r(row)] : real_work(row, 0);
             }
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
             if (use_gpu_replace_scalapack) real_work.clear();
@@ -2782,24 +2785,28 @@ WcFreqQResult compute_Wc_freq_q(
             }
             else
             {
+                complex_head = init_local_mat<complex<double>>(desc_gamma_head, MAJOR::COL);
                 if (option_dielect_func == 5)
                 {
-                    // Reuse the first column for the zero-padded s-subspace vector.
-                    const int head_col = work_desc.indx_g2l_c(0);
-                    if (head_col >= 0)
-                        for (int row = 0; row < work_desc.m_loc(); ++row)
-                            coul_eigen_block(row, head_col) =
-                                gamma_s_head[work_desc.indx_l2g_r(row)];
+                    if (desc_gamma_head.n_loc() == 1)
+                        for (int row = 0; row < desc_gamma_head.m_loc(); ++row)
+                            complex_head(row, 0) = gamma_s_head[desc_gamma_head.indx_l2g_r(row)];
+                }
+                else
+                {
+                    // Gamma Coulomb modes are ordered from largest to smallest.
+                    ScalapackConnector::pgemr2d_f(n_abf, 1, coul_eigen_block.ptr(), 1, 1,
+                        work_desc.desc, complex_head.ptr(), 1, 1, desc_gamma_head.desc, blacs_h.ictxt);
                 }
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
                 if (use_gpu_replace_scalapack)
                 {
                     const size_t eigen_local_size =
-                        std::max<size_t>(1, coul_eigen_block.size());
+                        std::max<size_t>(1, complex_head.size());
                     ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, &gamma_head_eigen_device,
                                                     eigen_local_size * sizeof(std::complex<double>)));
-                    LaConnector::copy_local(gamma_head_eigen_device, coul_eigen_block.ptr(),
-                                            coul_eigen_block.size(), work_desc);
+                    LaConnector::copy_local(gamma_head_eigen_device, complex_head.ptr(),
+                                            complex_head.size(), work_desc);
                     ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, &gamma_head_h_device,
                                                     sizeof(std::complex<double>)));
                 }
@@ -3260,10 +3267,10 @@ WcFreqQResult compute_Wc_freq_q(
                 const auto target = epsmac_LF_imagfreq.at(as_size(ifreq));
                 if (use_real_gamma)
                     update_head(real_chi_ptr, real_head_ptr, real_work_ptr,
-                                desc_real_head, target.real(), real_head_h_ptr);
+                                desc_gamma_head, target.real(), real_head_h_ptr);
                 else
                 {
-                    const auto *head = coul_eigen_block.ptr();
+                    const auto *head = complex_head.ptr();
                     std::complex<double> *device_h = nullptr;
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
                     if (use_gpu_replace_scalapack)
@@ -3273,7 +3280,7 @@ WcFreqQResult compute_Wc_freq_q(
                     }
 #endif
                     update_head(chi0_block_ptr, head, coul_chi0_block_ptr,
-                                work_desc, target, device_h);
+                                desc_gamma_head, target, device_h);
                 }
             }
             profiler.stop("epsilon_compute_eps");
