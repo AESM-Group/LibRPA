@@ -458,14 +458,13 @@ void write_sigc_matrices_KS_binary(librpa_int::Dataset &ds, const std::string &o
     profiler.stop("g0w0_export_sigc_KS");
 }
 
-template <typename T>
 std::map<double, librpa_int::atom_mapping<std::map<librpa_int::Vector3_Order<double>,
                                                    librpa_int::Matz>>::pair_t_old>
 collect_w_blacs_to_atom_pairs(
-    librpa_int::WcFreqQ<T> &&Wc_freq_q,
-    const librpa_int::AtomicBasis &basis_aux,
-    const librpa_int::ArrayDesc &desc_abf,
-    const librpa_int::MpiCommHandler &comm_h)
+    librpa_int::WcFreqQResult &wc,
+    const librpa_int::AtomicBasis &basis_aux, const librpa_int::ArrayDesc &desc_abf,
+    const librpa_int::MpiCommHandler &comm_h, const librpa_int::PeriodicBoundaryData &pbc,
+    const librpa_int::SymmetryContext &symmetry, const librpa_int::SymmetryQPointView *restore_view)
 {
     using namespace librpa_int;
 
@@ -500,8 +499,8 @@ collect_w_blacs_to_atom_pairs(
 
     std::map<double, atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old>
         Wc_freq_q_atom_pair;
-    for (auto &[freq, q_Wc] : Wc_freq_q)
-    {
+    const auto collect = [&](double freq, auto &q_Wc, auto scalar) {
+        using T = decltype(scalar);
         for (auto tile = q_Wc.begin(); tile != q_Wc.end();)
         {
             const auto q = tile->first;
@@ -544,7 +543,22 @@ collect_w_blacs_to_atom_pairs(
                     output = Matz(ni, nj, data, MAJOR::ROW);
             }
         }
+    };
+
+    for (auto &[freq, qs] : wc.complex_q)
+    {
+        if (restore_view)
+        {
+            global::profiler.start("g0w0_restore_compressed_full_q", "Restore compressed Wc to full q grid");
+            qs = restore_symmetry_dense_wq_map(qs, pbc, *restore_view, symmetry, basis_aux, desc_abf);
+            global::profiler.stop("g0w0_restore_compressed_full_q");
+        }
+        collect(freq, qs, cplxdb{});
     }
+    for (auto &[freq, qs] : wc.real_q)
+        collect(freq, qs, 0.0);
+    wc.complex_q.clear();
+    wc.real_q.clear();
 
     return Wc_freq_q_atom_pair;
 }
@@ -919,39 +933,28 @@ void librpa_int::api::build_gw_sigma_for_task(
         // its full-grid fallback does not restore these missing star members.
         // Expand while W remains in the compressed basis, using the existing
         // dense-path rotations; otherwise CT fills the missing q blocks by zero.
-        if (pds->pbc.klist.size() == static_cast<std::size_t>(pds->pbc.get_n_cells_bvk()) &&
+        const bool restore_full_grid =
+            pds->pbc.klist.size() == static_cast<std::size_t>(pds->pbc.get_n_cells_bvk()) &&
             chi0.qpoint_view().restore_mode == SymmetryQPointRestoreMode::FULL_CRYSTAL &&
-            chi0.active_qpoints().size() < pds->pbc.klist.size())
-        {
-            profiler.start("g0w0_restore_compressed_full_q",
-                           "Restore compressed Wc to full q grid");
+            chi0.active_qpoints().size() < pds->pbc.klist.size();
+        if (restore_full_grid)
             printf_comm_root(pds->comm_h,
                              "Restoring compressed Wc from %zu representatives to %zu full q points\n",
                              chi0.active_qpoints().size(), pds->pbc.klist.size());
-            for (auto &freq_q : Wc_freq_q)
-                freq_q.second = restore_symmetry_dense_wq_map(
-                    freq_q.second, pds->pbc, chi0.qpoint_view(), pds->symmetry_context,
-                    pds->basis_aux_shrink, wc_desc_abf);
-            profiler.stop("g0w0_restore_compressed_full_q");
-        }
         profiler.start("collect_Wc_blacs_to_atom_pairs",
                        "Collect compressed Wc from BLACS to atom pairs");
-        if (Wc.real_q.empty())
-            Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
-                std::move(Wc_freq_q), pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
-        else
-            Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
-                std::move(Wc.real_q), pds->basis_aux_shrink, pds->desc_abf_shrink, pds->comm_h);
+        Wc_freq_q_atom_pair = collect_w_blacs_to_atom_pairs(
+            Wc, pds->basis_aux_shrink, wc_desc_abf, pds->comm_h, pds->pbc,
+            pds->symmetry_context, restore_full_grid ? &chi0.qpoint_view() : nullptr);
         profiler.stop("collect_Wc_blacs_to_atom_pairs");
-        Wc_freq_q.clear();
     }
-    else
+    else if (Wc.complex_q.empty())
     {
         const Vector3_Order<int> origin{0, 0, 0};
         for (auto &[frequency, tiles] : Wc.real_q)
             Wc_gamma_freq_R[frequency].emplace(origin, std::move(tiles.begin()->second));
+        Wc.real_q.clear();
     }
-    Wc.real_q.clear();
     const bool have_real_Wc = !Wc_gamma_freq_R.empty();
     profiler.stop("g0w0_wc");
 
