@@ -2778,12 +2778,7 @@ WcFreqQResult compute_Wc_freq_q(
                     real_head_h_ptr = real_head_h_device->data();
                     real_dielectric_backup = real_dielectric_backup_device->data();
                 }
-                else
 #endif
-                {
-                    real_dielectric_backup_host.resize(count);
-                    real_dielectric_backup = real_dielectric_backup_host.data();
-                }
             }
             else
             {
@@ -3369,10 +3364,23 @@ WcFreqQResult compute_Wc_freq_q(
                 if (use_real_gamma)
                 {
                     LaConnector::copy_local(real_work_ptr, real_sc_ptr, real_count, work_desc);
+                    // The gather can replace the host transfer allocation at every frequency.
+                    // Borrow its current storage only for the duration of this solve.
+                    double *backup = real_dielectric_backup;
+                    if (gamma_head_only && !backup && real_count)
+                    {
+                        if (real_transfer.size() >= real_count)
+                            backup = real_transfer.ptr();
+                        else
+                        {
+                            real_dielectric_backup_host.resize(real_count);
+                            backup = real_dielectric_backup_host.data();
+                        }
+                    }
                     try
                     {
                         solve_dielectric_system(real_chi_ptr, real_work_ptr, work_desc,
-                                                gamma_head_only, real_dielectric_backup);
+                                                gamma_head_only, backup);
                     }
                     catch (...)
                     {
