@@ -3930,22 +3930,17 @@ static void FT_Wc_freq_q_into(
     coeff_k2r *= 1.0 / n_k_points;
     // if (librpa_int::global::myid_global == 0) cout << coeff_k2r << endl;
 
-    // Divide into batches to limit the memory consumption of temporary matrices for Fourier transform
-    // Maximal 1GB per process for HPC usage, about 500 * 500 elements with 216 k-points (6x6x6)
-    const auto maxbytes_tmpmat = gbytes;
-    // A valid BLACS rank can own no local matrix elements when the matrix is smaller than the
-    // process grid. Keep the batch divisor positive; zero local data then gives zero batches.
-    const auto size_batch_max = std::max<std::size_t>(
-        1, std::min(maxbytes_tmpmat / sizeof(cplxdb) / n_k_points, size));
+    // Each workspace receives half of the combined one-GiB budget.
+    const auto max_elements = gbytes / (2 * sizeof(cplxdb));
+    if (as_size(n_k_points) > max_elements)
+        throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
+    const auto size_batch_max = std::max<std::size_t>(1, std::min(max_elements / n_k_points, size));
     const auto n_data_batches = ceil_div(size, size_batch_max);
-    const auto n_r_batch_max = std::min(maxbytes_tmpmat / sizeof(cplxdb) / size_batch_max, as_size(n_k_points));
+    const auto n_r_batch_max = std::min(max_elements / size_batch_max, as_size(n_k_points));
     const auto n_r_batches = ceil_div(as_size(n_k_points), n_r_batch_max);
 
-    global::ofs_myid << "size_batch_max/n_r_batch_max " << size_batch_max << " " << n_r_batch_max << std::endl;
-    global::ofs_myid << "n_data_batches/n_r_batches " << n_data_batches << " " << n_r_batches << std::endl;
-
-    std::vector<cplxdb> kmat(size_batch_max * n_k_points);
-    std::vector<cplxdb> rmat(size_batch_max * n_r_batch_max);
+    std::vector<cplxdb> kmat(size ? size_batch_max * n_k_points : 0);
+    std::vector<cplxdb> rmat(size ? size_batch_max * n_r_batch_max : 0);
 
     for (auto it_freq = Wc_freq_q.begin(); it_freq != Wc_freq_q.end();)
     {
@@ -4024,10 +4019,10 @@ static void FT_Wc_freq_q_into(
                             }
                             else // assume q_fbz = -q: mat(-q) = conjgate(mat(q))
                             {
-                                Matz tmp(size_this_batch, 1, mat.ptr() + displ_data);
-                                memcpy(kmat.data() + iq * size_batch_max,
-                                       tmp.conj().ptr(),
-                                       size_this_batch * sizeof(cplxdb));
+                                const auto *source = mat.ptr() + displ_data;
+                                std::transform(source, source + size_this_batch,
+                                               kmat.data() + iq * size_batch_max,
+                                               [](cplxdb value) { return std::conj(value); });
                             }
                         }
                     }
@@ -4108,7 +4103,6 @@ static void FT_Wc_freq_q_into(
         }
         if (remove_freq_q)
         {
-            // Remove data for this frequency
             it_freq = Wc_freq_q.erase(it_freq);
         }
         else
