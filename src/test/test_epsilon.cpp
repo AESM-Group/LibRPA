@@ -749,6 +749,71 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
     }
 }
 
+void test_dense_wc_gamma_ct_handles_default_empty_tiles()
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0,
+                   0.0, 1.0, 0.0,
+                   0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(2);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+
+    // Also exercise an entirely empty input tile in the one-rank test.
+    const bool empty = librpa_int::global::myid_global ==
+                       librpa_int::global::size_global - 1;
+    const auto &q = pbc.klist.front();
+    const auto &R = pbc.Rlist.front();
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &time = tfg.get_time_nodes();
+    const auto &weights = tfg.get_costrans_f2t();
+    std::map<double, std::map<Vector3_Order<double>, Matz>> original;
+    for (std::size_t ifreq = 0; ifreq != freq.size(); ++ifreq)
+    {
+        Matz tile;
+        if (!empty)
+        {
+            tile = Matz(2, 3, MAJOR::COL);
+            for (std::size_t i = 0; i != tile.size(); ++i)
+                tile.ptr()[i] = 1.0 + ifreq + 0.1 * i;
+        }
+        assert(!empty || tile.sptr() == nullptr);
+        original[freq[ifreq]][q] = std::move(tile);
+    }
+
+    for (const bool remove_freq_q : {false, true})
+    {
+        auto input = original;
+        const auto result = librpa_int::CT_FT_Wc_freq_q(
+            librpa_int::global::mpi_comm_global_h, input, pbc, tfg, remove_freq_q);
+        assert(input.size() == (remove_freq_q ? 0 : freq.size()));
+        if (!remove_freq_q)
+            for (const auto &[f, q_tiles] : original)
+            {
+                const auto &retained = input.at(f).at(q);
+                assert(input.at(f).size() == 1);
+                assert(retained.sptr() == q_tiles.at(q).sptr());
+            }
+        assert(result.size() == time.size());
+        for (std::size_t itau = 0; itau != time.size(); ++itau)
+        {
+            assert(result.at(time[itau]).size() == 1);
+            const auto &output = result.at(time[itau]).at(R);
+            const auto &first = original.at(freq.front()).at(q);
+            assert(output.nr() == first.nr() && output.nc() == first.nc());
+            assert(output.major() == first.major());
+            assert(output.size() == first.size());
+            for (std::size_t i = 0; i != output.size(); ++i)
+            {
+                std::complex<double> expected = 0.0;
+                for (std::size_t ifreq = 0; ifreq != freq.size(); ++ifreq)
+                    expected += weights(itau, ifreq) * original.at(freq[ifreq]).at(q).ptr()[i];
+                assert_complex_close(output.ptr()[i], expected, 1e-12);
+            }
+        }
+    }
+}
+
 void test_dense_wc_real_ct_projects_large_imaginary_residual()
 {
     PeriodicBoundaryData pbc;
@@ -1280,6 +1345,7 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
+        test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
         test_wc_layout(blacs_h, "scalapack");

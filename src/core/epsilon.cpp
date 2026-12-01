@@ -4172,6 +4172,17 @@ static void CT_Wc_freq_R_into(
     for (const auto &R : pbc.Rlist)
     {
         const auto &first_tile = Wc_freq_R.at(freq_nodes.front()).at(R);
+        const auto size = first_tile.size();
+        if (size == 0)
+        {
+            // Default-constructed empty tiles have no storage to access via ptr().
+            for (const auto tau : time_nodes)
+                Wc_tau_R[tau].try_emplace(
+                    R, first_tile.nr(), first_tile.nc(), first_tile.major());
+            for (const auto freq : freq_nodes)
+                Wc_freq_R.at(freq).erase(R);
+            continue;
+        }
         for (std::size_t ifreq = 0; ifreq < freq_nodes.size(); ++ifreq)
             frequency_tiles[ifreq] = Wc_freq_R.at(freq_nodes[ifreq]).at(R).ptr();
         for (std::size_t itau = 0; itau < time_nodes.size(); ++itau)
@@ -4182,7 +4193,6 @@ static void CT_Wc_freq_R_into(
         }
 
         // Accumulate directly into the output over disjoint, cache-sized slices.
-        const auto size = first_tile.size();
         const auto slices = ceil_div(size, tile_elements);
         #pragma omp parallel for schedule(static) if(slices > 1)
         for (std::size_t slice = 0; slice < slices; ++slice)
