@@ -86,7 +86,7 @@ struct WcFreqQResult
 
 //! Only eligible Gamma-only calculations populate real_q. All other calculations populate complex_q.
 WcFreqQResult compute_Wc_freq_q(
-    Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, atpair_k_cplx_mat_t &coulmat_wc,
+    Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,
     const std::vector<std::complex<double>> &epsmac_LF_imagfreq, diele_func *df_headwing,
     const BlacsCtxtHandler &blacs_h, const librpa_int::ArrayDesc &ad, bool debug = false,

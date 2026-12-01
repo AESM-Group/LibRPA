@@ -144,16 +144,6 @@ ComplexMatrix retained_coulomb(const CrpaContext &context, const Vector3_Order<d
     return total;
 }
 
-atpair_k_cplx_mat_t copy_coulomb(const atpair_k_cplx_mat_t &input)
-{
-    atpair_k_cplx_mat_t result;
-    for (const auto &[i, js] : input)
-        for (const auto &[j, qs] : js)
-            for (const auto &[q, block] : qs)
-                result[i][j][q] = std::make_shared<ComplexMatrix>(*block);
-    return result;
-}
-
 }  // namespace
 
 template <typename T>
@@ -476,11 +466,10 @@ CrpaScreenedResponse screen_crpa_response(CrpaContext &context, Chi0QMap respons
     // The native Wc implementation owns the inverse dielectric calculation.
     // Raw v is supplied only once to its spectral filter. The local bare term
     // uses the identical threshold and never restores discarded directions.
-    auto coulomb_wc = copy_coulomb(context.coulomb);
     std::vector<std::complex<double>> epsmac;
     if (optical)
         for (double value : optical->get_head_vec()) epsmac.emplace_back(value);
-    auto wc = compute_Wc_freq_q(chi, context.coulomb, coulomb_wc,
+    auto wc = compute_Wc_freq_q(chi, context.coulomb, context.coulomb,
                                       context.sqrt_coulomb_threshold, optical != nullptr,
                                       optical ? 3 : 0, epsmac, optical, context.blacs, desc, false,
                                       ".", context.use_gpu_replace_scalapack,
