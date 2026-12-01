@@ -2358,6 +2358,11 @@ WcFreqQResult compute_Wc_freq_q(
                         for (const auto &[J, block] : rights)
                             local[2] |= !is_real_screening_block(block);
             }
+            for (const auto &[freq, atoms] : chi0.get_real_gamma_chi0())
+                for (const auto &[I, rights] : atoms)
+                    for (const auto &[J, block] : rights)
+                        for (std::size_t i = 0; i < block.size(); ++i)
+                            local[2] |= !std::isfinite(block.ptr()[i]);
         }
         comm_h.allreduce(local, global_flags, 3, MPI_MAX);
         use_real_gamma = real_candidate && !global_flags[0] && !global_flags[1] && !global_flags[2];
@@ -2976,6 +2981,9 @@ WcFreqQResult compute_Wc_freq_q(
             const auto ifreq = chi0.tfg.get_freq_index(freq);
             global::profiler.start("epsilon_wc_work_q_omega");
             global::profiler.start("epsilon_prepare_chi0_2d", "Prepare Chi0 2D block");
+            // Complex consumers (including symmetry restoration) need only the active frequency.
+            if (!use_real_gamma) chi0.promote_real_gamma_chi0(freq);
+            const auto real_input = chi0.get_real_gamma_chi0().find(freq);
             const bool has_local_chi0_q =
                 chi0.get_chi0_q().count(freq) && chi0.get_chi0_q().at(freq).count(q);
             atom_mapping<ComplexMatrix>::pair_t_old restored_chi0;
@@ -3005,7 +3013,14 @@ WcFreqQResult compute_Wc_freq_q(
                     for (const auto &[I, rights] : chi0_wq)
                         for (const auto &[J, chi] : rights)
                             set_tensor(tensors, value, I, J, chi);
-                    if (has_local_chi0_q) chi0.free_chi0_q(freq, q);
+                    if constexpr (std::is_same_v<T, double>)
+                        if (real_input != chi0.get_real_gamma_chi0().end())
+                            for (const auto &[I, rights] : real_input->second)
+                                for (const auto &[J, chi] : rights)
+                                    tensors[as_int(I)][{as_int(J), qa}] = RI::Tensor<double>(
+                                        {chi0.atbasis_abf[I], chi0.atbasis_abf[J]}, chi.sptr());
+                    if (has_local_chi0_q || real_input != chi0.get_real_gamma_chi0().end())
+                        chi0.free_chi0_q(freq, q);
                     gather_tile(tensors, value, transfer, block,
                                 "epsilon_prepare_chi0_2d_comm_map2",
                                 "epsilon_prepare_chi0_2d_collect_block");

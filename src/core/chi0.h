@@ -67,6 +67,7 @@ private:
 
     //! chi0 data in frequency domain and reciprocal space, [omega][q]
     Chi0QMap chi0_q;
+    std::map<double, ap_n_map<Matd>> real_gamma_chi0_;
     SymmetryQPointView qpoint_view_;
 
     void build_gf_Rt(Vector3_Order<int> R, double tau);
@@ -82,7 +83,7 @@ private:
                                  const std::vector<atpair_t> &atpairs_ABF,
                                  const AtomicBasis &abf_Cs,
                                  std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-                                 const BlacsCtxtHandler &blacs_ctxt_h);
+                                 const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma);
 
     // NOTE: the following three methods could be converted to static functions in chi0.cpp
     void build_chi0_q_space_time_atom_pair_routing(const Cs_LRI &Cs,
@@ -94,7 +95,7 @@ private:
                                                const std::vector<atpair_t> &atpairs_ABF,
                                                const AtomicBasis &abf_Cs,
                                                std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-                                               const BlacsCtxtHandler &blacs_ctxt_h);
+                                               const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma);
 
     //! Internal procedure to compute chi0_q in the conventional method, i.e. in frequency domain and reciprocal space
     void build_chi0_q_conventional(LibrpaParallelRouting routing, const Cs_LRI &Cs,
@@ -154,8 +155,12 @@ public:
                const std::vector<atpair_t> &atpair_ABF,
                const AtomicBasis &abf_Cs,
                std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-               const BlacsCtxtHandler &blacs_ctxt_h);
+               const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma = false);
+    //! The optional real Gamma storage is for a consuming Wc calculation.
+    //! Other builds keep the complex map contract used by RPA and cRPA.
     const Chi0QMap &get_chi0_q() const { return chi0_q; }
+    const std::map<double, ap_n_map<Matd>> &get_real_gamma_chi0() const { return real_gamma_chi0_; }
+    void promote_real_gamma_chi0(double freq);
     //! Collective setter. An empty outer table disables selection; an all-zero
     //! table builds zero response. Endpoint weights in [0,1] multiply both f and (1-f).
     void set_band_selection(const BandSelection &selection);

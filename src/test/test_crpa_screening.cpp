@@ -199,6 +199,35 @@ void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = fa
             if (!wc.complex_q.empty() || wc.real_q.size() != result.frequencies.size())
                 throw std::runtime_error("Gamma cRPA did not retain real Wc");
         }
+        if (gamma_only && !all_bands)
+        {
+            chi.clear_band_selection();
+            chi.build(LIBRPA_ROUTING_LIBRI, LIBRPA_METHOD_SPACE_TIME, ds.cs_data, pairs,
+                      ds.basis_aux, no_shrink, ds.blacs_h, true);
+            if (!chi.get_chi0_q().empty() || chi.get_real_gamma_chi0().size() != full.size())
+                throw std::runtime_error("Gamma producer did not use native real response storage");
+            const auto q = chi.active_qpoints().front();
+            for (const auto &[freq, qs] : full)
+            {
+                const auto &expected = qs.at(q);
+                const auto &real = chi.get_real_gamma_chi0().at(freq);
+                if (real.size() != expected.size())
+                    throw std::runtime_error("Gamma producer changed local response ownership");
+                for (const auto &[I, rights] : expected)
+                    for (const auto &[J, block] : rights)
+                        for (int k = 0; k < block.size; ++k)
+                            close(real.at(I).at(J).ptr()[k], block.c[k], 1e-12);
+                chi.promote_real_gamma_chi0(freq);
+                for (const auto &[I, rights] : expected)
+                    for (const auto &[J, block] : rights)
+                        for (int k = 0; k < block.size; ++k)
+                            close(chi.get_chi0_q().at(freq).at(q).at(I).at(J).c[k],
+                                  block.c[k], 1e-12);
+                chi.free_chi0_q(freq, q);
+            }
+            if (!chi.get_real_gamma_chi0().empty())
+                throw std::runtime_error("Gamma response retained promoted tiles");
+        }
         auto resident_full = full;
         chi.swap_chi0_q(resident_full);
         auto incoming = selection;

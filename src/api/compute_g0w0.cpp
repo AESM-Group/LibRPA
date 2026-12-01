@@ -811,30 +811,34 @@ void librpa_int::api::build_gw_sigma_for_task(
     std::map<Vector3_Order<double>, ComplexMatrix> empty_sinvS;
     auto &sinvS_chi0 = shrink_chi_from_full_abfs ? pds->sinvS : empty_sinvS;
     chi0.build(routing, LIBRPA_METHOD_SPACE_TIME, cs_data_chi0, pds->atpairs_local,
-               basis_aux_chi0, sinvS_chi0, pds->blacs_h);
+               basis_aux_chi0, sinvS_chi0, pds->blacs_h, !on_response);
     profiler.stop("chi0_build");
     pds->comm_h.barrier();
     if (on_response) on_response(chi0.get_chi0_q());
 
     if (debug)
     { // debug, check chi0
-        for (const auto &chi0q: chi0.get_chi0_q())
-        {
-            const int ifreq = chi0.tfg.get_freq_index(chi0q.first);
-            for (const auto &[q, IJchi0]: chi0q.second)
-            {
-                const int iq = pds->pbc.get_k_index_full(q);
-                for (const auto &[I, J_chi0]: IJchi0)
+        const auto dump_blocks = [&](double freq, const auto &q, const auto &blocks) {
+            const int ifreq = chi0.tfg.get_freq_index(freq);
+            const int iq = pds->pbc.get_k_index_full(q);
+            for (const auto &[I, rights] : blocks)
+                for (const auto &[J, block] : rights)
                 {
-                    for (const auto &[J, chi0]: J_chi0)
-                    {
-                        std::stringstream ss;
-                        ss << "chi0fq_ifreq_" << ifreq << "_iq_" << iq << "_I_" << I << "_J_" << J << "_id_" << pds->comm_h.myid << ".mtx";
-                        print_complex_matrix_mm(chi0, librpa_int::path_as_directory(opts.output_dir) + ss.str(), 1e-15);
-                    }
+                    std::stringstream ss;
+                    ss << "chi0fq_ifreq_" << ifreq << "_iq_" << iq << "_I_" << I << "_J_" << J
+                       << "_id_" << pds->comm_h.myid << ".mtx";
+                    const auto path = librpa_int::path_as_directory(opts.output_dir) + ss.str();
+                    if constexpr (std::is_same_v<std::decay_t<decltype(block)>, Matd>)
+                        print_matrix_mm_file(block, path, "", 1e-15, false, true);
+                    else
+                        print_complex_matrix_mm(block, path, 1e-15);
                 }
-            }
-        }
+        };
+        for (const auto &[freq, qs] : chi0.get_chi0_q())
+            for (const auto &[q, blocks] : qs)
+                dump_blocks(freq, q, blocks);
+        for (const auto &[freq, blocks] : chi0.get_real_gamma_chi0())
+            dump_blocks(freq, chi0.active_qpoints().front(), blocks);
     }
     pds->comm_h.barrier();
 
