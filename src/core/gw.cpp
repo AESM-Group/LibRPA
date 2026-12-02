@@ -1621,9 +1621,8 @@ void G0W0::build_spacetime(
         }
 
         profiler.start("g0w0_build_spacetime_wt_ft_wc", "Tranform Wc (q,w) -> (q,t)");
-        auto Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, *Wc_freq_q_atom_pair, tfg,
+        auto Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, std::move(*Wc_freq_q_atom_pair), tfg,
                                           pbc.get_n_cells_bvk(), pbc.Rlist, wc_qlist);
-        Wc_freq_q_atom_pair->clear();
         release_free_mem();
         profiler.stop("g0w0_build_spacetime_wt_ft_wc");
 

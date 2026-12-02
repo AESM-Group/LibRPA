@@ -749,6 +749,56 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
     }
 }
 
+void test_compressed_wc_cosine_consumes_frequency_tiles()
+{
+    const auto pbc = make_wq_full_pbc();
+    const AtomicBasis basis(std::vector<std::size_t>{2, 2});
+    TFGrids tfg(6);
+    tfg.generate_minimax(1.0, 8.0);
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &tau = tfg.get_time_nodes();
+    std::map<double, atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old> input;
+    std::weak_ptr<std::valarray<cplxdb>> first_storage;
+    Matz shared;
+    const auto value = [](std::size_t k, std::size_t j) { return cplxdb(1.0 + k, 0.125 * j); };
+    if (global::mpi_comm_global_h.is_root())
+        for (std::size_t k = 0; k < freq.size(); ++k)
+            for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
+            {
+                if (iq == 1 && k == 0) continue;
+                auto &tile = input[freq[k]][0][1][pbc.klist[iq]];
+                tile = Matz(2, 2, MAJOR::ROW);
+                for (std::size_t j = 0; j < tile.size(); ++j) tile.ptr()[j] = value(k, j);
+                if (k == 0 && iq == 0) first_storage = tile.sptr();
+                if (k == 0 && iq == 2) shared = tile;
+            }
+    const auto output = CT_Wc_freq2time_q(global::mpi_comm_global_h, basis, std::move(input), tfg,
+                                           pbc.get_n_cells_bvk(), pbc.Rlist, pbc.klist);
+    assert(input.empty());
+    if (!global::mpi_comm_global_h.is_root())
+    {
+        assert(output.empty());
+        return;
+    }
+    assert(first_storage.lock() == output.at(tau[0]).at(0).at(1).at(pbc.klist[0]).sptr());
+    for (std::size_t j = 0; j < shared.size(); ++j) assert(shared.ptr()[j] == value(0, j));
+    for (std::size_t k = 0; k < tau.size(); ++k)
+        for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
+        {
+            const auto &tile = output.at(tau[k]).at(0).at(1).at(pbc.klist[iq]);
+            for (std::size_t j = 0; j < tile.size(); ++j)
+            {
+                cplxdb expected{};
+                for (std::size_t f = 0; f < freq.size(); ++f)
+                {
+                    if (iq == 1 && f == 0) continue;
+                    expected += tfg.get_costrans_f2t()(k, f) * value(f, j);
+                }
+                assert_complex_close(tile.ptr()[j], expected, 1e-12);
+            }
+        }
+}
+
 void test_dense_wc_gamma_ct_handles_default_empty_tiles()
 {
     PeriodicBoundaryData pbc;
@@ -803,6 +853,7 @@ void test_dense_wc_gamma_ct_handles_default_empty_tiles()
             assert(output.nr() == first.nr() && output.nc() == first.nc());
             assert(output.major() == first.major());
             assert(output.size() == first.size());
+            if (empty) assert(output.sptr() && output.is_data_dummy());
             for (std::size_t i = 0; i != output.size(); ++i)
             {
                 std::complex<double> expected = 0.0;
@@ -1345,6 +1396,7 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
+        test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI

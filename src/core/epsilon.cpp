@@ -4156,67 +4156,79 @@ static dense_wc_freq_r_real_t FT_Wc_freq_q_real(
     return Wc_freq_R;
 }
 
+// Read a private frequency slice before overwriting uniquely owned input
+// tiles. A missing atom-pair block contributes zero at that frequency.
+template <class T>
+static void cosine_transform_wc_tiles(const std::vector<matrix_m<T> *> &inputs,
+                                      const std::vector<matrix_m<T> *> &outputs,
+                                      const TFGrids &tfg, int rows, int cols, MAJOR major)
+{
+    const auto &weights = tfg.get_costrans_f2t();
+    const auto size = as_size(rows) * as_size(cols);
+    // sptr() adds a temporary owner. Preserve dimensioned dummy storage for empty outputs.
+    const bool reuse = size != 0 && inputs.size() == outputs.size() &&
+        std::all_of(inputs.begin(), inputs.end(), [&](const auto *tile) {
+            return tile && tile->nr() == rows && tile->nc() == cols && tile->major() == major &&
+                   tile->sptr().use_count() == 2;
+        });
+    std::vector<const T *> sources(inputs.size(), nullptr);
+    for (std::size_t k = 0; k < inputs.size(); ++k)
+        if (size && inputs[k]) sources[k] = inputs[k]->ptr();
+    for (std::size_t k = 0; k < outputs.size(); ++k)
+    {
+        if (reuse)
+            *outputs[k] = std::move(*inputs[k]);
+        else
+            *outputs[k] = matrix_m<T>(rows, cols, major);
+    }
+    if (!size) return;
+
+    const auto tile_elements = std::min<std::size_t>(size, reuse ? 256 : 4096);
+    const auto slices = ceil_div(size, tile_elements);
+    #pragma omp parallel if(slices > 1 && !omp_in_parallel())
+    {
+        std::vector<T> scratch(reuse ? inputs.size() * tile_elements : 0);
+        #pragma omp for schedule(static)
+        for (std::size_t slice = 0; slice < slices; ++slice)
+        {
+            const auto begin = slice * tile_elements;
+            const auto length = std::min(tile_elements, size - begin);
+            if (reuse)
+                for (std::size_t k = 0; k < sources.size(); ++k)
+                    std::copy_n(sources[k] + begin, length, scratch.data() + k * tile_elements);
+            for (std::size_t itau = 0; itau < outputs.size(); ++itau)
+            {
+                auto *target = outputs[itau]->ptr() + begin;
+                std::fill_n(target, length, T{});
+                for (std::size_t k = 0; k < sources.size(); ++k)
+                {
+                    if (!sources[k]) continue;
+                    const auto *source = reuse ? scratch.data() + k * tile_elements : sources[k] + begin;
+                    const auto weight = weights(itau, k);
+                    for (std::size_t i = 0; i < length; ++i)
+                        target[i] += weight * source[i];
+                }
+            }
+        }
+    }
+}
+
 template <class T>
 static void CT_Wc_freq_R_into(
     std::map<double, std::map<Vector3_Order<int>, matrix_m<T>>> &Wc_freq_R,
     std::map<double, std::map<Vector3_Order<int>, matrix_m<T>>> &Wc_tau_R,
     const PeriodicBoundaryData &pbc, const TFGrids &tfg)
 {
-    const auto &freq_nodes = tfg.get_freq_nodes();
-    const auto &time_nodes = tfg.get_time_nodes();
-    const auto &weights = tfg.get_costrans_f2t();
-    std::vector<const T *> frequency_tiles(freq_nodes.size());
-    std::vector<T *> time_tiles(time_nodes.size());
-    constexpr std::size_t tile_elements = 4096;
-
     for (const auto &R : pbc.Rlist)
     {
-        const auto &first_tile = Wc_freq_R.at(freq_nodes.front()).at(R);
-        const auto size = first_tile.size();
-        if (size == 0)
-        {
-            // Default-constructed empty tiles have no storage to access via ptr().
-            for (const auto tau : time_nodes)
-                Wc_tau_R[tau].try_emplace(
-                    R, first_tile.nr(), first_tile.nc(), first_tile.major());
-            for (const auto freq : freq_nodes)
-                Wc_freq_R.at(freq).erase(R);
-            continue;
-        }
-        for (std::size_t ifreq = 0; ifreq < freq_nodes.size(); ++ifreq)
-            frequency_tiles[ifreq] = Wc_freq_R.at(freq_nodes[ifreq]).at(R).ptr();
-        for (std::size_t itau = 0; itau < time_nodes.size(); ++itau)
-        {
-            auto &tile = Wc_tau_R[time_nodes[itau]].try_emplace(
-                R, first_tile.nr(), first_tile.nc(), first_tile.major()).first->second;
-            time_tiles[itau] = tile.ptr();
-        }
-
-        // Accumulate directly into the output over disjoint, cache-sized slices.
-        const auto slices = ceil_div(size, tile_elements);
-        #pragma omp parallel for schedule(static) if(slices > 1)
-        for (std::size_t slice = 0; slice < slices; ++slice)
-        {
-            const auto begin = slice * tile_elements;
-            const auto end = begin + std::min(tile_elements, size - begin);
-            for (std::size_t itau = 0; itau < time_nodes.size(); ++itau)
-            {
-                auto *target = time_tiles[itau];
-                const auto *first = frequency_tiles.front();
-                const auto first_weight = weights(itau, 0);
-                for (std::size_t i = begin; i < end; ++i)
-                    target[i] = first_weight * first[i];
-
-                for (std::size_t ifreq = 1; ifreq < freq_nodes.size(); ++ifreq)
-                {
-                    const auto *source = frequency_tiles[ifreq];
-                    const auto weight = weights(itau, ifreq);
-                    for (std::size_t i = begin; i < end; ++i)
-                        target[i] += weight * source[i];
-                }
-            }
-        }
-        for (const auto freq : freq_nodes)
+        std::vector<matrix_m<T> *> inputs, outputs;
+        for (const auto freq : tfg.get_freq_nodes())
+            inputs.push_back(&Wc_freq_R.at(freq).at(R));
+        for (const auto tau : tfg.get_time_nodes())
+            outputs.push_back(&Wc_tau_R[tau][R]);
+        const auto &first = *inputs.front();
+        cosine_transform_wc_tiles(inputs, outputs, tfg, first.nr(), first.nc(), first.major());
+        for (const auto freq : tfg.get_freq_nodes())
             Wc_freq_R.at(freq).erase(R);
     }
 }
@@ -4569,16 +4581,13 @@ map<double, atom_mapping<std::map<Vector3_Order<double>, matrix_m<complex<double
 CT_Wc_freq2time_q(
     const MpiCommHandler &comm_h,
     const AtomicBasis &atbasis_abf,
-    const map<double,
+    map<double,
               atom_mapping<std::map<Vector3_Order<double>, matrix_m<complex<double>>>>::pair_t_old>
-        &Wc_freq_q,
+        Wc_freq_q,
     const TFGrids &tfg, const int &n_k_points, const vector<Vector3_Order<int>> &Rlist,
     const vector<Vector3_Order<double>> &qlist)
 {
-    using std::set;
-    using std::pair;
     using global::lib_printf_root;
-    using global::lib_printf_coll;
     // major of Wc_freq_q input and Wc_tau_R output
     const MAJOR major_Wc = MAJOR::ROW;
 
@@ -4605,83 +4614,57 @@ CT_Wc_freq2time_q(
         throw LIBRPA_RUNTIME_ERROR(
             "Wc frequency-to-time transform has incompatible q/basis coverage");
 
-    set<pair<atom_t, atom_t>> atpairs_unique;
-    for (const auto &freq_MuNuqWc : Wc_freq_q)
+    // Set up the distinct pair-owned maps before entering OpenMP. A worker
+    // can then erase each input q block immediately after transforming it.
+    using QTiles = std::map<Vector3_Order<double>, Matz>;
+    struct PairTiles
     {
-        for (const auto &Mu_NuqWc : freq_MuNuqWc.second)
-        {
-            const auto Mu = Mu_NuqWc.first;
-            for (const auto &Nu_qWc : Mu_NuqWc.second)
+        int rows, cols;
+        std::vector<QTiles *> frequency;
+        std::vector<QTiles *> time;
+    };
+    std::map<atpair_t, PairTiles> pairs;
+    const auto &nodes = tfg.get_freq_nodes();
+    for (auto &[freq, atoms] : Wc_freq_q)
+    {
+        const auto node = std::find(nodes.begin(), nodes.end(), freq);
+        for (auto &[left, rights] : atoms)
+            for (auto &[right, qs] : rights)
             {
-                const auto Nu = Nu_qWc.first;
-                atpairs_unique.insert({Mu, Nu});
-                for (const auto &q_Wc : Nu_qWc.second)
+                auto &pair = pairs[{left, right}];
+                if (pair.frequency.empty())
                 {
-                    assert(q_Wc.second.major() == major_Wc);
+                    pair.rows = as_int(atbasis_abf[left]);
+                    pair.cols = as_int(atbasis_abf[right]);
+                    pair.frequency.resize(ngrids, nullptr);
+                    for (const double tau : tfg.get_time_nodes())
+                        pair.time.push_back(&Wc_tau_q[tau][left][right]);
                 }
+                if (node != nodes.end()) pair.frequency[node - nodes.begin()] = &qs;
             }
-        }
     }
-    vector<pair<int, pair<atom_t, atom_t>>> itau_atpair_all;
-    // allocate space before hand
+    std::vector<PairTiles *> tasks;
+    for (auto &[key, pair] : pairs) tasks.push_back(&pair);
 
-    for (int itau = 0; itau != ngrids; itau++)
+    #pragma omp parallel for schedule(dynamic) if(tasks.size() > 1)
+    for (std::size_t i = 0; i < tasks.size(); ++i)
     {
-        auto tau = tfg.get_time_nodes()[itau];
-        for (auto atpair_unique : atpairs_unique)
+        auto &pair = *tasks[i];
+        std::vector<Matz *> inputs(ngrids), outputs(ngrids);
+        for (const auto &q : qlist)
         {
-            const auto Mu = atpair_unique.first;
-            const int n_mu = atbasis_abf[Mu];
-            const auto Nu = atpair_unique.second;
-            const int n_nu = atbasis_abf[Nu];
-            for (auto q : qlist)
-                Wc_tau_q[tau][Mu][Nu][q] = matrix_m<complex<double>>(n_mu, n_nu, major_Wc);
-            itau_atpair_all.push_back({itau, atpair_unique});
-        }
-    }
-
-    lib_printf_coll("Task %4d: distributing %d {I, J, R, tau} on %d threads\n",
-                    comm_h.myid, itau_atpair_all.size(),
-                    omp_get_max_threads());
-
-#pragma omp parallel for schedule(dynamic)
-    for (auto itau_atpair : itau_atpair_all)
-    {
-        const auto itau = itau_atpair.first;
-        const auto tau = tfg.get_time_nodes()[itau];
-        const auto Mu = itau_atpair.second.first;
-        const auto Nu = itau_atpair.second.second;
-        const int n_mu = atbasis_abf[Mu];
-        const int n_nu = atbasis_abf[Nu];
-
-        // thread local temporary matrix
-        matrix_m<complex<double>> Wtq_temp(n_mu, n_nu, major_Wc);
-
-        for (int ifreq = 0; ifreq < ngrids; ifreq++)
-        {
-            const auto freq = tfg.get_freq_nodes()[ifreq];
-            const auto f2t = tfg.get_costrans_f2t()(itau, ifreq);
-            // ofs_myid << "f2t cos eff for freq " << freq << " -> tau " << tau  << ": " << f2t <<
-            // "\n";
-            if (Wc_freq_q.count(freq) == 0) continue;
-            if (Wc_freq_q.at(freq).count(Mu) == 0) continue;
-            if (Wc_freq_q.at(freq).at(Mu).count(Nu) == 0) continue;
-            // cout << "freq: " << freq << "\n";
-
-            const auto &Wc_q_all = Wc_freq_q.at(freq).at(Mu).at(Nu);
-            for (auto &Wc_q : Wc_q_all)
+            for (int k = 0; k < ngrids; ++k)
             {
-                const auto q = Wc_q.first;
-                const auto &Wc = Wc_q.second;
-                const double weight = f2t;
-                Wtq_temp = Wc * weight;
-                // omp_set_lock(&lock_Wc);
-                Wc_tau_q[tau][Mu][Nu][q] += Wtq_temp;
-                // omp_unset_lock(&lock_Wc);
+                auto *qs = pair.frequency[k];
+                inputs[k] = qs && qs->count(q) ? &qs->at(q) : nullptr;
+                outputs[k] = &(*pair.time[k])[q];
             }
+            cosine_transform_wc_tiles(inputs, outputs, tfg, pair.rows, pair.cols, major_Wc);
+            for (auto *qs : pair.frequency)
+                if (qs) qs->erase(q);
         }
     }
-
+    Wc_freq_q.clear();
     lib_printf_root("Done converting Wc q,w -> q,t\n");
     comm_h.barrier();
 
