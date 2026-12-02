@@ -2515,12 +2515,13 @@ WcFreqQResult compute_Wc_freq_q(
                                             qpts.size(), qf.x, qf.y, qf.z);
         const bool debug_output = global::should_output(LIBRPA_VERBOSE_DEBUG);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+        std::unique_ptr<ddla::vector<cplxdb>> device_product, device_coulomb;
         if (use_gpu_replace_scalapack && !use_real_gamma)
         {
-            ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&coul_chi0_block_ptr,
-                                               power_local_count * sizeof(std::complex<double>)));
-            ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&coul_block_ptr,
-                                               power_local_count * sizeof(std::complex<double>)));
+            device_product = std::make_unique<ddla::vector<cplxdb>>(blacs_h.ddla_handle, power_local_count);
+            device_coulomb = std::make_unique<ddla::vector<cplxdb>>(blacs_h.ddla_handle, power_local_count);
+            coul_chi0_block_ptr = device_product->data();
+            coul_block_ptr = device_coulomb->data();
         }
 #endif
         const bool gamma_full_headwing = gamma_point && use_full_headwing;
@@ -2731,6 +2732,7 @@ WcFreqQResult compute_Wc_freq_q(
                 option_dielect_func, n_nonsingular, n_abf, n_singular, sqrt_coulomb_threshold);
         }
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+        std::unique_ptr<ddla::vector<cplxdb>> device_head, device_head_h;
         std::complex<double> *gamma_head_eigen_device = nullptr;
         std::complex<double> *gamma_head_h_device = nullptr;
         std::unique_ptr<ddla::vector<double>> real_head_device, real_head_h_device,
@@ -2793,12 +2795,12 @@ WcFreqQResult compute_Wc_freq_q(
                 {
                     const size_t eigen_local_size =
                         std::max<size_t>(1, complex_head.size());
-                    ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, &gamma_head_eigen_device,
-                                                    eigen_local_size * sizeof(std::complex<double>)));
+                    device_head = std::make_unique<ddla::vector<cplxdb>>(blacs_h.ddla_handle, eigen_local_size);
+                    gamma_head_eigen_device = device_head->data();
                     LaConnector::copy_local(gamma_head_eigen_device, complex_head.ptr(),
                                             complex_head.size(), work_desc);
-                    ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, &gamma_head_h_device,
-                                                    sizeof(std::complex<double>)));
+                    device_head_h = std::make_unique<ddla::vector<cplxdb>>(blacs_h.ddla_handle, 1);
+                    gamma_head_h_device = device_head_h->data();
                 }
 #endif
             }
@@ -3469,18 +3471,6 @@ WcFreqQResult compute_Wc_freq_q(
                     global::profiler.get_wall_time_last("epsilon_wc_work_q_omega"),
                     global::profiler.get_cpu_time_last("epsilon_wc_work_q_omega"));
         }
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        if (use_gpu_replace_scalapack && !use_real_gamma)
-        {
-            if (gamma_head_eigen_device != nullptr)
-                ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, gamma_head_eigen_device));
-            if (gamma_head_h_device != nullptr)
-                ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, gamma_head_h_device));
-            ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, coul_chi0_block_ptr));
-            ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, coul_block_ptr));
-        }
-
-#endif
     }
 #else
     throw std::logic_error("need compilation with LibRI");
