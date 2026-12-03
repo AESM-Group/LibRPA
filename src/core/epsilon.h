@@ -109,8 +109,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> FT_Wc_freq_q(
     const AtomicBasis *atbasis_Wc = nullptr,
     const ArrayDesc *ad_Wc = nullptr);
 
-//! Mixed host cosine GEMM can borrow a caller-owned CPU handle; the owner must
-//! outlive this call. Missing CPU handles retain the local self-grid fallback.
+//! Dense Wc(q,iw) -> complex Wc(R,tau).
 std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const MpiCommHandler &comm_h,
     std::map<double, std::map<Vector3_Order<double>, Matz>> &Wc_freq_q,
@@ -120,8 +119,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const std::string &output_dir = ".", const ArrayDesc *ad_Wc = nullptr,
     const AtomicBasis *atbasis_Wc = nullptr,
     const SymmetryQPointView *qpoint_view = nullptr,
-    const SymmetryContext *symmetry_context = nullptr,
-    const BlacsCtxtHandler *mixed_cpu_owner = nullptr);
+    const SymmetryContext *symmetry_context = nullptr);
 
 //! Dense Wc(q,iw) -> real Wc(R,tau), consuming Wc_freq_q.
 std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
@@ -146,14 +144,14 @@ CT_FT_Wc_q2R_freq2time(
     const TFGrids &tfg, const PeriodicBoundaryData &pbc, const std::vector<Vector3_Order<int>> &Rlist,
     const std::string &output_dir);
 
-/// @brief Wc(q,w) -> Wc(q,t)
+/// @brief Wc(q,w) -> Wc(q,t). Move the input map to reuse its tiles.
 std::map<double, atom_mapping<std::map<Vector3_Order<double>, matrix_m<std::complex<double>>>>::pair_t_old>
 CT_Wc_freq2time_q(
     const MpiCommHandler &comm_h,
     const AtomicBasis &atbasis_abf,
-    const std::map<double,
+    std::map<double,
               atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old>
-        &Wc_freq_q,
+        Wc_freq_q,
     const TFGrids &tfg, const int &n_kpoints, const std::vector<Vector3_Order<int>> &Rlist,
     const std::vector<Vector3_Order<double>> &qlist);
 

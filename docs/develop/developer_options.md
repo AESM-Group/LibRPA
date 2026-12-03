@@ -19,17 +19,15 @@ The affected products are:
 
 - Ordinary Gamma Wc: `S chi0`, `-(S chi0) S`, and `Sc (X-Sc)`, where
   `S=sqrt(V)`, `Sc=sqrt(Vc)` and the complex solve gives `epsilon X=Sc`.
-- The complex Wc frequency-to-time cosine transform: real cosine coefficients
-  multiply complex Wc batches through a local DDLA CPU GEMM.
 - Eligible cRPA pair-density contractions: real coefficients are retained for
   the mixed CPU-handle path, with the conventional contraction used when those
   CPU resources are unavailable.
 
-The DDLA handle and owning descriptors select the execution backend. Mixed
-cosine transforms stay on the CPU; Gamma head/wing corrections and linear
-solves retain complex FP64. LibDDLA manages the mixed-GEMM scratch internally.
+The DDLA handle and owning descriptors select the execution backend.
+Gamma head/wing corrections and linear solves retain complex FP64.
+LibDDLA manages the mixed-GEMM scratch internally.
 
 Compare OFF/ON using identical inputs, resources and numerical references.
-Use inclusive Wc/transform timings to account for setup and transfers;
-`epsilon_compute_eps_pgemm_1/2`, `epsilon_multiply_coulwc_2` and
-`wc_cosine_gemm` identify the eligible products in profiler output.
+Use inclusive Wc build and cRPA contraction timings to account for setup
+and transfers. In the Wc build, `epsilon_compute_eps_pgemm_1/2` and
+`epsilon_multiply_coulwc_2` identify the eligible products in profiler output.

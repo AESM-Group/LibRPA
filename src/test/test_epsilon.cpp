@@ -612,9 +612,8 @@ void test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(const BlacsCtxtHandl
     assert_dense_wq_rspace_maps_close(actual, expected);
 }
 
-void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_owner,
-                                                   const MAJOR major = MAJOR::COL,
-                                                   const bool empty_last_rank = false)
+void test_dense_wc_real_ct_matches_complex_real_part(const MAJOR major = MAJOR::COL,
+                                                     const bool empty_last_rank = false)
 {
     const auto pbc = make_wq_full_pbc();
     TFGrids tfg(2);
@@ -644,57 +643,36 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
         }
     }
 
-    auto legacy_input = input;
+    auto complex_input = input;
     auto real_input = input;
-    const bool saved_mixed = librpa_int::global::dev_opts.use_mixed_type_ddla;
-    librpa_int::global::dev_opts.use_mixed_type_ddla = false;
-    const auto legacy = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, legacy_input, pbc, tfg, true,
-        false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &cpu_owner);
-#ifdef LIBRPA_USE_DDLA
-    auto mixed_input = input;
-    librpa_int::global::dev_opts.use_mixed_type_ddla = true;
-    const auto mixed = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, mixed_input, pbc, tfg, true);
-    assert(mixed_input.empty());
-    assert_dense_wq_rspace_maps_close(mixed, legacy);
-    const auto original_handle = cpu_owner.ddla_cpu_handle;
-    assert(original_handle != nullptr);
-    for (int repeat = 0; repeat != 2; ++repeat)
+    const auto complex_result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, complex_input, pbc, tfg);
+    auto retained_input = input;
+    for (auto &[freq, blocks] : retained_input)
+        for (auto &[q, tile] : blocks)
+            tile = tile.copy();
+    const auto retained_result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, retained_input, pbc, tfg, false);
+    assert_dense_wq_rspace_maps_close(retained_result, complex_result);
+    assert(retained_input.size() == input.size());
+    for (const auto &[freq, blocks] : input)
     {
-        auto borrowed_input = input;
-        const auto borrowed = librpa_int::CT_FT_Wc_freq_q(
-            librpa_int::global::mpi_comm_global_h, borrowed_input, pbc, tfg, false,
-            false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &cpu_owner);
-        assert_dense_wq_rspace_maps_close(borrowed, mixed);
-        assert(cpu_owner.ddla_cpu_handle == original_handle);
-        assert(borrowed_input.size() == input.size());
-        for (const auto &[freq, blocks] : input)
-            for (const auto &[q, expected] : blocks)
-            {
-                const auto &retained = borrowed_input.at(freq).at(q);
-                assert(retained.major() == expected.major());
-                assert(retained.size() == expected.size());
-                for (std::size_t i = 0; i != expected.size(); ++i)
-                    assert(retained.ptr()[i] == expected.ptr()[i]);
-            }
+        assert(retained_input.at(freq).size() == blocks.size());
+        for (const auto &[q, expected] : blocks)
+        {
+            const auto &retained = retained_input.at(freq).at(q);
+            assert(retained.major() == expected.major());
+            assert(retained.nr() == expected.nr() && retained.nc() == expected.nc());
+            for (std::size_t i = 0; i != expected.size(); ++i)
+                assert(retained.ptr()[i] == expected.ptr()[i]);
+        }
     }
-    // An optional owner without a CPU handle retains the existing self fallback.
-    const BlacsCtxtHandler missing_cpu_owner;
-    auto fallback_input = input;
-    const auto fallback = librpa_int::CT_FT_Wc_freq_q(
-        librpa_int::global::mpi_comm_global_h, fallback_input, pbc, tfg, true,
-        false, 0, -1, false, ".", nullptr, nullptr, nullptr, nullptr, &missing_cpu_owner);
-    assert(fallback_input.empty());
-    assert_dense_wq_rspace_maps_close(fallback, mixed);
-#endif
-    librpa_int::global::dev_opts.use_mixed_type_ddla = saved_mixed;
     const auto actual = librpa_int::CT_FT_Wc_freq_q_real(
         librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
-    assert(legacy_input.empty());
+    assert(complex_input.empty());
     assert(real_input.empty());
 
-    for (const auto &[tau, expected_Rs] : legacy)
+    for (const auto &[tau, expected_Rs] : complex_result)
     {
         assert(actual.count(tau) != 0);
         for (const auto &[R, expected] : expected_Rs)
@@ -705,6 +683,184 @@ void test_dense_wc_real_ct_matches_legacy_real_part(const BlacsCtxtHandler &cpu_
             assert(result.size() == expected.size());
             for (std::size_t i = 0; i != result.size(); ++i)
                 assert(std::abs(result.ptr()[i] - expected.ptr()[i].real()) < 1e-12);
+        }
+    }
+}
+
+void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0,
+                   0.0, 1.0, 0.0,
+                   0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(6);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+
+    // A partial last slice on the owner and empty tiles on the other ranks.
+    ArrayDesc desc(blacs_h);
+    desc.init(1, 4101, 1, 4101, 0, 0);
+    const auto &q = pbc.klist.front();
+    const auto &R = pbc.Rlist.front();
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &time = tfg.get_time_nodes();
+    const auto &weights = tfg.get_costrans_f2t();
+    std::map<double, std::map<Vector3_Order<double>, Matz>> input;
+    std::map<double, std::map<Vector3_Order<double>, Matz>> real_input;
+    for (std::size_t i = 0; i < freq.size(); ++i)
+    {
+        Matz tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        Matz real_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        for (std::size_t j = 0; j < tile.size(); ++j)
+        {
+            const double real = 0.1 * i + 0.001 * j;
+            tile.ptr()[j] = {real, 0.02 * i * i - 0.0001 * j};
+            real_tile.ptr()[j] = real;
+        }
+        input[freq[i]][q] = std::move(tile);
+        real_input[freq[i]][q] = std::move(real_tile);
+    }
+
+    const auto result = librpa_int::CT_FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, input, pbc, tfg, false);
+    const auto real_result = librpa_int::CT_FT_Wc_freq_q_real(
+        librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
+    assert(input.size() == freq.size());
+    assert(real_input.empty());
+    assert(result.size() == time.size());
+    assert(real_result.size() == time.size());
+    for (std::size_t itau = 0; itau < time.size(); ++itau)
+    {
+        const auto &output = result.at(time[itau]).at(R);
+        const auto &real_output = real_result.at(time[itau]).at(R);
+        assert(output.nr() == desc.m_loc());
+        assert(output.nc() == desc.n_loc());
+        assert(output.major() == MAJOR::ROW);
+        assert(real_output.nr() == output.nr() && real_output.nc() == output.nc());
+        assert(real_output.major() == output.major());
+        for (std::size_t i = 0; i < output.size(); ++i)
+        {
+            std::complex<double> expected = 0.0;
+            for (std::size_t ifreq = 0; ifreq < freq.size(); ++ifreq)
+                expected += weights(itau, ifreq) * input.at(freq[ifreq]).at(q).ptr()[i];
+            assert_complex_close(output.ptr()[i], expected, 1e-12);
+            assert(std::abs(real_output.ptr()[i] - expected.real()) < 1e-12);
+        }
+    }
+}
+
+void test_compressed_wc_cosine_consumes_frequency_tiles()
+{
+    const auto pbc = make_wq_full_pbc();
+    const AtomicBasis basis(std::vector<std::size_t>{2, 2});
+    TFGrids tfg(6);
+    tfg.generate_minimax(1.0, 8.0);
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &tau = tfg.get_time_nodes();
+    std::map<double, atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old> input;
+    std::weak_ptr<std::valarray<cplxdb>> first_storage;
+    Matz shared;
+    const auto value = [](std::size_t k, std::size_t j) { return cplxdb(1.0 + k, 0.125 * j); };
+    if (global::mpi_comm_global_h.is_root())
+        for (std::size_t k = 0; k < freq.size(); ++k)
+            for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
+            {
+                if (iq == 1 && k == 0) continue;
+                auto &tile = input[freq[k]][0][1][pbc.klist[iq]];
+                tile = Matz(2, 2, MAJOR::ROW);
+                for (std::size_t j = 0; j < tile.size(); ++j) tile.ptr()[j] = value(k, j);
+                if (k == 0 && iq == 0) first_storage = tile.sptr();
+                if (k == 0 && iq == 2) shared = tile;
+            }
+    const auto output = CT_Wc_freq2time_q(global::mpi_comm_global_h, basis, std::move(input), tfg,
+                                           pbc.get_n_cells_bvk(), pbc.Rlist, pbc.klist);
+    assert(input.empty());
+    if (!global::mpi_comm_global_h.is_root())
+    {
+        assert(output.empty());
+        return;
+    }
+    assert(first_storage.lock() == output.at(tau[0]).at(0).at(1).at(pbc.klist[0]).sptr());
+    for (std::size_t j = 0; j < shared.size(); ++j) assert(shared.ptr()[j] == value(0, j));
+    for (std::size_t k = 0; k < tau.size(); ++k)
+        for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
+        {
+            const auto &tile = output.at(tau[k]).at(0).at(1).at(pbc.klist[iq]);
+            for (std::size_t j = 0; j < tile.size(); ++j)
+            {
+                cplxdb expected{};
+                for (std::size_t f = 0; f < freq.size(); ++f)
+                {
+                    if (iq == 1 && f == 0) continue;
+                    expected += tfg.get_costrans_f2t()(k, f) * value(f, j);
+                }
+                assert_complex_close(tile.ptr()[j], expected, 1e-12);
+            }
+        }
+}
+
+void test_dense_wc_gamma_ct_handles_default_empty_tiles()
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0,
+                   0.0, 1.0, 0.0,
+                   0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(2);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+
+    // Also exercise an entirely empty input tile in the one-rank test.
+    const bool empty = librpa_int::global::myid_global ==
+                       librpa_int::global::size_global - 1;
+    const auto &q = pbc.klist.front();
+    const auto &R = pbc.Rlist.front();
+    const auto &freq = tfg.get_freq_nodes();
+    const auto &time = tfg.get_time_nodes();
+    const auto &weights = tfg.get_costrans_f2t();
+    std::map<double, std::map<Vector3_Order<double>, Matz>> original;
+    for (std::size_t ifreq = 0; ifreq != freq.size(); ++ifreq)
+    {
+        Matz tile;
+        if (!empty)
+        {
+            tile = Matz(2, 3, MAJOR::COL);
+            for (std::size_t i = 0; i != tile.size(); ++i)
+                tile.ptr()[i] = 1.0 + ifreq + 0.1 * i;
+        }
+        assert(!empty || tile.sptr() == nullptr);
+        original[freq[ifreq]][q] = std::move(tile);
+    }
+
+    for (const bool remove_freq_q : {false, true})
+    {
+        auto input = original;
+        const auto result = librpa_int::CT_FT_Wc_freq_q(
+            librpa_int::global::mpi_comm_global_h, input, pbc, tfg, remove_freq_q);
+        assert(input.size() == (remove_freq_q ? 0 : freq.size()));
+        if (!remove_freq_q)
+            for (const auto &[f, q_tiles] : original)
+            {
+                const auto &retained = input.at(f).at(q);
+                assert(input.at(f).size() == 1);
+                assert(retained.sptr() == q_tiles.at(q).sptr());
+            }
+        assert(result.size() == time.size());
+        for (std::size_t itau = 0; itau != time.size(); ++itau)
+        {
+            assert(result.at(time[itau]).size() == 1);
+            const auto &output = result.at(time[itau]).at(R);
+            const auto &first = original.at(freq.front()).at(q);
+            assert(output.nr() == first.nr() && output.nc() == first.nc());
+            assert(output.major() == first.major());
+            assert(output.size() == first.size());
+            if (empty) assert(output.sptr() && output.is_data_dummy());
+            for (std::size_t i = 0; i != output.size(); ++i)
+            {
+                std::complex<double> expected = 0.0;
+                for (std::size_t ifreq = 0; ifreq != freq.size(); ++ifreq)
+                    expected += weights(itau, ifreq) * original.at(freq[ifreq]).at(q).ptr()[i];
+                assert_complex_close(output.ptr()[i], expected, 1e-12);
+            }
         }
     }
 }
@@ -1236,9 +1392,12 @@ int main(int argc, char *argv[])
 #ifdef LIBRPA_USE_DDLA
         blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
 #endif
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h);
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h, MAJOR::ROW);
-        test_dense_wc_real_ct_matches_legacy_real_part(blacs_h, MAJOR::COL, true);
+        test_dense_wc_real_ct_matches_complex_real_part();
+        test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
+        test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
+        test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
+        test_compressed_wc_cosine_consumes_frequency_tiles();
+        test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
         test_wc_layout(blacs_h, "scalapack");

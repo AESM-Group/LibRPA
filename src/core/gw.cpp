@@ -1621,9 +1621,8 @@ void G0W0::build_spacetime(
         }
 
         profiler.start("g0w0_build_spacetime_wt_ft_wc", "Tranform Wc (q,w) -> (q,t)");
-        auto Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, *Wc_freq_q_atom_pair, tfg,
+        auto Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, std::move(*Wc_freq_q_atom_pair), tfg,
                                           pbc.get_n_cells_bvk(), pbc.Rlist, wc_qlist);
-        Wc_freq_q_atom_pair->clear();
         release_free_mem();
         profiler.stop("g0w0_build_spacetime_wt_ft_wc");
 
@@ -1734,8 +1733,7 @@ void G0W0::build_spacetime(
             auto Wc_tau_R_blacs = CT_FT_Wc_freq_q(
                 comm_h, Wc_freq_q, pbc, tfg, true, output_wc_rf,
                 ifreq_output_wc_start, ifreq_output_wc_end, output_wc_rf_atom_pair,
-                output_dir, &ad_Wc, &atbasis_abf, &qpoint_view, &symmetry_context,
-                blacs_ctxt_h);
+                output_dir, &ad_Wc, &atbasis_abf, &qpoint_view, &symmetry_context);
             release_free_mem();
             profiler.stop("g0w0_build_spacetime_ct_ft_real_work");
             if (use_complex_tensor)
