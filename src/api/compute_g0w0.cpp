@@ -678,7 +678,7 @@ void librpa_build_g0w0_sigma(LibrpaHandler* h, const LibrpaOptions *p_opts)
 }
 
 void librpa_int::api::build_gw_sigma_for_task(
-    Dataset& dataset, const LibrpaOptions& opts, const qsgw::ResponseObserver& on_response,
+    Dataset& dataset, const LibrpaOptions& input_opts, const qsgw::ResponseObserver& on_response,
     bool export_bare_chi0)
 {
     using namespace librpa_int;

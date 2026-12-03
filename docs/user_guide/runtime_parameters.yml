@@ -462,6 +462,43 @@ blocks:
       - api.ifreq_output_wc_end
       - api.output_chi0_rf
       - api.output_chi0_static
+    markdown: |
+      **Bare chi0 export files.** `output_chi0_rf` writes bare chi0 at the grid node of
+      smallest |omega| to `<output_dir>/chi0_lowest`; `output_chi0_static` writes chi0 at
+      omega = 0 to `<output_dir>/chi0_static`. They apply to `task = rpa` and single-shot
+      `task = g0w0`; QSGW and G0W0 with `crpa_enabled` ignore them with a warning. Both use
+      the full auxiliary basis (`n_aux`): with `use_shrink_abfs = t` chi0 is rebuilt in that
+      basis with the same grid, band selection and thresholds. No screening or head/wing
+      correction is applied. The static export needs a minimax grid and a separate
+      space-time build, `chi0(q, i0) = 2 * integral_0^infty chi0(q, i tau) d tau`, on the
+      minimax time nodes and weights multiplied by two; only frequency slot 0 of that build
+      is meaningful, and its accuracy follows `nfreq`, particularly for small gaps.
+
+      Without full-crystal symmetry restoration the files hold chi0(R):
+
+      - `chi0_rf.info`: `LIBRPA_CHI0_RF 1`, then `<omega in Ha> <n_aux> <period_x> <period_y> <period_z>`,
+        then `grid_index <index> n_grid_nodes <N> source <lowest_grid_node|static_tau_integral>`.
+      - `Chi0_Mu_<I>_Nu_<J>_iR_<r>_ifreq_0.mtx`: atom-pair block, MatrixMarket coordinate
+        complex general (one-based matrix indices; atom and R indices zero-based; the comment
+        gives R in lattice units). `ifreq_0` is the single export slot; the grid index is in
+        `chi0_rf.info`. `chi0(R) = sum_q exp(-2 pi i q.R) chi0(q) / N_q`.
+
+      With full-crystal symmetry (`use_symmetry_rpa = t`) representative q-points are written:
+
+      - `chi0_q.info`: same layout, magic `LIBRPA_CHI0_Q_GRID 1`.
+      - `chi0_q_<id>.dat`: `LIBRPA_CHI0_Q 1`, then `<n_aux> <id> <id>`, then `mu nu real imag`
+        (one-based matrix and full-grid q indices).
+      - `rpa_delta_q_<target>.dat`: `LIBRPA_DELTA 1`, then `<n_aux> <target> <representative>`,
+        then the same entry format.
+      - `rpa_symmetry_chi0.dat`: `LIBRPA_SYMMETRY_ALL 1`, `<n_aux> <n_q>`,
+        `BARE_CHI0 D_CHI0_DAGGER`, then per target: target id, representative id, one-based
+        spatial operation index, time-reversal flag, target q and representative q
+        (fractional), Delta file name.
+
+      A target is restored as `chi0(target) = Delta X Delta^dagger` with `X = chi0(rep)`, or
+      `X = conj(chi0(rep))` when the time-reversal flag is 1; Delta itself already contains the
+      rotation. `regression_tests/verification/verify_chi0_symmetry_export.py` checks this
+      against a direct full-grid chi0.
 
   - heading: Driver Compatibility Aliases
     markdown: |
