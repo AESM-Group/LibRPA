@@ -280,7 +280,7 @@ module librpa_f03
       integer :: parallel_routing
       !> Real-space Coulomb matrix screening threshold.
       real(dp) :: vq_threshold
-      !> Experimental: use k-point-parallel distribution of SCF eigenvectors.
+      !> Experimental: distribute SCF eigenvectors and W over the SCF k-point groups.
       logical :: use_kpara_scf_eigvec
       !> Time-frequency integration grid type; use LIBRPA_TFGRID_* constants.
       integer :: tfgrids_type

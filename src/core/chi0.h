@@ -124,6 +124,8 @@ public:
     const TFGrids &tfg;
     const MpiCommHandler &comm_h;
     const KPointBlacsParallelContext &kblacs_ctxt;
+    //! SCF distribution state initialized from use_kpara_scf_eigvec.
+    bool is_mf_eigvec_k_distributed() const noexcept { return is_mf_eigvec_k_distributed_; }
 
     //! Reduce response q sampling only; retain original full-k GF and full real-space contractions.
     //! cRPA uses this route so the original endpoint mask is never lost in k-star restoration.

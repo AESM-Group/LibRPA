@@ -2210,18 +2210,142 @@ void project_from_retained_coulomb_basis(std::complex<double>* matrix,
         scratch, 1, 1, desc, eigenvectors, 1, 1, desc, C_ZERO, matrix, 1, 1, desc);
 }
 
-std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
+namespace
+{
+using WcMatrices = std::map<double, std::map<Vector3_Order<double>, Matz>>;
+struct WcPreparedInputs
+{
+    Matz coulomb_eps, coulomb_wc;
+    std::map<double, Matz> chi0;
+};
+
+#ifdef LIBRPA_USE_LIBRI
+// Source ownership is on source_comm; only ranks in the selected q group
+// request blocks. No full response-map replication is needed between groups.
+Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
+    const Vector3_Order<double> &q, const MpiCommHandler &source_comm,
+    const ArrayDesc &target_desc, bool target, bool truncated = false)
+{
+    if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
+    std::map<int, std::map<std::pair<int, std::array<double, 3>>,
+                           RI::Tensor<std::complex<double>>>> tensors;
+    const std::array<double, 3> qa{q.x, q.y, q.z};
+    std::string error;
+    try
+    {
+        for (const auto &mu : coulomb)
+            for (const auto &nu : mu.second)
+            {
+                const auto &v = nu.second.at(q);
+                const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
+                const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
+                if (!v || v->nr != nr || v->nc != nc)
+                {
+                    std::ostringstream msg;
+                    msg << "Coulomb block dimension mismatch while preparing "
+                        << (truncated ? "truncated" : "bare") << " Coulomb at q=("
+                        << q.x << ", " << q.y << ", " << q.z << "), atom pair ("
+                        << mu.first << ", " << nu.first << "), expected " << nr << "x" << nc
+                        << ". Check use_shrink_abfs/use_shrink_chi and Coulomb prefixes.";
+                    throw LIBRPA_RUNTIME_ERROR(msg.str());
+                }
+                auto data = std::make_shared<std::valarray<std::complex<double>>>(v->c, v->size);
+                tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
+            }
+    }
+    catch (const std::exception &e) { error = e.what(); }
+    check_chi0_collective_error(source_comm, error);
+    if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
+    const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
+        'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
+    const auto request = get_s0_s1_for_comm_map2_first(pairs);
+    if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
+    const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
+        source_comm.comm, tensors, request.first, request.second);
+    if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
+    if (!target) return {};
+    if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
+    auto result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+    collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
+        chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
+    if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+    return result;
+}
+
+Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &q,
+    const MpiCommHandler &source_comm, const ArrayDesc &target_desc, bool target)
+{
+    const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
+    const auto layouts = chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
+    const bool dense = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
+        source_comm.nprocs > 1 && can_symmetrize_symmetry_chi0_ibz_blocks(
+            chi0.symmetry_context, layouts, atom_nabf, chi0.pbc);
+    const bool local = chi0.get_chi0_q().count(frequency) &&
+                       chi0.get_chi0_q().at(frequency).count(q);
+    const atom_mapping<ComplexMatrix>::pair_t_old empty;
+    const auto &local_blocks = local ? chi0.get_chi0_q().at(frequency).at(q) : empty;
+    const bool restore = (local || dense) && chi0.use_symmetry_context && !chi0.qstar_only_symmetry;
+    const auto restored = restore ? symmetrize_symmetry_chi0_ibz_blocks_if_needed(
+        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf) : empty;
+    const auto &response = restore ? restored : local_blocks;
+    Matz result;
+    if (dense)
+    {
+        const auto matrix = build_dense_symmetry_hermitian_matrix_from_local_blocks(
+            to_ordered_symmetry_blocks(response), atom_nabf, true);
+        if (target)
+        {
+            result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+            for (int j = 0; j != target_desc.n_loc(); ++j)
+                for (int i = 0; i != target_desc.m_loc(); ++i)
+                    result(i, j) = matrix(target_desc.indx_l2g_r(i), target_desc.indx_l2g_c(j));
+        }
+    }
+    else
+    {
+        std::map<int, std::map<std::pair<int, std::array<double, 3>>,
+                               RI::Tensor<std::complex<double>>>> tensors;
+        const std::array<double, 3> qa{q.x, q.y, q.z};
+        for (const auto &mu : response)
+            for (const auto &nu : mu.second)
+            {
+                const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
+                const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
+                auto data = std::make_shared<std::valarray<std::complex<double>>>(nu.second.c, nu.second.size);
+                tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
+            }
+        const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
+            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
+        const auto request = get_s0_s1_for_comm_map2_first(pairs);
+        global::profiler.start("epsilon_prepare_chi0_2d_comm_map2", LIBRPA_VERBOSE_DEBUG);
+        const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
+            source_comm.comm, tensors, request.first, request.second);
+        global::profiler.stop("epsilon_prepare_chi0_2d_comm_map2");
+        if (target)
+        {
+            result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+            global::profiler.start("epsilon_prepare_chi0_2d_collect_block", LIBRPA_VERBOSE_DEBUG);
+            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
+                chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
+            global::profiler.stop("epsilon_prepare_chi0_2d_collect_block");
+        }
+    }
+    if (local) chi0.free_chi0_q(frequency, q);
+    return result;
+}
+#endif
+
+std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q_impl(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, atpair_k_cplx_mat_t &coulmat_wc,
     const double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,
     const vector<std::complex<double>> &epsmac_LF_imagfreq, diele_func *df_headwing,
     const BlacsCtxtHandler &blacs_h, const ArrayDesc &ad, const bool debug, const char *output_dir,
     bool use_gpu_replace_scalapack, const std::string &eigensolver_method,
-    const std::string &linear_algorithm)
+    const std::string &linear_algorithm,
+    const std::vector<Vector3_Order<double>> &qpts, WcPreparedInputs *prepared)
 {
     using std::cout;
     using std::endl;
-    using std::set;
-    using std::pair;
 
     using global::ofs_myid;
     using global::lib_printf;
@@ -2229,13 +2353,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
 
     // Object to return
     map<double, std::map<Vector3_Order<double>, Matz>> Wc_freq_q;
-    const int natom = chi0.atbasis_abf.n_atoms;
     const int n_abf = chi0.atbasis_abf.nb_total;
-    const auto part_range = chi0.atbasis_abf.get_part_range();
 
     const auto &comm_h = blacs_h.comm_h();
 
-    if (comm_h.myid == 0)
+    if (global::mpi_comm_global_h.is_root())
     {
         cout << "Calculating Wc using descriptor-based linear algebra" << endl;
     }
@@ -2251,11 +2373,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
     ArrayDesc desc_nabf_nabf_opt(blacs_h);
     const int nb_opt = std::min(128, desc_nabf_nabf.nb());
     desc_nabf_nabf_opt.init(n_abf, n_abf, nb_opt, nb_opt, 0, 0);
-    // obtain the indices of atom-pair block necessary to build 2D block of a Hermitian/symmetric matrix
-    const auto set_IJ_nabf_nabf = get_necessary_IJ_from_block_2D_sy('U', chi0.atbasis_abf, desc_nabf_nabf);
-    const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
-    // temp_block is used to collect data from IJ-pair data structure with comm_map2_first
-    auto temp_block = init_local_mat<complex<double>>(desc_nabf_nabf, MAJOR::COL);
+    Matz temp_block;
     // Below are the working arrays for matrix operations
     auto chi0_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coul_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
@@ -2263,6 +2381,9 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
     auto coul_chi0_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     auto coulwc_block = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
 
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+    std::unique_ptr<ddla::vector<std::complex<double>>> chi0_device;
+#endif
     std::complex<double>* chi0_block_ptr = chi0_block.ptr();
     std::complex<double>* coul_block_ptr = coul_block.ptr();
     std::complex<double>* coul_chi0_block_ptr = coul_chi0_block.ptr();
@@ -2277,8 +2398,9 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
     {
         desc_nabf_nabf_opt.set_ddla_handle(blacs_h.ddla_handle); // borrow the GPU handle
         ddla::DDLA_CHECK(ddla::ddlaSetDevice(blacs_h.ddla_handle));
-        ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&chi0_block_ptr,
-                                       power_local_count * sizeof(std::complex<double>)));
+        chi0_device = std::make_unique<ddla::vector<std::complex<double>>>(
+            blacs_h.ddla_handle, power_local_count);
+        chi0_block_ptr = chi0_device->data();
     }
 #endif
 #ifdef LIBRPA_USE_DDLA
@@ -2302,51 +2424,8 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
              << " Memory consumption of task-local blocks for screened Coulomb [MB]: " << mem_blocks
              << endl;
 
-    const auto atpair_local = librpa_int::dispatch_upper_triangular_tasks(
-        natom, blacs_h.myid, blacs_h.nprows, blacs_h.npcols,
-        blacs_h.myprow, blacs_h.mypcol);
-#ifdef LIBRPA_DEBUG
-    ofs_myid << get_timestamp() << " atpair_local " << atpair_local << endl;
-    ofs_myid << get_timestamp() << " s0_s1 " << s0_s1 << endl;
-#endif
-
-    // IJ pair of Wc to be returned
-    pair<set<int>, set<int>> Iset_Jset_Wc;
-    for (const auto &ap : atpair_local)
-    {
-        Iset_Jset_Wc.first.insert(ap.first);
-        Iset_Jset_Wc.second.insert(ap.second);
-    }
-
-    // Prepare local basis indices for 2D->IJ map
-    int I, iI;
-    map<int, vector<int>> map_lor_v;
-    map<int, vector<int>> map_loc_v;
-    for (int i_lo = 0; i_lo != desc_nabf_nabf.m_loc(); i_lo++)
-    {
-        int i_glo = desc_nabf_nabf.indx_l2g_r(i_lo);
-        chi0.atbasis_abf.get_local_index(i_glo, I, iI);
-        map_lor_v[I].push_back(iI);
-    }
-    for (int i_lo = 0; i_lo != desc_nabf_nabf.n_loc(); i_lo++)
-    {
-        int i_glo = desc_nabf_nabf.indx_l2g_c(i_lo);
-        chi0.atbasis_abf.get_local_index(i_glo, I, iI);
-        map_loc_v[I].push_back(iI);
-    }
-
-    const vector<Vector3_Order<double>> active_qpoints(chi0.active_qpoints().begin(),
-                                                       chi0.active_qpoints().end());
-    const auto &qpts = active_qpoints;
     const auto &klist = chi0.pbc.klist;
     const auto &kfrac_list = chi0.pbc.kfrac_list;
-    const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
-    const auto abf_layouts =
-        chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
-    const bool use_symmetry_dense_chi0_collect =
-        chi0.use_symmetry_context && !chi0.qstar_only_symmetry && comm_h.nprocs > 1 &&
-        can_symmetrize_symmetry_chi0_ibz_blocks(chi0.symmetry_context, abf_layouts, atom_nabf,
-                                                chi0.pbc);
 
     vec<double> eigenvalues(n_abf);
     global::profiler.stop("compute_Wc_freq_q_init");
@@ -2356,23 +2435,6 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
 
     global::profiler.start("compute_Wc_freq_q_work");
 #ifdef LIBRPA_USE_LIBRI
-    const auto validate_coulomb_block_shape = [&](const char *stage, const int mu,
-                                                  const int nu,
-                                                  const Vector3_Order<double> &q,
-                                                  const auto &vq,
-                                                  const int n_mu,
-                                                  const int n_nu) {
-        if (vq->nr == n_mu && vq->nc == n_nu) return;
-        std::ostringstream errmsg;
-        errmsg << "Coulomb block dimension mismatch while preparing " << stage
-               << " for Wc at q=(" << q.x << ", " << q.y << ", " << q.z
-               << "), atom pair (" << mu << ", " << nu << "): block shape is "
-               << vq->nr << "x" << vq->nc << " but chi0 auxiliary basis expects "
-               << n_mu << "x" << n_nu
-               << ". Check use_shrink_abfs/use_shrink_chi and Coulomb prefixes; "
-                  "legacy shrink Coulomb files cannot be used with full-chi Wc.";
-        throw LIBRPA_RUNTIME_ERROR(errmsg.str());
-    };
     const bool strict_2d_requested =
         strict_2d_complete_wc_requested(replace_w_head, option_dielect_func,
                                         df_headwing != nullptr && df_headwing->use_2d_dielectric);
@@ -2400,14 +2462,22 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         const bool debug_output = global::should_output(LIBRPA_VERBOSE_DEBUG);
         const bool gamma_point = is_gamma_point(q);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+        std::unique_ptr<ddla::vector<std::complex<double>>> coul_chi0_device, coul_device;
+        std::unique_ptr<ddla::vector<std::complex<double>>> head_eigen_device, head_value_device;
         if (use_gpu_replace_scalapack)
-            ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&coul_chi0_block_ptr,
-                                               power_local_count * sizeof(std::complex<double>)));
+        {
+            coul_chi0_device = std::make_unique<ddla::vector<std::complex<double>>>(
+                blacs_h.ddla_handle, power_local_count);
+            coul_chi0_block_ptr = coul_chi0_device->data();
+        }
         // Non-Gamma powers use the same complex A/Z buffers as later Wc work.
         // Gamma powers use the two real halves of chi0_block_ptr instead.
         if (!gamma_point && use_gpu_replace_scalapack)
-            ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&coul_block_ptr,
-                                               power_local_count * sizeof(std::complex<double>)));
+        {
+            coul_device = std::make_unique<ddla::vector<std::complex<double>>>(
+                blacs_h.ddla_handle, power_local_count);
+            coul_block_ptr = coul_device->data();
+        }
 #endif
         const bool gamma_full_headwing =
             gamma_point && !epsmac_LF_imagfreq.empty() &&
@@ -2459,57 +2529,16 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         coulwc_block.zero_out();
         // lib_printf("coul_block\n%s", str(coul_block).c_str());
 
-        // q-array for LibRI object
-        std::array<double, 3> qa = {q.x, q.y, q.z};
-
         // collect the block elements of truncated coulomb matrices first
         // as we reuse coul_eigen_block to reduce memory usage
         global::profiler.start("epsilon_prepare_coulwc_sqrt", "Prepare sqrt of truncated Coulomb");
         {
             size_t n_singular_coulwc;
-            // LibRI tensor for communication, release once done
-            std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<complex<double>>>> couleps_libri;
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
-
-            for (const auto& Mu_coulmat: coulmat_wc)
-            {
-                const auto Mu = Mu_coulmat.first;
-                for (const auto &Nu_coulmat : Mu_coulmat.second)
-                {
-                    const auto Nu = Nu_coulmat.first;
-                    const auto &Vq = coulmat_wc.at(Mu).at(Nu).at(q);
-                    const auto n_mu = chi0.atbasis_abf.get_atom_nb(Mu);
-                    const auto n_nu = chi0.atbasis_abf.get_atom_nb(Nu);
-                    validate_coulomb_block_shape("truncated Coulomb", Mu, Nu, q, Vq, n_mu, n_nu);
-                    std::valarray<complex<double>> Vq_va(Vq->c, Vq->size);
-                    auto pvq = std::make_shared<std::valarray<complex<double>>>();
-                    *pvq = Vq_va;
-                    couleps_libri[Mu][{Nu, qa}] = Tensor<complex<double>>({n_mu, n_nu}, pvq);
-                    // coulmat_wc.at(Mu).at(Nu).at(q).reset();
-                }
-            }
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
-
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
-            const auto IJq_coul = RI::Communicate_Tensors_Map_Judge::comm_map2_first(comm_h.comm, couleps_libri, s0_s1.first, s0_s1.second);
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
-
-            global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
-            // for (const auto &IJ: set_IJ_nabf_nabf)
-            // {
-            //     const auto &I = IJ.first;
-            //     const auto &J = IJ.second;
-            //     collect_block_from_IJ_storage_syhe(
-            //         coulwc_block, desc_nabf_nabf, chi0.atbasis_abf, IJ.first,
-            //         IJ.second, true, CONE, IJq_coul.at(I).at({J, qa}).ptr(), MAJOR::ROW);
-            // }
-            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
-                temp_block, desc_nabf_nabf, chi0.atbasis_abf, qa, true, C_ONE, IJq_coul,
-                MAJOR::ROW);
-            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                          coulwc_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                          blacs_h.ictxt);
-            global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+            temp_block = prepared ? std::move(prepared->coulomb_wc) :
+                collect_wc_coulomb(chi0, coulmat_wc, q, comm_h, desc_nabf_nabf, true, true);
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
+                desc_nabf_nabf.desc, coulwc_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                blacs_h.ictxt);
             global::profiler.start("epsilon_prepare_coulwc_sqrt_4", "Perform square root");
             if (is_gamma_point(q))
             {
@@ -2540,60 +2569,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
         // collect the block elements of coulomb matrices
         {
-            // LibRI tensor for communication, release once done
-            std::map<int,
-                     std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<complex<double>>>>
-                couleps_libri;
-            if (debug_output) ofs_myid << get_timestamp() << " Start build couleps_libri" << endl;
-
-            for (const auto& Mu_coulmat: coulmat_eps)
-            {
-                const auto Mu = Mu_coulmat.first;
-                for(const auto& Nu_coulmat : Mu_coulmat.second){
-                    const auto Nu = Nu_coulmat.first;
-                    const auto &Vq = coulmat_eps.at(Mu).at(Nu).at(q);
-                    const auto n_mu = chi0.atbasis_abf.get_atom_nb(Mu);
-                    const auto n_nu = chi0.atbasis_abf.get_atom_nb(Nu);
-                    validate_coulomb_block_shape("bare Coulomb", Mu, Nu, q, Vq, n_mu, n_nu);
-                    std::valarray<complex<double>> Vq_va(Vq->c, Vq->size);
-                    auto pvq = std::make_shared<std::valarray<complex<double>>>();
-                    *pvq = Vq_va;
-                    couleps_libri[Mu][{Nu, qa}] = Tensor<complex<double>>({n_mu, n_nu}, pvq);
-                }
-            }
-
-            if (debug_output) ofs_myid << get_timestamp() << " Done build couleps_libri" << endl;
-            // ofs_myid << "Couleps_libri" << endl << couleps_libri;
-            // if (couleps_libri.size() == 0)
-            //     throw std::logic_error("data at q-point not found in coulmat_eps");
-
-            // perform communication
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Start collect couleps_libri, targets" << endl;
-#ifdef LIBRPA_DEBUG
-            ofs_myid << set_IJ_nabf_nabf << endl;
-            ofs_myid << "Extended blocks" << endl;
-            ofs_myid << "atom 1: " << s0_s1.first << endl;
-            ofs_myid << "atom 2: " << s0_s1.second << endl;
-#endif
-            // ofs_myid << "Owned blocks\n";
-            // print_keys(ofs_myid, couleps_libri);
-            // comm_h.barrier();
-            const auto IJq_coul = RI::Communicate_Tensors_Map_Judge::comm_map2_first(comm_h.comm, couleps_libri, s0_s1.first, s0_s1.second);
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Done collect couleps_libri, collected blocks"
-                         << endl;
-
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Start construct couleps 2D block" << endl;
-            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
-                temp_block, desc_nabf_nabf, chi0.atbasis_abf, qa, true, C_ONE, IJq_coul,
-                MAJOR::ROW);
-            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                          coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                          blacs_h.ictxt);
-            if (debug_output)
-                ofs_myid << get_timestamp() << " Done construct couleps 2D block" << endl;
+            temp_block = prepared ? std::move(prepared->coulomb_eps) :
+                collect_wc_coulomb(chi0, coulmat_eps, q, comm_h, desc_nabf_nabf, true);
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
+                desc_nabf_nabf.desc, coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                blacs_h.ictxt);
         }
         // char fn[100];
         // sprintf(fn, "couleps_iq_%d.mtx", iq);
@@ -2662,8 +2642,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
         }
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (is_gamma_point(q) && use_gpu_replace_scalapack)
-            ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, (void**)&coul_block_ptr,
-                                               power_local_count * sizeof(std::complex<double>)));
+        {
+            coul_device = std::make_unique<ddla::vector<std::complex<double>>>(
+                blacs_h.ddla_handle, power_local_count);
+            coul_block_ptr = coul_device->data();
+        }
 #endif
         if (mixed_gamma)
         {
@@ -2728,12 +2711,15 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                         "(blacs_h.nprows == blacs_h.npcols)");
                 const size_t eigen_local_size =
                     std::max<size_t>(1, coul_eigen_block.size());
-                ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, reinterpret_cast<void **>(&gamma_head_eigen_device), eigen_local_size * sizeof(std::complex<double>)));
+                head_eigen_device = std::make_unique<ddla::vector<std::complex<double>>>(
+                    blacs_h.ddla_handle, eigen_local_size);
+                gamma_head_eigen_device = head_eigen_device->data();
                 if (coul_eigen_block.size() > 0)
                 {
                     ddla::DDLA_CHECK(ddla::ddlaMemcpy(blacs_h.ddla_handle, gamma_head_eigen_device, coul_eigen_block.ptr(), coul_eigen_block.size() * sizeof(std::complex<double>)));
                 }
-                ddla::DDLA_CHECK(ddla::ddlaMalloc(blacs_h.ddla_handle, reinterpret_cast<void **>(&gamma_head_h_device), sizeof(std::complex<double>)));
+                head_value_device = std::make_unique<ddla::vector<std::complex<double>>>(blacs_h.ddla_handle, 1);
+                gamma_head_h_device = head_value_device->data();
             }
 #endif
             desc_1x1.init(1, 1, nb_opt, nb_opt, 0, 0);
@@ -2840,7 +2826,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
             if (df_headwing == nullptr)
                 throw LIBRPA_RUNTIME_ERROR("Strict 2D complete-Wc requires head/wing data");
             df_headwing->wing_mu_to_lambda(sqrtveig_blacs, desc_nabf_nabf_opt,
-                                           as_size(n_nonsingular));
+                                           as_size(n_nonsingular), &blacs_h);
             // The analytic Gamma-cell average is assembled in the fixed Coulomb
             // eigenbasis. Keep the bare-Ewald square-root eigenvalues in that
             // basis; the ABF-space Wc Coulomb square root above cannot be used
@@ -2875,96 +2861,11 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
             global::profiler.start("epsilon_prepare_chi0_2d", "Prepare Chi0 2D block");
             chi0_block.zero_out();
             {
-                std::map<int, std::map<std::pair<int, std::array<double, 3>>,
-                                       RI::Tensor<complex<double>>>>
-                    chi0_libri;
-                const bool has_local_chi0_q =
-                    chi0.get_chi0_q().count(freq) > 0 && chi0.get_chi0_q().at(freq).count(q) > 0;
-                atom_mapping<ComplexMatrix>::pair_t_old chi0_wq;
-                if (has_local_chi0_q)
-                {
-                    chi0_wq = chi0.get_chi0_q().at(freq).at(q);
-                    if (chi0.use_symmetry_context && !chi0.qstar_only_symmetry)
-                    {
-                        chi0_wq = symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-                            comm_h, chi0.symmetry_context, abf_layouts, chi0_wq, q,
-                            chi0.pbc, atom_nabf);
-                    }
-                }
-                else if (use_symmetry_dense_chi0_collect)
-                {
-                    chi0_wq = symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-                        comm_h, chi0.symmetry_context, abf_layouts, chi0_wq, q,
-                        chi0.pbc, atom_nabf);
-                }
-
-                if (use_symmetry_dense_chi0_collect)
-                {
-                    const auto chi0_dense = build_dense_symmetry_hermitian_matrix_from_local_blocks(
-                        to_ordered_symmetry_blocks(chi0_wq), atom_nabf, true);
-                    temp_block.zero_out();
-                    for (int i_lo = 0; i_lo != desc_nabf_nabf.m_loc(); ++i_lo)
-                    {
-                        const int i_glo = desc_nabf_nabf.indx_l2g_r(i_lo);
-                        for (int j_lo = 0; j_lo != desc_nabf_nabf.n_loc(); ++j_lo)
-                        {
-                            const int j_glo = desc_nabf_nabf.indx_l2g_c(j_lo);
-                            temp_block(i_lo, j_lo) = chi0_dense(i_glo, j_glo);
-                        }
-                    }
-                    ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
-                                                  desc_nabf_nabf.desc, chi0_block.ptr(), 1, 1,
-                                                  desc_nabf_nabf_opt.desc, blacs_h.ictxt);
-                }
-                else
-                {
-                    for (const auto &M_Nchi : chi0_wq)
-                    {
-                        const auto &M = M_Nchi.first;
-                        const auto n_mu = chi0.atbasis_abf.get_atom_nb(M);
-                        for (const auto &N_chi : M_Nchi.second)
-                        {
-                            const auto &N = N_chi.first;
-                            const auto n_nu = chi0.atbasis_abf.get_atom_nb(N);
-                            const auto &chi = N_chi.second;
-                            std::valarray<complex<double>> chi_va(chi.c, chi.size);
-                            auto pchi = std::make_shared<std::valarray<complex<double>>>();
-                            *pchi = chi_va;
-                            chi0_libri[M][{N, qa}] =
-                                RI::Tensor<complex<double>>({n_mu, n_nu}, pchi);
-                        }
-                    }
-                    // ofs_myid << "chi0_libri" << endl << chi0_libri;
-                    global::profiler.start("epsilon_prepare_chi0_2d_comm_map2",
-                                           LIBRPA_VERBOSE_DEBUG);
-                    const auto IJq_chi0 = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
-                        comm_h.comm, chi0_libri, s0_s1.first, s0_s1.second);
-                    global::profiler.stop("epsilon_prepare_chi0_2d_comm_map2");
-                    // ofs_myid << "IJq_chi0" << endl << IJq_chi0;
-                    // for (const auto &IJ: set_IJ_nabf_nabf)
-                    // {
-                    //     const auto &I = IJ.first;
-                    //     const auto &J = IJ.second;
-                    //     collect_block_from_IJ_storage_syhe(
-                    //         chi0_block, desc_nabf_nabf, chi0.atbasis_abf, IJ.first,
-                    //         IJ.second, true, CONE, IJq_chi0.at(I).at({J, qa}).ptr(), MAJOR::ROW);
-                    // }
-                    global::profiler.start("epsilon_prepare_chi0_2d_collect_block",
-                                           LIBRPA_VERBOSE_DEBUG);
-                    collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
-                        temp_block, desc_nabf_nabf, chi0.atbasis_abf, qa, true, C_ONE,
-                        IJq_chi0, MAJOR::ROW);
-                    ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
-                                                  desc_nabf_nabf.desc, chi0_block.ptr(), 1, 1,
-                                                  desc_nabf_nabf_opt.desc, blacs_h.ictxt);
-                    global::profiler.stop("epsilon_prepare_chi0_2d_collect_block");
-                }
-                // Release the chi0 block for this frequency and q to reduce memory load,
-                // as they will not be used again.
-                if (has_local_chi0_q)
-                {
-                    chi0.free_chi0_q(freq, q);
-                }
+                temp_block = prepared ? std::move(prepared->chi0.at(freq)) :
+                    collect_wc_chi0(chi0, freq, q, comm_h, desc_nabf_nabf, true);
+                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
+                    desc_nabf_nabf.desc, chi0_block.ptr(), 1, 1,
+                    desc_nabf_nabf_opt.desc, blacs_h.ictxt);
                 std::ostringstream chi0_debug_name;
                 chi0_debug_name << std::fixed << std::setprecision(10)
                                 << "chi0_block_qx_" << q.x << "_qy_" << q.y << "_qz_"
@@ -3050,7 +2951,7 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
                                                 1, desc_nabf_nabf_opt.desc, C_ZERO,
                                                 chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc);
                     df_headwing->rewrite_strict_2d_wc(chi0_block, ifreq, desc_nabf_nabf_opt,
-                                                      strict_2d_regular_coulomb_basis);
+                                                      strict_2d_regular_coulomb_basis, &blacs_h);
                     ScalapackConnector::pgemm_f(
                         'N', 'N', n_abf, n_coulomb, n_coulomb, C_ONE, coul_eigen_block.ptr(), 1, 1,
                         desc_nabf_nabf_opt.desc, chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
@@ -3445,41 +3346,150 @@ std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
             global::profiler.stop("epsilon_wc_work_q_omega");
             // now temp_block contains the screened Coulomb interaction Wc (i.e. W-V)
             // under the desired array descriptor
-            Wc_freq_q[freq][q] = temp_block.copy();
+            Wc_freq_q[freq][q] = std::move(temp_block);
 
             librpa_int::global::lib_printf_root("Time for Wc(i_q=%d, i_omega=%d) (seconds, Wall/CPU): %f %f\n",
                     iq + 1, ifreq + 1,
                     global::profiler.get_wall_time_last("epsilon_wc_work_q_omega"),
                     global::profiler.get_cpu_time_last("epsilon_wc_work_q_omega"));
         }
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        if(use_gpu_replace_scalapack)
-        {
-            if (gamma_head_eigen_device != nullptr)
-                ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, gamma_head_eigen_device));
-            if (gamma_head_h_device != nullptr)
-                ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, gamma_head_h_device));
-            ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, coul_chi0_block_ptr));
-            ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, coul_block_ptr));
-        }
-
-#endif
     }
 #else
     throw std::logic_error("need compilation with LibRI");
 #endif
-    #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
-    if (use_gpu_replace_scalapack)
-    {
-        ddla::DDLA_CHECK(ddla::ddlaFree(blacs_h.ddla_handle, chi0_block_ptr));
-    }
-    #endif
     global::profiler.stop("compute_Wc_freq_q_work");
     librpa_int::global::lib_printf_root("Time for Wc computation (seconds, Wall/CPU): %f %f\n",
             global::profiler.get_wall_time_last("compute_Wc_freq_q_work"),
             global::profiler.get_cpu_time_last("compute_Wc_freq_q_work"));
 
     return Wc_freq_q;
+}
+} // namespace
+
+std::map<double, std::map<Vector3_Order<double>, Matz>> compute_Wc_freq_q(
+    Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, atpair_k_cplx_mat_t &coulmat_wc,
+    double sqrt_coulomb_threshold, bool replace_w_head, int option_dielect_func,
+    const std::vector<std::complex<double>> &epsmac_LF_imagfreq, diele_func *df_headwing,
+    const BlacsCtxtHandler &blacs_h, const ArrayDesc &ad, bool debug, const char *output_dir,
+    bool use_gpu_replace_scalapack, const std::string &eigensolver_method,
+    const std::string &linear_algorithm)
+{
+    const auto &world = blacs_h.comm_h();
+    const auto &scf = chi0.kblacs_ctxt;
+    const int enabled = chi0.is_mf_eigvec_k_distributed();
+    const int n_q_groups = enabled ? scf.process_shape().nprocs_kpoint : 1;
+    const int settings[2] = {enabled, n_q_groups};
+    int minimum[2], maximum[2];
+    world.allreduce(settings, minimum, 2, MPI_MIN);
+    world.allreduce(settings, maximum, 2, MPI_MAX);
+    if (minimum[0] != maximum[0] || minimum[1] != maximum[1] ||
+        minimum[1] < 1 || world.nprocs % minimum[1] != 0)
+        throw LIBRPA_RUNTIME_ERROR(
+            "W requires consistent use_kpara_scf_eigvec and SCF process groups across ranks");
+    if (enabled)
+    {
+        int relation = MPI_UNEQUAL;
+        MPI_Comm_compare(world.comm, scf.comm_global_h.comm, &relation);
+        if (relation != MPI_IDENT && relation != MPI_CONGRUENT)
+            throw LIBRPA_RUNTIME_ERROR("W SCF k context must match the dataset rank order");
+    }
+    const std::vector<Vector3_Order<double>> qpoints(chi0.active_qpoints().begin(),
+                                                    chi0.active_qpoints().end());
+    const bool gamma_only = qpoints.size() == 1 && is_gamma_point(qpoints.front()) &&
+        chi0.pbc.get_n_cells_bvk() == 1 && chi0.pbc.kfrac_list.size() == 1 &&
+        is_gamma_point(chi0.pbc.kfrac_list.front());
+    if (n_q_groups == 1 || qpoints.empty() || gamma_only)
+        return compute_Wc_freq_q_impl(chi0, coulmat_eps, coulmat_wc, sqrt_coulomb_threshold,
+            replace_w_head, option_dielect_func, epsmac_LF_imagfreq, df_headwing,
+            blacs_h, ad, debug, output_dir, use_gpu_replace_scalapack,
+            eigensolver_method, linear_algorithm, qpoints, nullptr);
+#ifndef LIBRPA_USE_LIBRI
+    throw LIBRPA_RUNTIME_ERROR("W q parallelism requires LibRI");
+#else
+    // Use the existing SCF group decomposition, including its rank order.
+    // Separate W handles keep numerical resource ownership local to this call.
+    KPointBlacsParallelContext pool(scf.process_shape(), world.comm,
+        std::max<int>(n_q_groups, qpoints.size()), scf.blacs_h.layout, scf.rank_layout());
+    auto &grid = pool.blacs_h;
+    if (grid.nprows != scf.blacs_h.nprows || grid.npcols != scf.blacs_h.npcols)
+        grid.set_grid(scf.blacs_h.nprows, scf.blacs_h.npcols, scf.blacs_h.layout);
+#ifdef LIBRPA_USE_DDLA
+    if (use_gpu_replace_scalapack) grid.init_ddla_handle(ddla::DdlaBackend::GPU);
+    else if (linear_algorithm == "ddla" || eigensolver_method == "ddla")
+        grid.init_ddla_handle(ddla::DdlaBackend::CPU);
+#endif
+    ArrayDesc local_desc(grid);
+    const int n = ad.m();
+    const int nb = get_capped_blacs_block_size(n, std::min(128, ad.nb()), grid);
+    local_desc.init(n, n, nb, nb, 0, 0);
+    global::lib_printf_root("W q parallelism: %d groups, %d MPI ranks per group, %d x %d BLACS grid\n",
+        n_q_groups, world.nprocs / n_q_groups, grid.nprows, grid.npcols);
+    WcMatrices result;
+    for (std::size_t wave = 0; wave < qpoints.size(); wave += n_q_groups)
+    {
+        WcPreparedInputs input;
+        const auto end = std::min(qpoints.size(), wave + n_q_groups);
+        global::profiler.start("epsilon_q_pool_collect");
+        for (std::size_t iq = wave; iq < end; ++iq)
+        {
+            const bool target = pool.kpoint_group_id() == static_cast<int>(iq - wave);
+            auto veps = collect_wc_coulomb(chi0, coulmat_eps, qpoints[iq], world, local_desc, target);
+            auto vwc = collect_wc_coulomb(chi0, coulmat_wc, qpoints[iq], world, local_desc, target, true);
+            if (target) { input.coulomb_eps = std::move(veps); input.coulomb_wc = std::move(vwc); }
+            for (double freq : chi0.tfg.get_freq_nodes())
+            {
+                auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target);
+                if (target) input.chi0.emplace(freq, std::move(response));
+            }
+        }
+        global::profiler.stop("epsilon_q_pool_collect");
+        WcMatrices local;
+        std::string error;
+        const std::size_t iq = wave + pool.kpoint_group_id();
+        try
+        {
+            if (iq < end)
+            {
+                global::ofs_myid << "W q task: group=" << pool.kpoint_group_id()
+                    << " q_index=" << iq << " pool_rank=" << grid.myid << '\n';
+                local = compute_Wc_freq_q_impl(chi0, coulmat_eps, coulmat_wc,
+                    sqrt_coulomb_threshold, replace_w_head, option_dielect_func,
+                    epsmac_LF_imagfreq, df_headwing, grid, local_desc, debug, output_dir,
+                    use_gpu_replace_scalapack, eigensolver_method, linear_algorithm,
+                    {qpoints[iq]}, &input);
+            }
+        }
+        catch (const std::exception &e) { error = e.what(); }
+        // A collective numerical failure in one pool must reach every dataset
+        // rank before any rank starts the cross-context output redistribution.
+        check_chi0_collective_error(world, error);
+        global::profiler.start("epsilon_q_pool_redistribute");
+        for (std::size_t item = wave; item < end; ++item)
+        {
+            const bool source = pool.kpoint_group_id() == static_cast<int>(item - wave);
+            std::array<int, 9> source_desc;
+            std::copy(local_desc.desc, local_desc.desc + 9, source_desc.begin());
+            if (!source) source_desc[1] = -1;
+            std::complex<double> dummy{};
+            for (double freq : chi0.tfg.get_freq_nodes())
+            {
+                auto block = init_local_mat<std::complex<double>>(ad, MAJOR::COL);
+                const auto data = source ? local.at(freq).at(qpoints[item]).ptr() : &dummy;
+                ScalapackConnector::pgemr2d_f(n, n, data, 1, 1, source_desc.data(),
+                    block.ptr(), 1, 1, ad.desc, blacs_h.ictxt);
+                if (source) local.at(freq).erase(qpoints[item]);
+                result[freq].emplace(qpoints[item], std::move(block));
+            }
+        }
+        global::profiler.stop("epsilon_q_pool_redistribute");
+    }
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+    pool.finalize();
+    // Pool destruction selects its own handle's device; restore caller handle.
+    if (use_gpu_replace_scalapack) ddla::DDLA_CHECK(ddla::ddlaSetDevice(blacs_h.ddla_handle));
+#endif
+    return result;
+#endif
 }
 
 void unfold_Wc_freq_q_blacs(
