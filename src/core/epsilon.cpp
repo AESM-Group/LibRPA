@@ -3021,7 +3021,10 @@ WcFreqQResult compute_Wc_freq_q(
                                     tensors[as_int(I)][{as_int(J), qa}] = RI::Tensor<double>(
                                         {chi0.atbasis_abf[I], chi0.atbasis_abf[J]}, chi.sptr());
                     if (has_local_chi0_q || real_input != chi0.get_real_gamma_chi0().end())
+                    {
                         chi0.free_chi0_q(freq, q);
+                        release_free_mem();
+                    }
                     gather_tile(tensors, value, transfer, block,
                                 "epsilon_prepare_chi0_2d_comm_map2",
                                 "epsilon_prepare_chi0_2d_collect_block");
