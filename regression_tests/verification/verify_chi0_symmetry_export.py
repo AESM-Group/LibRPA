@@ -3,12 +3,16 @@
 
 Runs the bundled LiH k333 dataset (full 3x3x3 grid, use_shrink_abfs = t) twice with
 output_chi0_rf = t: with use_symmetry_rpa = t (representative chi0(q) and Delta files)
-and with all symmetry switches off (chi0(R) of every q computed directly). It checks
+and with all symmetry switches off. It checks
 
   chi0(q_target) = Delta X Delta^dagger,  X = chi0(q_rep), conj(chi0(q_rep)) if flag = 1,
 
-against chi0(q_target) = sum_R exp(+2 pi i q.R) chi0(R) from the direct run, for every
-target, including the time-reversal ones. Both runs must report the full auxiliary basis.
+against chi0(q_target) = sum_R exp(+2 pi i q.R) chi0(R) from the symmetry-off run.
+That run keeps the input k-to-q mapping of bz_sampling_out: it computes chi0 directly
+only at the q-points that are their own representative there (14 of 27 for LiH) and
+fills their -q partners by conjugation. Only the directly computed targets are an
+independent control; the script requires that they include rotated targets and at least
+one time-reversal target. Both exports must have the full basis size of basis_out.
 The original dataset and references are never modified. Requires NumPy.
 """
 
@@ -82,6 +86,32 @@ def read_info_n_aux(info_path, magic):
     return int(info_lines[1].split()[1])
 
 
+def read_basis_size(basis_path):
+    """Total auxiliary basis size: third integer of the first line of basis_out."""
+    return int(basis_path.read_text().split()[2])
+
+
+def read_direct_qpoints(bz_sampling_path):
+    """Fractional q-points that are their own representative in bz_sampling_out."""
+    bz_lines = bz_sampling_path.read_text().splitlines()
+    n_kpoints = int(bz_lines[1].split()[0])
+    direct_qpoints = []
+    for bz_line in bz_lines[2:2 + n_kpoints]:
+        bz_fields = bz_line.split()
+        # index, weight, fractional k (3), Cartesian k (3), IBZ label, representative index
+        if int(bz_fields[9]) == int(bz_fields[0]):
+            direct_qpoints.append(np.array([float(x) for x in bz_fields[2:5]]))
+    return direct_qpoints
+
+
+def is_direct_qpoint(q_frac, direct_qpoints):
+    for direct_q in direct_qpoints:
+        q_offset = q_frac - direct_q
+        if np.abs(q_offset - np.round(q_offset)).max() < 1e-6:
+            return True
+    return False
+
+
 def run_case(binary, work, name, symmetry, ranks):
     source = Path(__file__).resolve().parents[1] / "testcases" / CASE
     directory = work / name
@@ -112,10 +142,17 @@ def main():
     symmetry_dir = run_case(binary, work, "symmetry_on", "t", args.ranks)
     direct_dir = run_case(binary, work, "symmetry_off", "f", args.ranks)
 
-    # Both export paths write the full (unshrunk) auxiliary basis.
+    # Both export paths write the full (unshrunk) auxiliary basis of the input, not the
+    # compressed basis used by the GW calculation.
+    dataset_dir = direct_dir.parents[2] / "dataset"
+    n_aux_full = read_basis_size(dataset_dir / "basis_out")
+    n_aux_shrink = read_basis_size(dataset_dir / "basis_out_shrink")
+    assert n_aux_shrink < n_aux_full, (n_aux_shrink, n_aux_full)
     n_aux = read_info_n_aux(symmetry_dir / "chi0_q.info", "LIBRPA_CHI0_Q_GRID")
-    assert n_aux == read_info_n_aux(direct_dir / "chi0_rf.info", "LIBRPA_CHI0_RF")
+    assert n_aux == n_aux_full, (n_aux, n_aux_full)
+    assert read_info_n_aux(direct_dir / "chi0_rf.info", "LIBRPA_CHI0_RF") == n_aux_full
     chi0_rspace = read_rspace_export(direct_dir, n_aux)
+    direct_qpoints = read_direct_qpoints(dataset_dir / "bz_sampling_out")
 
     manifest_lines = (symmetry_dir / "rpa_symmetry_chi0.dat").read_text().splitlines()
     assert manifest_lines[0] == "LIBRPA_SYMMETRY_ALL 1", manifest_lines[0]
@@ -127,6 +164,9 @@ def main():
 
     representatives = {}
     worst_residual = 0.0
+    worst_independent_residual = 0.0
+    n_independent_rotated = 0
+    n_independent_time_reversal = 0
     for row in manifest_rows:
         target_id, representative_id, conjugate_flag = int(row[0]), int(row[1]), int(row[3])
         q_target_frac = np.array([float(x) for x in row[4:7]])
@@ -140,9 +180,21 @@ def main():
         residual = np.abs(chi0_restored - chi0_q_from_rspace(chi0_rspace, q_target_frac)).max()
         worst_residual = max(worst_residual, residual)
         assert residual < CHI0_ABS_TOLERANCE, (target_id, representative_id, conjugate_flag, residual)
-    print(f"chi0 symmetry export: n_aux {n_aux}, {len(manifest_rows)} targets "
-          f"({n_reduced} rotated, {n_time_reversal} time-reversal), "
-          f"max |Delta X Delta^H - chi0(q)| = {worst_residual:.3e} (tol {CHI0_ABS_TOLERANCE:.0e})")
+        # Targets computed directly by the symmetry-off run are the independent control.
+        if target_id != representative_id and is_direct_qpoint(q_target_frac, direct_qpoints):
+            worst_independent_residual = max(worst_independent_residual, residual)
+            n_independent_rotated += 1
+            n_independent_time_reversal += conjugate_flag
+    assert n_independent_rotated > 0 and n_independent_time_reversal > 0, (
+        n_independent_rotated, n_independent_time_reversal)
+    print(f"chi0 symmetry export: n_aux {n_aux} (full basis_out; shrunk {n_aux_shrink}), "
+          f"{len(manifest_rows)} targets ({n_reduced} rotated, {n_time_reversal} time-reversal); "
+          f"symmetry-off run computes {len(direct_qpoints)} q directly")
+    print(f"  independent targets: {n_independent_rotated} rotated, "
+          f"{n_independent_time_reversal} time-reversal, "
+          f"max |Delta X Delta^H - chi0(q)| = {worst_independent_residual:.3e}")
+    print(f"  all targets (conjugate-filled partners included): "
+          f"max {worst_residual:.3e} (tol {CHI0_ABS_TOLERANCE:.0e})")
 
 
 if __name__ == "__main__":

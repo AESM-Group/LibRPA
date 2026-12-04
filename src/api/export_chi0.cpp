@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -293,6 +294,17 @@ void prepare_ds_chi0_export(Dataset &ds, const LibrpaOptions &opts)
             "output_chi0_static requires tfgrids_type = minimax (it integrates over the "
             "minimax time quadrature)");
 
+    // Both exporters assemble a dense n_aux x n_aux matrix in the full auxiliary basis and
+    // reduce it with an int element count. Every rank sees the same basis, so every rank
+    // rejects an unsupported size here, before any chi0 build or allocation.
+    const std::size_t chi0_export_n_aux = ds.basis_aux.nb_total;
+    const std::size_t chi0_export_max_elements =
+        static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (chi0_export_n_aux > 0 && chi0_export_n_aux > chi0_export_max_elements / chi0_export_n_aux)
+        throw LIBRPA_RUNTIME_ERROR(
+            "chi0 export: n_aux = " + std::to_string(chi0_export_n_aux) +
+            " gives a dense matrix with more than INT_MAX elements, which the export does "
+            "not support");
 }
 
 void export_ds_chi0(Dataset &ds, const LibrpaOptions &opts, LibrpaParallelRouting routing,

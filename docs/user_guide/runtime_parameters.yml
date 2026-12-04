@@ -483,7 +483,10 @@ blocks:
         gives R in lattice units). `ifreq_0` is the single export slot; the grid index is in
         `chi0_rf.info`. `chi0(R) = sum_q exp(-2 pi i q.R) chi0(q) / N_q`.
 
-      With full-crystal symmetry (`use_symmetry_rpa = t`) representative q-points are written:
+      When the run selects `FULL_CRYSTAL` q-point restoration (`use_symmetry_rpa = t` and the
+      q grid is actually reduced to stars), representative q-points are written instead. With
+      `use_symmetry_rpa = t` but no star reduction (for example a Gamma-only grid) the
+      real-space files above are written, so readers should test for `chi0_q.info`:
 
       - `chi0_q.info`: same layout, magic `LIBRPA_CHI0_Q_GRID 1`.
       - `chi0_q_<id>.dat`: `LIBRPA_CHI0_Q 1`, then `<n_aux> <id> <id>`, then `mu nu real imag`
