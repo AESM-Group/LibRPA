@@ -474,6 +474,10 @@ blocks:
       minimax time nodes and weights multiplied by two; only frequency slot 0 of that build
       is meaningful, and its accuracy follows `nfreq`, particularly for small gaps.
 
+      `<output_dir>/chi0_lowest` and `<output_dir>/chi0_static` must not exist or must be
+      empty when the run starts; otherwise the run stops before chi0 is built. Each directory
+      therefore holds the files of exactly one export.
+
       Without full-crystal symmetry restoration the files hold chi0(R):
 
       - `chi0_rf.info`: `LIBRPA_CHI0_RF 1`, then `<omega in Ha> <n_aux> <period_x> <period_y> <period_z>`,
@@ -486,7 +490,8 @@ blocks:
       When the run selects `FULL_CRYSTAL` q-point restoration (`use_symmetry_rpa = t` and the
       q grid is actually reduced to stars), representative q-points are written instead. With
       `use_symmetry_rpa = t` but no star reduction (for example a Gamma-only grid) the
-      real-space files above are written, so readers should test for `chi0_q.info`:
+      real-space files above are written; readers select the file set by which of
+      `chi0_rf.info` and `chi0_q.info` is present:
 
       - `chi0_q.info`: same layout, magic `LIBRPA_CHI0_Q_GRID 1`.
       - `chi0_q_<id>.dat`: `LIBRPA_CHI0_Q 1`, then `<n_aux> <id> <id>`, then `mu nu real imag`

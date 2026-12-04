@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace librpa_int
@@ -305,6 +306,35 @@ void prepare_ds_chi0_export(Dataset &ds, const LibrpaOptions &opts)
             "chi0 export: n_aux = " + std::to_string(chi0_export_n_aux) +
             " gives a dense matrix with more than INT_MAX elements, which the export does "
             "not support");
+
+    // The export writes either the real-space or the q-space file set, so files left by an
+    // earlier run in the same directory could be read together with the new ones. Rank 0
+    // rejects a non-empty export directory and all ranks stop before any chi0 build.
+    std::string chi0_export_dir_error;
+    if (ds.comm_h.is_root())
+    {
+        std::vector<std::string> chi0_export_dirs;
+        if (export_rf) chi0_export_dirs.push_back(std::string(opts.output_dir) + "/chi0_lowest");
+        if (export_static) chi0_export_dirs.push_back(std::string(opts.output_dir) + "/chi0_static");
+        for (const auto &chi0_export_dir : chi0_export_dirs)
+        {
+            std::error_code chi0_export_dir_status;
+            const bool chi0_export_dir_used =
+                std::filesystem::exists(chi0_export_dir, chi0_export_dir_status) &&
+                !(std::filesystem::is_directory(chi0_export_dir, chi0_export_dir_status) &&
+                  std::filesystem::is_empty(chi0_export_dir, chi0_export_dir_status));
+            if (chi0_export_dir_used || chi0_export_dir_status)
+            {
+                chi0_export_dir_error =
+                    "chi0 export: " + chi0_export_dir +
+                    " already exists and is not an empty directory; remove it or set "
+                    "output_dir to a clean directory, so files from an earlier export are not "
+                    "mixed with this one";
+                break;
+            }
+        }
+    }
+    check_chi0_collective_error(ds.comm_h, chi0_export_dir_error);
 }
 
 void export_ds_chi0(Dataset &ds, const LibrpaOptions &opts, LibrpaParallelRouting routing,

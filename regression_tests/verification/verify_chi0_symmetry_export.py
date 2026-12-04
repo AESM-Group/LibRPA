@@ -195,6 +195,24 @@ def main():
           f"max |Delta X Delta^H - chi0(q)| = {worst_independent_residual:.3e}")
     print(f"  all targets (conjugate-filled partners included): "
           f"max {worst_residual:.3e} (tol {CHI0_ABS_TOLERANCE:.0e})")
+    check_reused_export_directory(binary, symmetry_dir, args.ranks)
+
+
+def check_reused_export_directory(binary, symmetry_dir, ranks):
+    """A rerun with symmetry off into the used chi0_lowest must stop and keep the old files."""
+    run_dir = symmetry_dir.parents[1]
+    files_before = sorted(path.name for path in symmetry_dir.iterdir())
+    controls_path = run_dir / "librpa.in"
+    controls = controls_path.read_text()
+    controls_path.write_text(re.sub(r"(?m)^(use_symmetry_(?:exx|gw|rpa)) = t$", r"\1 = f", controls))
+    rerun = subprocess.run(["mpirun", "-np", str(ranks), str(binary)], cwd=run_dir,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    controls_path.write_text(controls)
+    assert rerun.returncode != 0, "rerun into a used chi0 export directory did not stop"
+    assert "already exists and is not an empty directory" in rerun.stdout, rerun.stdout[-2000:]
+    assert sorted(path.name for path in symmetry_dir.iterdir()) == files_before
+    assert not (symmetry_dir / "chi0_rf.info").exists()
+    print("  reused export directory: rerun stopped, earlier export unchanged")
 
 
 if __name__ == "__main__":
