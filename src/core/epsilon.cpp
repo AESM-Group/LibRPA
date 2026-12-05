@@ -2219,20 +2219,10 @@ static void configure_wc_descriptor(ArrayDesc &desc, const BlacsCtxtHandler &bla
 #endif
 }
 
-#ifdef LIBRPA_USE_LIBRI
-// Check dimensionless scalar head targets against the unit identity scale of eps_tilde.
-static bool is_real_screening_value(std::complex<double> value)
-{
-    return std::isfinite(value.real()) && std::isfinite(value.imag()) &&
-        std::abs(value.imag()) <= 1e-12 * std::max(1.0, std::abs(value.real()));
-}
-
-#endif
-
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     const double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,
-    const vector<std::complex<double>> &epsmac_LF_imagfreq, diele_func *df_headwing,
+    const vector<double> &epsmac_LF_imagfreq, diele_func *df_headwing,
     const BlacsCtxtHandler &blacs_h, const ArrayDesc &ad, const bool debug, const char *output_dir,
     bool use_gpu_replace_scalapack, const std::string &eigensolver_method,
     const std::string &linear_algorithm)
@@ -2299,15 +2289,13 @@ WcFreqQResult compute_Wc_freq_q(
         // contract. Select real arithmetic from the mesh, without scanning
         // the Coulomb or chi0 entries. Full head/wing and symmetry restoration
         // retain their existing complex implementations.
-        // A supplied complex scalar head is a distinct, complex correction.
-        int local_flags[2]{shared_coulomb ? 0 : 1,
-            std::all_of(epsmac_LF_imagfreq.begin(), epsmac_LF_imagfreq.end(),
-                        is_real_screening_value) ? 0 : 1};
-        int global_flags[2]{};
-        comm_h.allreduce(local_flags, global_flags, 2, MPI_MAX);
-        shared_coulomb = global_flags[0] == 0;
+        // Imaginary-frequency scalar head targets are real by interface.
+        int local_separate_coulomb = shared_coulomb ? 0 : 1;
+        int global_separate_coulomb = 0;
+        comm_h.allreduce(&local_separate_coulomb, &global_separate_coulomb, 1, MPI_MAX);
+        shared_coulomb = global_separate_coulomb == 0;
         use_real_gamma = gamma_only && !use_full_headwing && !restore_chi0 &&
-            chi0.mf.get_n_spinor() == 1 && global_flags[1] == 0;
+            chi0.mf.get_n_spinor() == 1;
     }
 #endif
     global::lib_printf_root(use_real_gamma ? "Calculating Gamma-only Wc with real FP64 matrices\n"
@@ -2497,8 +2485,7 @@ WcFreqQResult compute_Wc_freq_q(
 #ifdef LIBRPA_USE_DDLA
         std::unique_ptr<ddla::vector<std::complex<double>>> dielectric_backup_backend;
 #endif
-        if (gamma_head_only && !use_real_gamma &&
-            std::any_of(epsmac_LF_imagfreq.begin(), epsmac_LF_imagfreq.end(), is_real_screening_value))
+        if (gamma_head_only && !use_real_gamma)
         {
             const auto count = chi0_block.size();
 #ifdef LIBRPA_USE_DDLA
@@ -3231,9 +3218,11 @@ WcFreqQResult compute_Wc_freq_q(
                 ofs_myid << get_timestamp()
                          << " Entering dielectric matrix head overwrite" << endl;
                 const auto target = epsmac_LF_imagfreq.at(as_size(ifreq));
+                if (!std::isfinite(target))
+                    throw std::invalid_argument("Imaginary-frequency dielectric head must be finite");
                 if (use_real_gamma)
                     update_head(real_chi_ptr, real_head_ptr, real_work_ptr,
-                                desc_gamma_head, target.real(), real_head_h_ptr);
+                                desc_gamma_head, target, real_head_h_ptr);
                 else
                 {
                     const auto *head = complex_head.ptr();
@@ -3246,7 +3235,7 @@ WcFreqQResult compute_Wc_freq_q(
                     }
 #endif
                     update_head(chi0_block_ptr, head, coul_chi0_block_ptr,
-                                desc_gamma_head, target, device_h);
+                                desc_gamma_head, std::complex<double>{target, 0.0}, device_h);
                 }
             }
             profiler.stop("epsilon_compute_eps");
@@ -3384,11 +3373,8 @@ WcFreqQResult compute_Wc_freq_q(
                         memcpy(coul_chi0_block_ptr, coulwc_block_ptr, coulwc_block.size() * sizeof(std::complex<double>));
                     try
                     {
-                        if (gamma_head_only && !is_real_screening_value(epsmac_LF_imagfreq[ifreq]))
-                            solve_general_dielectric_system(chi0_block_ptr, coul_chi0_block_ptr, work_desc);
-                        else
-                            solve_dielectric_system(chi0_block_ptr, coul_chi0_block_ptr, work_desc,
-                                work_desc, gamma_head_only, dielectric_backup);
+                        solve_dielectric_system(chi0_block_ptr, coul_chi0_block_ptr, work_desc,
+                            work_desc, gamma_head_only, dielectric_backup);
                     }
                     catch (...)
                     {

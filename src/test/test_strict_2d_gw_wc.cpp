@@ -246,7 +246,7 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
         }
     }
     const auto head_values = headwing.get_head_vec();
-    const std::vector<std::complex<double>> epsmac(head_values.begin(), head_values.end());
+    const std::vector<double> epsmac(head_values.begin(), head_values.end());
     auto wc_coulomb_blocks = coulomb_blocks;
     if (blacs_h.myid == 0)
         std::cout << "STRICT_2D_GW_CALLER backend=" << (gpu ? "gpu" : "cpu")

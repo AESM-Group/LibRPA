@@ -7,9 +7,15 @@ options interface.
 
 ## Real FP64 Gamma screening
 
-On a single Gamma k point and q point, scalar Wc screening uses real FP64
-when the Coulomb matrices, chi0 and any scalar head are real within roundoff.
-This includes a head-only correction. Dense GW keeps these tiles real through
+For scalar, non-SOC calculations on a single Gamma k point and q point
+with one BvK cell, Wc screening uses real FP64 under the real orbital and
+auxiliary-basis input convention. Selection uses this mesh and spinor metadata;
+it does not scan matrix values or apply an imaginary-part tolerance. Arbitrary
+complex auxiliary-basis representations are outside this real-path contract.
+This includes no head correction and real head-only corrections (ordinary or
+s-projected). Imaginary-frequency scalar dielectric heads use real storage
+throughout the internal interface, matching the existing public input.
+Dense GW keeps these tiles real through
 the cosine transform. Full head/wing, spinor and symmetry-restored chi0
 calculations use complex FP64. On a multi-k mesh every q uses complex FP64,
 including Gamma, for the Coulomb powers, dielectric solve and Wc products.

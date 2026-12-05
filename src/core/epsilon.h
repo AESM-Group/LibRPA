@@ -84,11 +84,13 @@ struct WcFreqQResult
     WcFreqQ<std::complex<double>> complex_q;
 };
 
-//! Only eligible Gamma-only calculations populate real_q. All other calculations populate complex_q.
+//! Only eligible scalar single-Gamma real-basis calculations populate real_q.
+//! Spinor, multi-k, full head/wing and symmetry-restored calculations populate complex_q.
+//! Imaginary-frequency scalar head targets are real, matching the public dielectric input.
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,
-    const std::vector<std::complex<double>> &epsmac_LF_imagfreq, diele_func *df_headwing,
+    const std::vector<double> &epsmac_LF_imagfreq, diele_func *df_headwing,
     const BlacsCtxtHandler &blacs_h, const librpa_int::ArrayDesc &ad, bool debug = false,
     const char *output_dir = ".",
     bool use_gpu_replace_scalapack = false, const std::string &eigensolver_method = "scalapack",

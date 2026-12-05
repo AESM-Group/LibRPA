@@ -967,10 +967,10 @@ Matz serial_inverse(const Matz &input)
 
 void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm,
                     bool complex_gamma = false,
-                    const std::vector<std::complex<double>> &head = {},
+                    const std::vector<double> &head = {},
                     bool gamma_only = false, bool complex_coulomb = false,
                     bool shared_coulomb = false, bool gpu = false, bool only_gamma_q = false,
-                    int dielectric_option = 0)
+                    int dielectric_option = 0, int nspinor = 1)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
@@ -982,7 +982,7 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
     if (dielectric_option == 5)
         aux_basis.set_l_shells({{0}, {0}});
-    MeanField mf(1, nk, 2, 2);
+    MeanField mf(1, nk, 2, 2, nspinor);
     for (int ik = 0; ik != nk; ++ik)
     {
         mf.get_eigenvals()[0](ik, 0) = -1.0;
@@ -1002,8 +1002,7 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
     atpair_k_cplx_mat_t bare_blocks, cut_blocks;
     std::map<double, std::map<Vector3_Order<double>, Matz>> expected;
-    const bool expect_real_gamma = gamma_only &&
-        std::all_of(head.begin(), head.end(), [](auto value) { return value.imag() == 0.0; });
+    const bool expect_real_gamma = gamma_only && nspinor == 1;
     for (const auto &q : chi0.active_qpoints())
     {
         const bool gamma = is_gamma_point(q);
@@ -1134,7 +1133,7 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     if (blacs_h.myid == 0)
         std::cout << "Wc analytic layout control (" << linear_algorithm << ", nk=" << nk
-                  << ", nq=" << chi0.active_qpoints().size() << ", head_only=" << !head.empty()
+                  << ", nspinor=" << nspinor << ", nq=" << chi0.active_qpoints().size() << ", head_only=" << !head.empty()
                   << "): max_error=" << max_error << std::endl;
     assert(max_error < 1e-12);
 }
@@ -1439,8 +1438,7 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
     headwing.set_0_wing();
     const auto actual =
         compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, !ordinary_screening, dielectric_option,
-                                ordinary_screening ? std::vector<std::complex<double>>{} :
-                                             std::vector<std::complex<double>>{1.0},
+                                ordinary_screening ? std::vector<double>{} : std::vector<double>{1.0},
                                 ordinary_screening ? nullptr : &headwing, blacs_h,
                                 desc_aux, false, ".", gpu, "scalapack",
                                 ordinary_screening ? "ddla" : "scalapack");
@@ -1636,15 +1634,16 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
         // A negative head forces the real Cholesky-to-LU retry.
-        const std::vector<std::complex<double>> real_head{1.25, -0.5, 1.1};
+        const std::vector<double> real_head{1.25, -0.5, 1.1};
         test_wc_layout(blacs_h, "scalapack");
         test_wc_layout(blacs_h, "scalapack", true);
         // A single requested q=0 on a three-k-point mesh must use complex Wc.
         test_wc_layout(blacs_h, "scalapack", false, real_head, false, false, false, false, true);
         test_wc_layout(blacs_h, "scalapack", false, real_head);
         test_wc_layout(blacs_h, "scalapack", false, real_head, true);
-        test_wc_layout(blacs_h, "scalapack", false, {{-0.5, 0.05}, 1.25, 1.1}, true);
-        test_wc_layout(blacs_h, "scalapack", false, {{1.25, 0.05}, 1.25, 1.1}, true);
+        // SOC/spinor inputs retain complex Wc even on a single-Gamma mesh.
+        test_wc_layout(blacs_h, "scalapack", true, {}, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "scalapack", true, real_head, true, false, false, false, false, 0, 2);
         test_wc_layout(blacs_h, "scalapack", false, {}, false, true);
         test_wc_layout(blacs_h, "scalapack", false, real_head, false, true);
         test_wc_layout(blacs_h, "scalapack", false, real_head, true, false, false, false, false, 5);
@@ -1654,6 +1653,8 @@ int main(int argc, char *argv[])
         test_wc_layout(blacs_h, "ddla");
         test_wc_layout(blacs_h, "ddla", false, real_head);
         test_wc_layout(blacs_h, "ddla", false, real_head, true);
+        test_wc_layout(blacs_h, "ddla", true, {}, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "ddla", true, real_head, true, false, false, false, false, 0, 2);
         test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, false, false, 5);
         test_wc_small_gamma_mesh_contract(blacs_h, "ddla");
 #endif
@@ -1673,8 +1674,8 @@ int main(int argc, char *argv[])
             test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true);
             test_wc_layout(blacs_h, "ddla", false, {}, false, true, false, true);
             test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true, false, 5);
-            test_wc_layout(blacs_h, "ddla", false, {{1.25, 0.05}, 1.25, 1.1},
-                           true, false, false, true);
+            test_wc_layout(blacs_h, "ddla", true, {}, true, false, false, true, false, 0, 2);
+            test_wc_layout(blacs_h, "ddla", true, real_head, true, false, false, true, false, 0, 2);
             test_gamma_wc_retained_identity(blacs_h, true);
             for (bool filtered : {false, true})
             {

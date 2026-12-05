@@ -860,7 +860,7 @@ void librpa_int::api::build_gw_sigma_for_task(
 
     profiler.start("g0w0_wc", "Build screened interaction");
 
-    std::vector<double> epsmac_LF_imagfreq_re;
+    std::vector<double> epsmac_LF_imagfreq;
     if (opts.replace_w_head == LIBRPA_SWITCH_ON && pds->epsmacs_imagfreq.size() > 0)
     {
         if (need_wing || opts.option_dielect_func == 4)
@@ -880,11 +880,11 @@ void librpa_int::api::build_gw_sigma_for_task(
                         throw LIBRPA_RUNTIME_ERROR(
                             "analytic head/wing and body frequency nodes differ");
             }
-            epsmac_LF_imagfreq_re = pds->epsmacs_imagfreq;
+            epsmac_LF_imagfreq = pds->epsmacs_imagfreq;
         }
         else
         {
-            epsmac_LF_imagfreq_re = interpolate_dielec_func(opts.option_dielect_func,
+            epsmac_LF_imagfreq = interpolate_dielec_func(opts.option_dielect_func,
                                                             pds->omegas_imagfreq,
                                                             pds->epsmacs_imagfreq,
                                                             chi0.tfg.get_freq_nodes());
@@ -895,12 +895,11 @@ void librpa_int::api::build_gw_sigma_for_task(
             {
                 lib_printf("Dielectric function parsed as head correction:\n");
                 for (int i = 0; i < opts.nfreq; i++)
-                    lib_printf("%d %f %f\n", i+1, chi0.tfg.get_freq_nodes()[i], epsmac_LF_imagfreq_re[i]);
+                    lib_printf("%d %f %f\n", i+1, chi0.tfg.get_freq_nodes()[i], epsmac_LF_imagfreq[i]);
             }
             pds->comm_h.barrier();
         }
     }
-    std::vector<std::complex<double>> epsmac_LF_imagfreq(epsmac_LF_imagfreq_re.cbegin(), epsmac_LF_imagfreq_re.cend());
 
     const bool strict_2d_complete_wc = strict_2d_complete_wc_requested(
         opts.replace_w_head == LIBRPA_SWITCH_ON, opts.option_dielect_func,

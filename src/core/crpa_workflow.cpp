@@ -466,7 +466,7 @@ CrpaScreenedResponse screen_crpa_response(CrpaContext &context, Chi0QMap respons
     // The native Wc implementation owns the inverse dielectric calculation.
     // Raw v is supplied only once to its spectral filter. The local bare term
     // uses the identical threshold and never restores discarded directions.
-    std::vector<std::complex<double>> epsmac;
+    std::vector<double> epsmac;
     if (optical)
         for (double value : optical->get_head_vec()) epsmac.emplace_back(value);
     auto wc = compute_Wc_freq_q(chi, context.coulomb, context.coulomb,
