@@ -933,7 +933,7 @@ void Chi0::replace_chi0_q_by_difference(const Chi0QMap &full)
 void Chi0::build(LibrpaParallelRouting routing, LibrpaMethod method, const Cs_LRI &Cs,
                  const std::vector<atpair_t> &atpairs_ABF, const AtomicBasis &abf_Cs,
                  std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-                 const BlacsCtxtHandler &blacs_ctxt_h)
+                 const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma)
 {
     using librpa_int::global::lib_printf;
 
@@ -979,6 +979,7 @@ void Chi0::build(LibrpaParallelRouting routing, LibrpaMethod method, const Cs_LR
     gf_save = gf_discard = 0;
     // reset chi0_q in case the method was called before
     chi0_q.clear();
+    real_gamma_chi0_.clear();
     Rlist_gf.clear();
 
     // If not using shrinking (sinvS is empty), abf_Cs must be the same as the initial atbasis_abf
@@ -1032,7 +1033,8 @@ void Chi0::build(LibrpaParallelRouting routing, LibrpaMethod method, const Cs_LR
                 global::lib_printf("| Discarded Green's function: %zu\n\n", gf_discard);
             }
         }
-        build_chi0_q_space_time(routing, Cs, atpairs_ABF, abf_Cs, sinvS, blacs_ctxt_h);
+        build_chi0_q_space_time(routing, Cs, atpairs_ABF, abf_Cs, sinvS, blacs_ctxt_h,
+                               store_real_gamma);
     }
     else
     {
@@ -1175,7 +1177,7 @@ void Chi0::build_chi0_q_space_time(const LibrpaParallelRouting routing,
                                    const vector<atpair_t> &atpairs_ABF,
                                    const AtomicBasis &abf_shrink,
                                    std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-                                   const BlacsCtxtHandler &blacs_ctxt_h)
+                                   const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma)
 {
     const bool use_soc = mf.get_n_spinor() > 1;
    // int R_tau_size = Rlist_gf.size() * tfg_.size();
@@ -1187,10 +1189,10 @@ void Chi0::build_chi0_q_space_time(const LibrpaParallelRouting routing,
         }
         if (use_soc)
             build_chi0_q_space_time_LibRI_routing<std::complex<double>>(Cs, atpairs_ABF, abf_shrink,
-                                                                        sinvS, blacs_ctxt_h);
+                                                                        sinvS, blacs_ctxt_h, false);
         else
             build_chi0_q_space_time_LibRI_routing<double>(Cs, atpairs_ABF, abf_shrink, sinvS,
-                                                          blacs_ctxt_h);
+                                                          blacs_ctxt_h, store_real_gamma);
     }
     else if (routing == LIBRPA_ROUTING_RTAU)
     {
@@ -2146,7 +2148,7 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                                                  const std::vector<atpair_t> &atpairs_ABF,
                                                  const AtomicBasis &abf_Cs,
                                                  std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
-                                                 const BlacsCtxtHandler &blacs_ctxt_h)
+                                                 const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma)
 {
     using global::profiler;
     using global::lib_printf;
@@ -2243,8 +2245,11 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
         atoms_pos.insert(pair<int, std::array<double, 3>>{i, {0, 0, 0}});
     }
 
+    const bool keep_real_gamma = store_real_gamma && std::is_same_v<Tdata, double> &&
+        !use_shrink_chi && pbc.get_n_cells_bvk() == 1 && pbc.kfrac_list.size() == 1 &&
+        is_gamma_point(pbc.kfrac_list.front()) && qlist.size() == 1 && is_gamma_point(qlist.front());
     const auto estimate_chi0_q_mem_gb =
-        [this](const std::vector<Vector3_Order<double>> &qpoints,
+        [this, keep_real_gamma](const std::vector<Vector3_Order<double>> &qpoints,
                const std::vector<atpair_t> &atpairs)
     {
         double mem_gb = 0.0;
@@ -2254,7 +2259,8 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             auto Nu = atpair.second;
             mem_gb += atbasis_abf[Mu] * atbasis_abf[Nu];
         }
-        return mem_gb * tfg.get_n_grids() * qpoints.size() * 1.6e-8;
+        return mem_gb * tfg.get_n_grids() * qpoints.size() *
+               (keep_real_gamma ? sizeof(double) : sizeof(std::complex<double>)) * 1e-9;
     };
 
     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> chi0_q_split;
@@ -2759,6 +2765,26 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                     this->symmetry_context.rspace_sector_stars,
                     abf_Cs, period_array, atpairs_chi0);
                 profiler.stop("chi0_libri_routing_symmetry_restore_R");
+            }
+            if constexpr (std::is_same_v<Tdata, double>)
+            {
+                if (keep_real_gamma)
+                {
+                    // At Gamma every Fourier weight is one. Adopt the row-major
+                    // R-space payload directly and sum any equivalent cells.
+                    auto &gamma_blocks = real_gamma_chi0_[freq];
+                    for (const auto &[I, rights] : it_freq_R->second)
+                        for (const auto &[JR, tensor] : rights)
+                        {
+                            const auto J = JR.first;
+                            auto &blocks = gamma_blocks[I];
+                            const auto [pos, inserted] = blocks.try_emplace(
+                                J, as_int(atbasis_abf[I]), as_int(atbasis_abf[J]), tensor.data, MAJOR::ROW);
+                            if (!inserted) *pos->second.sptr() += *tensor.data;
+                        }
+                    it_freq_R = chi0_freq_R.erase(it_freq_R);
+                    continue;
+                }
             }
             if (use_delayed_ft_shrink)
             {
@@ -3570,8 +3596,23 @@ static map<size_t, matrix> compute_chi0_munu_tau_LRI_saveN_noreshape(
     return chi0_tau;
 }
 
+void Chi0::promote_real_gamma_chi0(double freq)
+{
+    auto entry = real_gamma_chi0_.extract(freq);
+    if (entry.empty()) return;
+    auto &blocks = chi0_q[freq][active_qpoints().front()];
+    for (const auto &[I, rights] : entry.mapped())
+        for (const auto &[J, real] : rights)
+        {
+            auto &block = blocks[I][J];
+            block.create(real.nr(), real.nc(), false);
+            std::copy_n(real.ptr(), real.size(), block.c);
+        }
+}
+
 void Chi0::free_chi0_q(const double freq, const Vector3_Order<double> q)
 {
+    if (real_gamma_chi0_.erase(freq)) return;
     auto &chi0_for_free = chi0_q.at(freq).at(q);
     chi0_for_free.clear();
     ap_n_map<ComplexMatrix>().swap(chi0_for_free);
