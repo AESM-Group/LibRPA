@@ -1,4 +1,4 @@
-Source: https://elpa.mpcdf.mpg.de/software/tarball-archive/Releases/2026.02.001/elpa-2026.02.001.tar.gz
+Source: https://elpa.mpcdf.mpg.de/software/tarball-archive/Releases/2026.02.002/elpa-2026.02.002.tar.gz
 Avoid Linux-only CPU affinity APIs on macOS; preserves the LibRPA local changes.
 License: same as upstream. Upstream submission: not recorded.
 
