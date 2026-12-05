@@ -969,7 +969,8 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
                     bool complex_gamma = false,
                     const std::vector<std::complex<double>> &head = {},
                     bool gamma_only = false, bool complex_coulomb = false,
-                    bool shared_coulomb = false, bool gpu = false, bool only_gamma_q = false)
+                    bool shared_coulomb = false, bool gpu = false, bool only_gamma_q = false,
+                    int dielectric_option = 0)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
@@ -979,6 +980,8 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     if (only_gamma_q)
         pbc.klist_coul = {Vector3_Order<double>{0.0, 0.0, 0.0}};
     AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
+    if (dielectric_option == 5)
+        aux_basis.set_l_shells({{0}, {0}});
     MeanField mf(1, nk, 2, 2);
     for (int ik = 0; ik != nk; ++ik)
     {
@@ -999,7 +1002,7 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
     atpair_k_cplx_mat_t bare_blocks, cut_blocks;
     std::map<double, std::map<Vector3_Order<double>, Matz>> expected;
-    const bool expect_real_gamma = gamma_only && !complex_gamma && !complex_coulomb &&
+    const bool expect_real_gamma = gamma_only &&
         std::all_of(head.begin(), head.end(), [](auto value) { return value.imag() == 0.0; });
     for (const auto &q : chi0.active_qpoints())
     {
@@ -1040,10 +1043,10 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
                     auto &block = response_blocks[freq][q][i][j];
                     block.create(1, 1);
                     block(0, 0) = response(i, j);
-                    // A tiny imaginary component distinguishes the selected real solve
-                    // from a complex solve on the same Gamma input.
+                    // A tiny imaginary component scaled to the response distinguishes the
+                    // selected real solve from a complex solve on the same Gamma input.
                     if (gamma && expect_real_gamma && i != j)
-                        block(0, 0) += std::complex<double>(0.0, 5e-13);
+                        block(0, 0) += std::complex<double>(0.0, 5e-13 * std::abs(response(0, 0)));
                 }
             // Wc = T [(I - S chi0 S)^(-1) - I] T. Use scalar products and
             // the explicit 2x2 inverse, independent of the production BLAS/eigensolver calls.
@@ -1092,7 +1095,7 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     }
     const auto parallel =
         compute_Wc_freq_q(chi0, bare_blocks, shared_coulomb ? bare_blocks : cut_blocks, 0.0,
-                          !head.empty(), 0, head, nullptr, blacs_h, desc_aux, false, ".",
+                          !head.empty(), dielectric_option, head, nullptr, blacs_h, desc_aux, false, ".",
                           gpu, "scalapack", linear_algorithm);
     assert(parallel.real_q.empty() == !expect_real_gamma);
     assert(parallel.complex_q.empty() == expect_real_gamma);
@@ -1134,6 +1137,133 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
                   << ", nq=" << chi0.active_qpoints().size() << ", head_only=" << !head.empty()
                   << "): max_error=" << max_error << std::endl;
     assert(max_error < 1e-12);
+}
+
+void test_wc_small_gamma_mesh_contract(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
+    ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+    desc_wfc.init(2, 2, 1, 1, 0, 0);
+    desc_aux.init(2, 2, 1, 1, 0, 0);
+    const SymmetryContext context;
+    const auto q = pbc.klist.front();
+    const double freq = grids.get_freq_nodes().front();
+    const std::array<std::complex<double>, 2> phase{{{1.0, 0.0}, {0.0, -1.0}}};
+    const Matz base_response({{{-1.0e-12, 0.0}, {0.5e-12, 0.0}},
+                              {{0.5e-12, 0.0}, {-1.0e-12, 0.0}}},
+                             MAJOR::COL);
+
+    const auto analytic_wc = [&](const Matz &response) {
+        Matz eps(2, 2, MAJOR::COL);
+        for (int i = 0; i != 2; ++i)
+            for (int j = 0; j != 2; ++j)
+                eps(i, j) = (i == j ? 1.0 : 0.0) - 1.0e6 * response(i, j);
+        const auto det = eps(0, 0) * eps(1, 1) - eps(0, 1) * eps(1, 0);
+        Matz wc({{eps(1, 1) / det - 1.0, -eps(0, 1) / det},
+                 {-eps(1, 0) / det, eps(0, 0) / det - 1.0}},
+                MAJOR::COL);
+        wc *= 1.0e6;
+        return wc;
+    };
+
+    const auto run_case = [&](const Matz &response, bool expect_real) {
+        PeriodicBoundaryData case_pbc;
+        case_pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+        const int nk = expect_real ? 1 : 3;
+        case_pbc.set_kgrids_kvec(nk, 1, 1, expect_real ? std::vector<double>{0.0, 0.0, 0.0}
+            : std::vector<double>{2.0 * PI / 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0 * PI / 3.0, 0.0, 0.0});
+        case_pbc.klist_coul = {q};
+        MeanField mf(1, nk, 2, 2);
+        for (int ik = 0; ik != nk; ++ik)
+        {
+            mf.get_eigenvals()[0](ik, 0) = -1.0;
+            mf.get_eigenvals()[0](ik, 1) = 1.0;
+        }
+        KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
+        Chi0 chi0(mf, wfc_basis, aux_basis, case_pbc, context, grids, kctx, desc_wfc, false, false);
+        using ResponseMap =
+            std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+        auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+        atpair_k_cplx_mat_t bare_blocks, cut_blocks;
+        if (blacs_h.myid == 0)
+        {
+            for (int i = 0; i != 2; ++i)
+                for (int j = i; j != 2; ++j)
+                {
+                    const std::complex<double> v = i == j ? 1.0e6 : 0.0;
+                    bare_blocks[i][j][q] = std::make_shared<ComplexMatrix>(1, 1);
+                    cut_blocks[i][j][q] = std::make_shared<ComplexMatrix>(1, 1);
+                    (*bare_blocks[i][j][q])(0, 0) = v;
+                    (*cut_blocks[i][j][q])(0, 0) = v;
+                    auto &block = response_blocks[freq][q][i][j];
+                    block.create(1, 1);
+                    block(0, 0) = response(i, j);
+                }
+        }
+        const auto result = compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, false, 0, {},
+                                              nullptr, blacs_h, desc_aux, false, ".", false,
+                                              "scalapack", linear_algorithm);
+        assert(result.real_q.empty() == !expect_real);
+        assert(result.complex_q.empty() == expect_real);
+        return result;
+    };
+
+    // Control 1: real small response takes real FP64 and matches analytic inversion.
+    Matz real_input(base_response);
+    // The single-Gamma real-basis contract discards roundoff in complex storage.
+    real_input(0, 1) += std::complex<double>(0.0, 5.0e-25);
+    real_input(1, 0) += std::complex<double>(0.0, -5.0e-25);
+    const auto real_ref = analytic_wc(base_response);
+    const auto real_res = run_case(real_input, true);
+
+    // Control 2: q=Gamma on a multi-k mesh stays complex, including a rephased
+    // auxiliary representation U = diag(1, -i), and gives U Wc U^dag.
+    Matz rephased_input(2, 2, MAJOR::COL);
+    for (int i = 0; i != 2; ++i)
+        for (int j = 0; j != 2; ++j)
+            rephased_input(i, j) = phase[i] * base_response(i, j) * std::conj(phase[j]);
+    const auto complex_ref = analytic_wc(rephased_input);
+    const auto complex_res = run_case(rephased_input, false);
+
+    double local_errors[2]{};
+    const auto update_error = [](double &bucket, std::complex<double> actual, std::complex<double> ref) {
+        if (!std::isfinite(actual.real()) || !std::isfinite(actual.imag()) ||
+            !std::isfinite(ref.real()) || !std::isfinite(ref.imag()))
+            bucket = std::numeric_limits<double>::infinity();
+        else
+            bucket = std::max(bucket, std::abs(actual - ref));
+    };
+    const auto &real_tile = real_res.real_q.at(freq).at(q);
+    const auto &complex_tile = complex_res.complex_q.at(freq).at(q);
+    for (int i = 0; i != desc_aux.m_loc(); ++i)
+        for (int j = 0; j != desc_aux.n_loc(); ++j)
+        {
+            const int gi = desc_aux.indx_l2g_r(i);
+            const int gj = desc_aux.indx_l2g_c(j);
+            double &bucket = local_errors[gi == gj ? 0 : 1];
+            update_error(bucket, real_tile(i, j), real_ref(gi, gj));
+            update_error(bucket, complex_tile(i, j), complex_ref(gi, gj));
+            const auto rotated_ref = phase[gi] * real_ref(gi, gj) * std::conj(phase[gj]);
+            const auto rotated_computed =
+                phase[gi] * std::complex<double>(real_tile(i, j)) * std::conj(phase[gj]);
+            update_error(bucket, complex_tile(i, j), rotated_ref);
+            update_error(bucket, complex_tile(i, j), rotated_computed);
+        }
+    double max_errors[2]{};
+    MPI_Allreduce(local_errors, max_errors, 2, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (blacs_h.myid == 0)
+        std::cout << "Wc small Gamma mesh contract (" << linear_algorithm
+                  << "): diag_error=" << max_errors[0]
+                  << ", offdiag_error=" << max_errors[1] << std::endl;
+    // Subtracting I from eps^-1 before scaling by V = 1e6 leaves O(1e-10) diagonal
+    // rounding error, whereas off-diagonal entries avoid identity cancellation.
+    assert(max_errors[0] < 1e-9);
+    assert(max_errors[1] < 1e-12);
 }
 
 double rectangular_gamma_volume_ratio()
@@ -1515,13 +1645,17 @@ int main(int argc, char *argv[])
         test_wc_layout(blacs_h, "scalapack", false, real_head, true);
         test_wc_layout(blacs_h, "scalapack", false, {{-0.5, 0.05}, 1.25, 1.1}, true);
         test_wc_layout(blacs_h, "scalapack", false, {{1.25, 0.05}, 1.25, 1.1}, true);
-        test_wc_layout(blacs_h, "scalapack", false, {}, true, true);
-        test_wc_layout(blacs_h, "scalapack", false, real_head, true, true);
+        test_wc_layout(blacs_h, "scalapack", false, {}, false, true);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, false, true);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, true, false, false, false, false, 5);
         test_wc_layout(blacs_h, "scalapack", false, real_head, false, false, true);
+        test_wc_small_gamma_mesh_contract(blacs_h, "scalapack");
 #ifdef LIBRPA_USE_DDLA
         test_wc_layout(blacs_h, "ddla");
         test_wc_layout(blacs_h, "ddla", false, real_head);
         test_wc_layout(blacs_h, "ddla", false, real_head, true);
+        test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, false, false, 5);
+        test_wc_small_gamma_mesh_contract(blacs_h, "ddla");
 #endif
 #ifdef LIBRPA_USE_DDLA
         for (bool filtered : {false, true})
@@ -1537,7 +1671,8 @@ int main(int argc, char *argv[])
             blacs_h.init_ddla_handle(ddla::DdlaBackend::GPU);
             test_wc_layout(blacs_h, "ddla", false, real_head, false, false, true, true);
             test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true);
-            test_wc_layout(blacs_h, "ddla", false, {}, true, true, false, true);
+            test_wc_layout(blacs_h, "ddla", false, {}, false, true, false, true);
+            test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true, false, 5);
             test_wc_layout(blacs_h, "ddla", false, {{1.25, 0.05}, 1.25, 1.1},
                            true, false, false, true);
             test_gamma_wc_retained_identity(blacs_h, true);

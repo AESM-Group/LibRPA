@@ -2220,21 +2220,13 @@ static void configure_wc_descriptor(ArrayDesc &desc, const BlacsCtxtHandler &bla
 }
 
 #ifdef LIBRPA_USE_LIBRI
-// Check before consuming the frequency blocks so every rank can retain the
-// general complex route if the input has significant imaginary components.
+// Check dimensionless scalar head targets against the unit identity scale of eps_tilde.
 static bool is_real_screening_value(std::complex<double> value)
 {
     return std::isfinite(value.real()) && std::isfinite(value.imag()) &&
         std::abs(value.imag()) <= 1e-12 * std::max(1.0, std::abs(value.real()));
 }
 
-static bool is_real_screening_block(const ComplexMatrix &block)
-{
-    for (std::size_t i = 0; i < block.size; ++i)
-        if (!is_real_screening_value(block.c[i]))
-            return false;
-    return true;
-}
 #endif
 
 WcFreqQResult compute_Wc_freq_q(
@@ -2303,47 +2295,19 @@ WcFreqQResult compute_Wc_freq_q(
     bool shared_coulomb = &coulmat_eps == &coulmat_wc;
 #ifdef LIBRPA_USE_LIBRI
     {
-        const auto coulomb_is_real = [&](const auto &coulomb) {
-            for (const auto &[I, rights] : coulomb)
-                for (const auto &[J, points] : rights)
-                {
-                    const auto q = points.find(*gamma_q);
-                    if (q == points.end() || !q->second || !is_real_screening_block(*q->second))
-                        return false;
-                }
-            return true;
-        };
-        int local[4] = {0, 0, 0, !shared_coulomb}, global_flags[4]{};
-        const bool real_candidate = gamma_only && !use_full_headwing && !restore_chi0 &&
-            chi0.mf.get_n_spinor() == 1;
-        const bool check_optical_bare = gamma_q != qpts.end() && has_head_data &&
-            (use_full_headwing || option_dielect_func == 5);
-        if (real_candidate || check_optical_bare)
-            local[0] = !coulomb_is_real(coulmat_eps);
-        if (real_candidate)
-        {
-            local[1] = shared_coulomb ? local[0] : !coulomb_is_real(coulmat_wc);
-            local[2] = !std::all_of(epsmac_LF_imagfreq.begin(), epsmac_LF_imagfreq.end(),
-                                    is_real_screening_value);
-            for (const auto &[freq, points] : chi0.get_chi0_q())
-            {
-                const auto q = points.find(*gamma_q);
-                if (q != points.end())
-                    for (const auto &[I, rights] : q->second)
-                        for (const auto &[J, block] : rights)
-                            local[2] |= !is_real_screening_block(block);
-            }
-            for (const auto &[freq, atoms] : chi0.get_real_gamma_chi0())
-                for (const auto &[I, rights] : atoms)
-                    for (const auto &[J, block] : rights)
-                        for (std::size_t i = 0; i < block.size(); ++i)
-                            local[2] |= !std::isfinite(block.ptr()[i]);
-        }
-        comm_h.allreduce(local, global_flags, 4, MPI_MAX);
-        shared_coulomb = !global_flags[3];
-        use_real_gamma = real_candidate && !global_flags[0] && !global_flags[1] && !global_flags[2];
-        if (check_optical_bare && global_flags[0])
-            throw LIBRPA_RUNTIME_ERROR("Gamma s-head and full head/wing models require real bare Coulomb");
+        // Scalar single-Gamma inputs use the real orbital/auxiliary-basis
+        // contract. Select real arithmetic from the mesh, without scanning
+        // the Coulomb or chi0 entries. Full head/wing and symmetry restoration
+        // retain their existing complex implementations.
+        // A supplied complex scalar head is a distinct, complex correction.
+        int local_flags[2]{shared_coulomb ? 0 : 1,
+            std::all_of(epsmac_LF_imagfreq.begin(), epsmac_LF_imagfreq.end(),
+                        is_real_screening_value) ? 0 : 1};
+        int global_flags[2]{};
+        comm_h.allreduce(local_flags, global_flags, 2, MPI_MAX);
+        shared_coulomb = global_flags[0] == 0;
+        use_real_gamma = gamma_only && !use_full_headwing && !restore_chi0 &&
+            chi0.mf.get_n_spinor() == 1 && global_flags[1] == 0;
     }
 #endif
     global::lib_printf_root(use_real_gamma ? "Calculating Gamma-only Wc with real FP64 matrices\n"
