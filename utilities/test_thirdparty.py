@@ -901,7 +901,7 @@ get_target_property(links elpa INTERFACE_LINK_LIBRARIES)
 ExternalProject_Get_Property(librpa_bundled_elpa CONFIGURE_COMMAND)
 file(WRITE "${{CMAKE_BINARY_DIR}}/settings.txt" "${{includes}}\n${{links}}\n${{CONFIGURE_COMMAND}}")
 ''')
-            for version in ("2024.03.001", "2026.02.001"):
+            for version in ("2024.03.001", "2026.02.001", "2026.02.002"):
                 for openmp in (False, True):
                     with self.subTest(version=version, openmp=openmp):
                         (source / "configure").write_text(f"PACKAGE_VERSION='{version}'\n")
