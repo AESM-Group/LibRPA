@@ -68,7 +68,8 @@ typedef struct
     //! 0.0
     double vq_threshold;
 
-    //! Flag to specify parallel distribution of eigenvectors of SCF starting point.
+    //! Parallel distribution of SCF eigenvectors and screened-interaction W.
+    //! When enabled, W uses the SCF k-point process-group decomposition.
     //! @par Default
     //! false
     //! @par Status

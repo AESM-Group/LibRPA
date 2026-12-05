@@ -190,6 +190,11 @@ set_tests_properties(test_symmetry_context test_si_density_symmetry
   test_meanfield test_meanfield_mpi PROPERTIES LABELS "symmetry")
 
 if(LIBRPA_USE_LIBRI)
+  config_test(test_wc_qparallel 4)
+  target_compile_options(test_wc_qparallel PRIVATE -UNDEBUG)
+  add_test(NAME test_wc_qparallel_serial COMMAND $<TARGET_FILE:test_wc_qparallel>)
+  set_tests_properties(test_wc_qparallel test_wc_qparallel_serial
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 120)
   config_test(test_strict_2d_gw_wc 4)
   target_compile_options(test_strict_2d_gw_wc PRIVATE -UNDEBUG)
   add_test(NAME test_strict_2d_gw_wc_serial COMMAND $<TARGET_FILE:test_strict_2d_gw_wc>)

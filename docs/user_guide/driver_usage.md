@@ -224,6 +224,35 @@ mpirun -np 4 /path/to/LibRPA/build/chi0_main.exe
 
 This will run the LibRPA calculation using 4 MPI processes, each with 4 OpenMP threads.
 
+### k-point parallelism for W
+
+W follows the existing SCF eigenvector setting:
+
+```ini
+use_kpara_scf_eigvec = true
+```
+
+When enabled, W uses the same group count, rank layout and BLACS grid shape
+as the SCF k-point context. Different groups compute different q points,
+with all frequencies of one q point kept together. When disabled, all dataset
+ranks cooperate on each W matrix. There is no separate W group-count option.
+The automatically selected SCF decomposition is printed at startup; a single
+SCF group provides no additional W task parallelism. A Γ-only calculation
+uses the full dataset grid.
+
+Inputs are collected from their atom-pair owners into the assigned group,
+and W is returned to the original dataset distribution for self-energy,
+Fourier, symmetry and auxiliary-basis unfolding consumers. Additional retained
+host storage is limited to the two Coulomb matrices and frequency responses
+for one q point per group. Collection, redistribution and unequal q workloads
+can limit scaling. Groups without a q point in a batch are idle.
+
+GPU groups have separate DDLA handles and retain each process's GPU
+assignment. The existing GPU Gamma head-only correction requires a square
+BLACS grid inside each group. External LibDDLA installations need the same
+subcommunicator device-assignment behavior as the bundled dependency.
+Existing cRPA restrictions on k-distributed eigenvectors still apply.
+
 ## Task-specific guides
 
 ```{toctree}
