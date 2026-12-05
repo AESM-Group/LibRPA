@@ -3,10 +3,13 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <valarray>
 #include <vector>
@@ -786,6 +789,79 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
     if (share_input_storage)
         for (std::size_t i = 0; i < retained_frequency_tile.size(); ++i)
             assert(retained_frequency_tile.ptr()[i] == input.at(freq.front()).at(q).ptr()[i].real());
+}
+
+void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(2);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+    const auto value = [](int ifreq, int i, int j) {
+        return 1.0 + 10.0 * ifreq + (i + 1) * (j + 1) + (i == j ? 0.1 * (i + 1) : 0.0);
+    };
+    // Unequal atom blocks cross process boundaries; the small case has empty owners.
+    for (const std::vector<std::size_t> counts : {std::vector<std::size_t>{2, 3, 2}, {1, 1}})
+    {
+        const AtomicBasis basis(counts);
+        const int n = basis.nb_total;
+        ArrayDesc desc(blacs_h);
+        desc.init(n, n, n <= 2 ? n : (n + blacs_h.nprows - 1) / blacs_h.nprows,
+                  n <= 2 ? n : (n + blacs_h.npcols - 1) / blacs_h.npcols, 0, 0);
+        for (const auto major : {MAJOR::COL, MAJOR::ROW})
+        {
+            std::map<double, std::map<Vector3_Order<int>, Matd>> input;
+            for (int ifreq = 0; ifreq != 2; ++ifreq)
+            {
+                auto tile = init_local_mat<double>(desc, major);
+                for (int j = 0; j != desc.n_loc(); ++j)
+                    for (int i = 0; i != desc.m_loc(); ++i)
+                        tile(i, j) = value(ifreq, desc.indx_l2g_r(i), desc.indx_l2g_c(j));
+                input[tfg.get_freq_nodes()[ifreq]][pbc.Rlist.front()] = std::move(tile);
+            }
+            const auto output = CT_Wc_gamma_real(input, pbc, tfg, true, 1, 2, true, ".", desc, basis);
+            assert(input.empty());
+            assert(output.begin()->second.begin()->second.major() == major);
+            blacs_h.comm_h().barrier();
+            if (blacs_h.myid == 0)
+                for (int I = 0; I != as_int(counts.size()); ++I)
+                    for (int J = 0; J != as_int(counts.size()); ++J)
+                    {
+                        const auto name = "Wc_Mu_" + std::to_string(I) + "_Nu_" + std::to_string(J)
+                                          + "_iR_0_ifreq_1.mtx";
+                        std::ifstream file(name);
+                        std::string line;
+                        assert(std::getline(file, line));
+                        assert(line == "%%MatrixMarket matrix coordinate complex general");
+                        do { assert(std::getline(file, line)); } while (line.empty() || line.front() == '%');
+                        int nr, nc, nnz;
+                        std::istringstream dimensions(line);
+                        assert(dimensions >> nr >> nc >> nnz);
+                        assert(nr == as_int(counts[I]) && nc == as_int(counts[J]) && nnz == nr * nc);
+                        std::vector<bool> seen(nr * nc, false);
+                        for (int k = 0; k != nnz; ++k)
+                        {
+                            int i, j;
+                            double real, imag;
+                            assert(file >> i >> j >> real >> imag);
+                            assert(i >= 1 && i <= nr && j >= 1 && j <= nc);
+                            const int index = (i - 1) * nc + j - 1;
+                            assert(!seen[index]);
+                            seen[index] = true;
+                            const int gi = basis.get_global_index(I, i - 1);
+                            const int gj = basis.get_global_index(J, j - 1);
+                            assert_complex_close({real, imag}, {value(1, gi, gj), 0.0}, 1e-12);
+                        }
+                        std::string extra;
+                        assert(!(file >> extra));
+                        file.close();
+                        assert(std::remove(name.c_str()) == 0);
+                    }
+            blacs_h.comm_h().barrier();
+        }
+    }
+    global::lib_printf_root("Gamma atom-pair export: COL/ROW entries match reference, including empty owners\n");
 }
 
 void test_compressed_wc_cosine_consumes_frequency_tiles()
@@ -1629,6 +1705,7 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h, true);
+        test_dense_wc_gamma_atom_pair_export(blacs_h);
         test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();

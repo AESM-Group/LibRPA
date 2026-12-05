@@ -4314,9 +4314,18 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_Wc_gamma_real(
         throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
     global::lib_printf_root("Converting Wc(q,w) -> W(R,t) with real FP64 matrices\n");
     if (output_wc_rf)
-        export_dense_Wc_freq_R(Wc_freq_R, pbc, tfg, MAJOR::COL,
+    {
+        MAJOR major_orig = MAJOR::COL;
+        for (const auto &[freq, blocks] : Wc_freq_R)
+            if (!blocks.empty())
+            {
+                major_orig = blocks.begin()->second.major();
+                break;
+            }
+        export_dense_Wc_freq_R(Wc_freq_R, pbc, tfg, major_orig,
             ifreq_output_wc_start, ifreq_output_wc_end, output_wc_rf_atom_pair,
             output_dir, ad_Wc, &atbasis_Wc);
+    }
     std::map<double, std::map<Vector3_Order<int>, Matd>> Wc_tau_R;
     CT_Wc_freq_R_into(Wc_freq_R, Wc_tau_R, pbc, tfg);
     Wc_freq_R.clear();
