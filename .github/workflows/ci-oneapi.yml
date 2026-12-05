@@ -110,6 +110,12 @@ jobs:
             --work-dir workspace_qsgw_restart --ranks 4 --case h2o-band
           python verification/verify_qsgw_headwing.py --binary ../build_libri/chi0_main.exe \
             --work-dir workspace_qsgw_headwing --ranks 4 --case aims-rotate
+      - name: Bare chi0 export with crystal symmetry and shrink
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          cd regression_tests
+          python verification/verify_chi0_symmetry_export.py --binary ../build_libri/chi0_main.exe \
+            --work-dir workspace_chi0_symmetry_export --ranks 4
       - name: Hartree band projection, QP and restart control
         run: |
           source /opt/intel/oneapi/setvars.sh

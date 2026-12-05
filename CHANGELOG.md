@@ -28,6 +28,13 @@
 
 ### Added
 
+- Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
+  bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
+  basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,
+  and at omega = 0 from a separate build on the doubled minimax time quadrature.
+  Full-crystal symmetry writes representative q-points with Delta operators.
+  The file formats are described under Output Control in the runtime parameters
+  ([#104](https://github.com/AESM-Group/LibRPA/pull/104)).
 - Added `linear_algorithm = scalapack|ddla` alongside `eigensolver_method` for
   independent dense-operation and Coulomb-eigensolver selection. The existing
   `use_gpu_replace_scalapack` flag promotes native operations to DDLA and native
