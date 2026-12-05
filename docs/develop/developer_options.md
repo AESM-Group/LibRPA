@@ -12,6 +12,16 @@ with one BvK cell, Wc screening uses real FP64 under the real orbital and
 auxiliary-basis input convention. Selection uses this mesh and spinor metadata;
 it does not scan matrix values or apply an imaginary-part tolerance. Arbitrary
 complex auxiliary-basis representations are outside this real-path contract.
+
+The caller must supply real-valued scalar orbitals and a real-valued auxiliary
+basis in the representation actually used for screening. This condition must
+remain true after any auxiliary-basis compression or transformation. Complex
+storage of real-valued data is allowed, but an arbitrary complex rephasing or
+basis transformation is not covered. A single Gamma point and the absence of
+SOC alone do not establish this input condition. The implementation assumes
+this contract; it neither verifies it by scanning matrix entries nor provides
+an automatic complex fallback for inputs that violate it.
+
 This includes no head correction and real head-only corrections (ordinary or
 s-projected). Imaginary-frequency scalar dielectric heads use real storage
 throughout the internal interface, matching the existing public input.

@@ -522,6 +522,14 @@ typedef struct
      * selector with the `reference`, `rotate_reference`, and `current_hr`
      * conventions. API callers supply velocity or numerical H/S/r blocks.
      *
+     * @note Single-Gamma real Wc screening requires scalar real-valued orbitals
+     * and a real auxiliary basis in the representation used for screening,
+     * including after auxiliary-basis compression or transformation. This is
+     * an input contract, not a matrix-value test; Gamma sampling and absence
+     * of SOC alone do not guarantee it. Arbitrary complex-rephased auxiliary
+     * representations have no automatic complex fallback in this real path.
+     * Full head/wing screening retains its existing complex implementation.
+     *
      * @par Default
      * 0
      */
