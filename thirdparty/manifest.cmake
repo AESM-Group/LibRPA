@@ -50,11 +50,11 @@ librpa_thirdparty_declare(greenX
   LICENSE Apache-2.0)
 
 librpa_thirdparty_declare(ELPA
-  VERSION 2026.02.001
-  URL "https://elpa.mpcdf.mpg.de/software/tarball-archive/Releases/2026.02.001/elpa-2026.02.001.tar.gz"
-  ARCHIVE "ELPA-2026.02.001.tar.gz"
-  ARCHIVE_SHA256 a379f27f4dbd27b2ee45017afec656d064301e97150c874649bdfd64957b75ed
+  VERSION 2026.02.002
+  URL "https://elpa.mpcdf.mpg.de/software/tarball-archive/Releases/2026.02.002/elpa-2026.02.002.tar.gz"
+  ARCHIVE "ELPA-2026.02.002.tar.gz"
+  ARCHIVE_SHA256 02e3c59fec53cd8eb66a4cc15fa4fbf190cf9654227223fb8ad55713e9427932
   PATCHES ELPA/0001-macos-thread-affinity.patch
-  PRISTINE_SHA256 99f97dbd083d038cd646201466fa3d49fbebcf6d0f4008a218408bea4f51a617
-  TREE_SHA256 8e656295ab39abc4aa21983d11c3e22c81d1293316ab618726ca99c9baf68510
+  PRISTINE_SHA256 745b54b9ae98d3a3a2cd5372ad015f95128606d7594cb7dad6fa323299c38118
+  TREE_SHA256 8b23f037eb2a7a533ddb4fa0c0b97cb4d63fb0ca98954ed5ee0308e9cd6e4381
   LICENSE LGPL-3.0)
