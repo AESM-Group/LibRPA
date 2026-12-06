@@ -237,6 +237,9 @@ symmetry_kstar_member_kfrac_targets_t build_symmetry_full_grid_kstar_member_kfra
     const SymmetryContext& ctx,
     const std::vector<Vector3_Order<double>>& kfrac_list);
 
+std::set<atpair_t> symmetry_ibz_source_pairs(const SymmetryKStar& star,
+    const Vector3_Order<double>& k_ibz, const std::set<atpair_t>& targets);
+
 std::set<std::pair<atom_t, atom_t>> build_symmetry_upper_atom_pair_closure(
     const SymmetryKStar& star,
     const std::set<std::pair<atom_t, atom_t>>& target_atom_pairs);

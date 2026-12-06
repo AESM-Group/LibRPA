@@ -4,6 +4,7 @@
 
 #include "crpa.h"
 #include "crpa_window_input.h"
+#include "epsilon.h"
 
 namespace librpa_int
 {
@@ -24,7 +25,7 @@ struct CrpaLocalProjection
     std::vector<std::vector<std::map<Vector3_Order<double>, ComplexMatrix>>> vertices;
 };
 
-using CrpaScreenedResponse = std::map<double, std::map<Vector3_Order<double>, Matz>>;
+using CrpaScreenedResponse = WcFreqQResult;
 
 CrpaPreparedModel prepare_crpa_model(const AtomicBasis &basis, const BasisConvention &convention,
                                      const std::vector<int> &atom_types,

@@ -15,16 +15,17 @@ namespace LaConnector
 {
 namespace
 {
-template <typename T, bool Real>
-matrix_m<std::complex<T>> power_hemat_la_impl(
-    matrix_m<std::complex<T>>& A_local, const ArrayDesc& ad_A,
-    matrix_m<std::complex<T>>& Z_local, const ArrayDesc& ad_Z, size_t& n_filtered, T* W,
+template <typename T, bool Real, typename HostScalar>
+matrix_m<HostScalar> power_hemat_la_impl(
+    matrix_m<HostScalar>& A_local, const ArrayDesc& ad_A,
+    matrix_m<HostScalar>& Z_local, const ArrayDesc& ad_Z, size_t& n_filtered, T* W,
     T power, const T& threshold, bool use_gpu, std::string method,
     std::conditional_t<Real, T, std::complex<T>>* d_A,
     std::conditional_t<Real, T, std::complex<T>>* d_Z,
-    std::conditional_t<Real, T, std::complex<T>>* d_scaled, T* real_output)
+    std::conditional_t<Real, T, std::complex<T>>* d_scaled, T* real_output, bool descending = Real)
 {
     using Scalar = std::conditional_t<Real, T, std::complex<T>>;
+    constexpr bool convert_storage = !std::is_same_v<Scalar, HostScalar>;
     assert(A_local.is_col_major() && Z_local.is_col_major());
     const int n = ad_A.m();
     if (ad_A.n() != n || ad_Z.m() != n || ad_Z.n() != n ||
@@ -64,20 +65,20 @@ matrix_m<std::complex<T>> power_hemat_la_impl(
     if (n == 1)
     {
         global::profiler.start(label, LIBRPA_VERBOSE_DEBUG);
-        W[0] = ad_A.is_src() ? A_local(0, 0).real() : T(0);
+        W[0] = ad_A.is_src() ? librpa_int::get_real(A_local(0, 0)) : T(0);
         MPI_Allreduce(MPI_IN_PLACE, W, 1, mpi_datatype<T>::value, MPI_SUM, ad_A.comm());
         n_filtered = W[0] < threshold ? 1 : 0;
         const T powered = weight(W[0], 0);
         auto scaled = Z_local.copy();
         scaled.zero_out();
         Z_local.zero_out();
-        if (ad_A.is_src()) A_local(0, 0) = {powered, T(0)};
+        if (ad_A.is_src()) A_local(0, 0) = HostScalar(powered);
         if constexpr (Real)
             if (real_output != nullptr && A_local.size() > 0) real_output[0] = powered;
         if (ad_Z.is_src())
         {
-            Z_local(0, 0) = {T(1), T(0)};
-            scaled(0, 0) = {powered, T(0)};
+            Z_local(0, 0) = HostScalar(1);
+            scaled(0, 0) = HostScalar(powered);
         }
         global::profiler.stop(label);
         return scaled;
@@ -111,22 +112,24 @@ matrix_m<std::complex<T>> power_hemat_la_impl(
     const size_t a_capacity = local_capacity(ad_A), z_capacity = local_capacity(ad_Z);
     std::vector<Scalar> a_storage, z_storage, scaled_storage;
     Scalar *a, *z;
-    if constexpr (Real)
+    if constexpr (convert_storage)
     {
         a_storage.resize(a_capacity);
         z_storage.resize(z_capacity);
         a = a_storage.data();
         z = z_storage.data();
-        for (size_t i = 0; i < A_local.size(); ++i) a[i] = -A_local.ptr()[i].real();
+        for (size_t i = 0; i < A_local.size(); ++i) a[i] = A_local.ptr()[i].real();
     }
     else
     {
-        // Complex solves use the existing host A/Z allocations directly.
+        // Native-type solves reuse the caller's host A/Z allocations.
         a = A_local.ptr();
         z = Z_local.ptr();
         if (A_local.size() < a_capacity) { a_storage.resize(a_capacity); a = a_storage.data(); }
         if (Z_local.size() < z_capacity) { z_storage.resize(z_capacity); z = z_storage.data(); }
     }
+    if (descending)
+        for (size_t i = 0; i < A_local.size(); ++i) a[i] = -a[i];
     int info = 0;
     const std::string solve_label = std::string(label) + "_" + method;
     global::profiler.start(solve_label, LIBRPA_VERBOSE_DEBUG);
@@ -154,30 +157,29 @@ matrix_m<std::complex<T>> power_hemat_la_impl(
     if (info != 0) throw std::runtime_error("matrix-power pheev failed: info=" + std::to_string(info));
     global::profiler.stop(solve_label);
 
-    if constexpr (Real)
+    if (descending)
         for (int i = 0; i < n; ++i) W[i] = -W[i];
-    if constexpr (Real)
+    if constexpr (convert_storage)
         for (size_t i = 0; i < Z_local.size(); ++i) Z_local.ptr()[i] = {z[i], T(0)};
-    // Complex eigenvalues are ascending; real eigenvalues are descending.
     n_filtered = as_size(n);
     for (int i = 0; i < n; ++i)
-        if (W[Real ? n - 1 - i : i] >= threshold)
+        if (W[descending ? n - 1 - i : i] >= threshold)
         {
             n_filtered = as_size(i);
             break;
         }
     std::vector<T> weights(as_size(n));
     for (int i = 0; i < n; ++i) weights[i] = weight(W[i], i);
-    matrix_m<std::complex<T>> result;
+    matrix_m<HostScalar> result;
     Scalar* scaled;
-    if constexpr (Real)
+    if constexpr (convert_storage)
     {
         scaled_storage.assign(z, z + z_capacity);
         scaled = scaled_storage.data();
     }
     else
     {
-        result = gpu ? matrix_m<std::complex<T>>(ad_Z.m_loc(), ad_Z.n_loc(), MAJOR::COL)
+        result = gpu ? matrix_m<HostScalar>(ad_Z.m_loc(), ad_Z.n_loc(), MAJOR::COL)
                      : Z_local.copy();
         scaled = result.ptr();
         if (Z_local.size() < z_capacity)
@@ -237,7 +239,7 @@ matrix_m<std::complex<T>> power_hemat_la_impl(
         LaConnector::pgemm('N', 'C', n, n, n, Scalar(1), z, 1, 1, host_ad_Z,
                            scaled, 1, 1, host_ad_Z, Scalar(0), a, 1, 1, host_ad_A);
     }
-    if constexpr (Real)
+    if constexpr (convert_storage)
     {
         for (size_t i = 0; i < A_local.size(); ++i) A_local.ptr()[i] = {a[i], T(0)};
         // Publish directly from the existing real reconstruction workspace,
@@ -247,7 +249,7 @@ matrix_m<std::complex<T>> power_hemat_la_impl(
         // Release real A/Z workspaces before allocating the complex return value.
         std::vector<Scalar>().swap(a_storage);
         std::vector<Scalar>().swap(z_storage);
-        result = matrix_m<std::complex<T>>(ad_Z.m_loc(), ad_Z.n_loc(), MAJOR::COL);
+        result = matrix_m<HostScalar>(ad_Z.m_loc(), ad_Z.n_loc(), MAJOR::COL);
         for (size_t i = 0; i < Z_local.size(); ++i) result.ptr()[i] = {scaled[i], T(0)};
     }
     global::profiler.stop(label);
@@ -260,10 +262,10 @@ matrix_m<std::complex<T>> power_hemat_la(
     matrix_m<std::complex<T>>& A, const ArrayDesc& ad_A,
     matrix_m<std::complex<T>>& Z, const ArrayDesc& ad_Z, size_t& filtered, T* W,
     T power, const T& threshold, bool gpu, const std::string& method,
-    std::complex<T>* d_A, std::complex<T>* d_Z, std::complex<T>* d_scaled)
+    std::complex<T>* d_A, std::complex<T>* d_Z, std::complex<T>* d_scaled, bool descending)
 {
     return power_hemat_la_impl<T, false>(A, ad_A, Z, ad_Z, filtered, W, power, threshold,
-                                        gpu, method, d_A, d_Z, d_scaled, nullptr);
+                                        gpu, method, d_A, d_Z, d_scaled, nullptr, descending);
 }
 
 template <typename T>
@@ -277,11 +279,22 @@ matrix_m<std::complex<T>> power_hemat_la_real(
                                        gpu, method, d_A, d_Z, d_scaled, real_output);
 }
 
+std::size_t sqrt_symmetric_la(Matd& A, Matd& eigenvectors, const ArrayDesc& desc,
+                             double* eigenvalues, double threshold, bool gpu,
+                             const std::string& method, double* d_A, double* d_Z, double* d_scaled)
+{
+    size_t filtered = 0;
+    power_hemat_la_impl<double, true>(A, desc, eigenvectors, desc, filtered, eigenvalues,
+                                     0.5, threshold, gpu, method, d_A, d_Z, d_scaled,
+                                     nullptr);
+    return filtered;
+}
+
 #define INSTANTIATE_POWER(T) \
 template matrix_m<std::complex<T>> power_hemat_la( \
     matrix_m<std::complex<T>>&, const ArrayDesc&, matrix_m<std::complex<T>>&, \
     const ArrayDesc&, size_t&, T*, T, const T&, bool, const std::string&, \
-    std::complex<T>*, std::complex<T>*, std::complex<T>*); \
+    std::complex<T>*, std::complex<T>*, std::complex<T>*, bool); \
 template matrix_m<std::complex<T>> power_hemat_la_real( \
     matrix_m<std::complex<T>>&, const ArrayDesc&, matrix_m<std::complex<T>>&, \
     const ArrayDesc&, size_t&, T*, T, const T&, bool, const std::string&, T*, T*, T*, T*);

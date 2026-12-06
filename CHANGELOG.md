@@ -68,6 +68,8 @@
 
 ### Changed
 
+- Restricted real FP64 Wc screening to eligible Gamma-only meshes, including scalar head-only corrections. Every q on a multi-k mesh now uses complex FP64 throughout screening.
+
 - Aligned backend adapters with the released LibDDLA public interfaces and
   upstream LibRI's staged GPU callbacks. Use native mixed GEMM without custom
   caller-workspace extensions. See [third-party maintenance](docs/develop/thirdparty.md)
@@ -101,6 +103,13 @@
   removed by hand.
 
 ### Fixed
+
+- Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
+  macroscopic head values in the internal Wc interface. Before this fix,
+  the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
+  could incorrectly succeed on a non-Hermitian head-corrected dielectric.
+  On two-by-two tests of revision `7e1a5cf`, maximum Wc entry errors were
+  0.242 and 0.0298, respectively. The public GW scalar-head input is real.
 
 - Fixed mixed matrix layouts in the dense LAPACK screened-interaction path (`use_scalapack_gw_wc = false`), present in v0.5.0 through v0.9.0. The mismatch caused an assertion failure and could give incorrect complex screened interactions when assertions were disabled. The numerical error depends on the input ([#66](https://github.com/AESM-Group/LibRPA/issues/66)).
 - Ignored Git metadata (`.git` file or directory) at the root of a user-supplied source path when computing third-party tree hashes. A submodule or clone at the pinned commit now has status `pinned` and not `unpinned`. Overlay copies leave out the root `.git`, so patching works for a submodule.

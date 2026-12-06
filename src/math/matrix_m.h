@@ -3,6 +3,7 @@
  * @brief implementing a matrix template class with support of column-major or row-major style
  */
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -1185,7 +1186,8 @@ inline matrix_m<T> random_sy_selected_ev(int n, const std::vector<T> &evs, MAJOR
 //! print the matrix in matrix-market style
 template <typename T, typename Treal = typename to_real<T>::type>
 void print_matrix_mm(const matrix_m<T> &mat, std::ostream &os, const std::string &comment = "",
-                     Treal threshold = 1e-15, bool row_first = true)
+                     Treal threshold = 1e-15, bool row_first = true,
+                     bool complex_output = false)
 {
     using std::endl;
     using std::showpoint;
@@ -1199,8 +1201,9 @@ void print_matrix_mm(const matrix_m<T> &mat, std::ostream &os, const std::string
         if (std::abs((*mat.sptr())[i]) > threshold)
             nnz++;
     }
+    const bool write_imaginary = is_complex<T>() || complex_output;
     os << "%%MatrixMarket matrix coordinate "
-       << (is_complex<T>()? "complex" : "real") << " general" << endl
+       << (write_imaginary ? "complex" : "real") << " general" << endl
        << "%" << endl;
     if (!comment.empty())
         os << "% " << comment << endl << "%" << endl;
@@ -1215,7 +1218,7 @@ void print_matrix_mm(const matrix_m<T> &mat, std::ostream &os, const std::string
                 if (std::abs(v) > threshold)
                 {
                     os << i + 1 << " " << j + 1 << " " << showpoint << scientific << setprecision(15) << get_real(v);
-                    if (is_complex<T>())
+                    if (write_imaginary)
                         os << " " << showpoint << scientific << setprecision(15) << get_imag(v);
                     os << endl;
                 }
@@ -1230,7 +1233,7 @@ void print_matrix_mm(const matrix_m<T> &mat, std::ostream &os, const std::string
                 if (std::abs(v) > threshold)
                 {
                     os << i + 1 << " " << j + 1 << " " << showpoint << scientific << setprecision(15) << get_real(v);
-                    if (is_complex<T>())
+                    if (write_imaginary)
                         os << " " << showpoint << scientific << setprecision(15) << get_imag(v);
                     os << endl;
                 }
@@ -1269,20 +1272,23 @@ void print_whole_matrix(const char *desc, const matrix_m<T> &mat)
 template <typename T, typename Treal = typename to_real<T>::type>
 void print_matrix_mm_file(const matrix_m<T> &mat, const std::string &fn,
                           const std::string& header_comment = "",
-                          Treal threshold = 1e-15, bool row_first = true)
+                          Treal threshold = 1e-15, bool row_first = true,
+                          bool complex_output = false)
 {
     ofstream fs;
     fs.open(fn);
-    print_matrix_mm(mat, fs, header_comment, threshold, row_first);
+    print_matrix_mm(mat, fs, header_comment, threshold, row_first, complex_output);
     fs.close();
 }
 
 //! Write the matrix to file in ELSI CSC format
 template <typename T, typename Treal = typename to_real<T>::type>
-void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn, Treal threshold = 1e-15)
+void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn,
+                           Treal threshold = 1e-15, bool complex_output = false)
 {
     const int nr = mat.nr(), nc = mat.nc();
     const int step =  is_complex<T>()? 2 : 1;
+    const bool stream_complex_values = complex_output && !is_complex<T>();
     // ELSI CSC only support square matrices
     assert (nr == nc);
 
@@ -1295,7 +1301,7 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn, Treal 
     // cout << nnz << endl;
     std::vector<int64_t> colptr(nc+1);
     std::vector<int32_t> rowptr(nnz);
-    std::vector<Treal> nnz_val(nnz * step);
+    std::vector<Treal> nnz_val(stream_complex_values ? 0 : nnz * step);
 
     int64_t idx = 0;
     colptr[0] = 1;  // Indices begin from 1
@@ -1306,9 +1312,11 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn, Treal 
         {
             if (std::abs(mat(j, i)) > threshold)
             {
-                const T val = mat(j,i);
-                // cout << val << endl;
-                std::memcpy(nnz_val.data() + idx * step, &val, sizeof(T));
+                if (!stream_complex_values)
+                {
+                    const T val = mat(j, i);
+                    std::memcpy(nnz_val.data() + idx * step, &val, sizeof(T));
+                }
                 rowptr[idx] = j + 1;  // Indices begin from 1
                 nnz_this_col++;
                 idx++;
@@ -1321,9 +1329,15 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn, Treal 
     // cout << colptr[nc] << " " << nnz + 1 << endl;
     assert (colptr[nc] == int64_t(nnz + 1));
 
+    // ELSI FILE_VERSION and UNSET for the CSC header.
+    constexpr int64_t elsi_file_version = 170915;
+    constexpr int64_t elsi_unset = -910910;
     int64_t header[16];
-    header[2] = is_complex<T>()? 1 : 0;
+    std::fill_n(header, 16, elsi_unset);
+    header[0] = elsi_file_version;
+    header[2] = (is_complex<T>() || complex_output) ? 1 : 0;
     header[3] = nr;
+    header[4] = 0; // Use the ELSI default electron count for matrix dumps.
     header[5] = nnz;
 
     std::ofstream wf;
@@ -1334,7 +1348,29 @@ void write_matrix_elsi_csc(const matrix_m<T> &mat, const std::string &fn, Treal 
     wf.write((char *) header, 16 * sizeof(int64_t));
     wf.write((char *) colptr.data(), nc * sizeof(int64_t));  // only write the first nc elements
     wf.write((char *) rowptr.data(), nnz * sizeof(int32_t));
-    wf.write((char *) nnz_val.data(), nnz * sizeof(T));
+    if (stream_complex_values)
+    {
+        // Read values through the CSC indices and interleave zero imaginary parts.
+        constexpr std::size_t batch_size = 256;
+        Treal values[2 * batch_size] = {};
+        std::size_t count = 0;
+        for (int col = 0; col < nc; ++col)
+        {
+            for (auto i = colptr[col] - 1; i < colptr[col + 1] - 1; ++i)
+            {
+                values[2 * count] = get_real(mat(rowptr[i] - 1, col));
+                if (++count == batch_size)
+                {
+                    wf.write(reinterpret_cast<const char *>(values), sizeof(values));
+                    count = 0;
+                }
+            }
+        }
+        if (count > 0)
+            wf.write(reinterpret_cast<const char *>(values), 2 * count * sizeof(Treal));
+    }
+    else
+        wf.write(reinterpret_cast<const char *>(nnz_val.data()), nnz * sizeof(T));
     wf.close();
 }
 

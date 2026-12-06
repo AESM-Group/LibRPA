@@ -337,7 +337,7 @@ ResponseOperators capture_response_operators(Dataset &ds, const LibrpaOptions &o
     auto wc_tiles = compute_Wc_freq_q(
         chi, eps_coul, wc_coul, options.sqrt_coulomb_threshold, false, options.option_dielect_func,
         {}, nullptr, ds.blacs_h, ds.desc_abf, false, options.output_dir,
-        options.use_gpu_replace_scalapack, options.eigensolver_method, options.linear_algorithm);
+        options.use_gpu_replace_scalapack, options.eigensolver_method, options.linear_algorithm).complex_q;
     if (view.restore_mode == SymmetryQPointRestoreMode::FULL_CRYSTAL)
     {
         for (auto &[f, qs] : chi_tiles)
