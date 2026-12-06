@@ -70,6 +70,96 @@ void test_distributed_complex_contraction()
                 }
 }
 
+void test_distributed_real_interaction()
+{
+    Dataset ds{MPI_COMM_WORLD};
+    constexpr int norb = 2;
+    ds.basis_wfc.set(std::vector<std::size_t>{norb});
+    ds.mf.set(1, 1, norb, norb, 1);
+    ds.pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+    ds.pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+    ds.scfk_blacs_ctxt.init(KPointBlacsProcessShape(1, ds.comm_h.nprocs, true), MPI_COMM_WORLD, 1);
+    ds.desc_wfc_kb_full = ds.scfk_blacs_ctxt.create_array_desc(norb, norb, norb, norb);
+    const auto q = ds.pbc.klist.front();
+    // Complex correlated orbitals can give complex density vertices even with
+    // a real auxiliary basis. Each auxiliary slice is Hermitian in (a,b).
+    const auto vertex = [](int a, int b, int i) -> Complex {
+        if (a == b) return 0.2 * (a + 1) + 0.07 * i;
+        const Complex off_diagonal(0.13 * (i + 1), 0.09 * (i + 2));
+        return a < b ? off_diagonal : std::conj(off_diagonal);
+    };
+    const auto kernel = [](int iw, int i, int j) {
+        return -(iw + 1) * (0.03 * (i + 1) * (j + 1) + (i == j ? 0.4 : 0.0));
+    };
+    for (const int naux : {2, 5})
+    {
+        ds.basis_aux.set(std::vector<std::size_t>{static_cast<std::size_t>(naux)});
+        ArrayDesc descriptor(ds.blacs_h);
+        descriptor.init(naux, naux, 2, 2, 0, 0);
+        Chi0 chi(ds.mf, ds.basis_wfc, ds.basis_aux, ds.pbc, ds.symmetry_context, ds.tfg,
+                 ds.scfk_blacs_ctxt, ds.desc_wfc_kb_full, false, false);
+        const std::vector<atpair_t> pairs;
+        std::map<Vector3_Order<double>, ComplexMatrix> no_shrink;
+        CrpaContext context{chi, ds.cs_data, ds.basis_aux, pairs, no_shrink,
+                            ds.vq, ds.blacs_h, descriptor};
+        CrpaLocalProjection projection;
+        SiteOrbitalGroup site;
+        site.label = "complex-pair-vertex";
+        site.atom_index = 0;
+        site.orb_start = 0;
+        site.n_orbitals = norb;
+        projection.bare_result.sites = {site};
+        projection.bare_result.frequencies = {0.25, 1.5};
+        ComplexMatrix bare(norb * norb, norb * norb), density(norb * norb, naux);
+        for (int a = 0; a != norb; ++a)
+            for (int b = 0; b != norb; ++b)
+            {
+                for (int i = 0; i != naux; ++i)
+                    density(a * norb + b, i) = vertex(a, b, i);
+                for (int c = 0; c != norb; ++c)
+                    for (int d = 0; d != norb; ++d)
+                        bare(a * norb + b, c * norb + d) =
+                            1.0 + 0.1 * (a + b + c + d);
+            }
+        projection.bare_result.tensors.push_back({0, 0, 0, bare, {}, {}});
+        projection.vertices.resize(1);
+        projection.vertices[0].push_back({{q, density}});
+        for (const auto major : {MAJOR::COL, MAJOR::ROW})
+        {
+            CrpaScreenedResponse screened;
+            for (int iw = 0; iw != 2; ++iw)
+            {
+                auto local = init_local_mat<double>(descriptor, major);
+                for (int i = 0; i != local.nr(); ++i)
+                    for (int j = 0; j != local.nc(); ++j)
+                        local(i, j) = kernel(iw, descriptor.indx_l2g_r(i), descriptor.indx_l2g_c(j));
+                screened.real_q[projection.bare_result.frequencies[iw]][q] = std::move(local);
+            }
+            if (!screened.complex_q.empty() || screened.real_q.size() != 2)
+                throw std::runtime_error("cRPA real contraction fixture has the wrong kernel type");
+            const auto actual = contract_crpa_interaction(context, projection, screened);
+            if (actual.size() != 1 || actual[0].size() != 2)
+                throw std::runtime_error("cRPA real contraction returned incomplete tensors");
+            for (int iw = 0; iw != 2; ++iw)
+                for (int a = 0; a != norb; ++a)
+                    for (int b = 0; b != norb; ++b)
+                        for (int c = 0; c != norb; ++c)
+                            for (int d = 0; d != norb; ++d)
+                            {
+                                Complex expected = 0;
+                                for (int i = 0; i != naux; ++i)
+                                    for (int j = 0; j != naux; ++j)
+                                        expected += std::conj(vertex(b, a, i)) * kernel(iw, i, j) *
+                                                    vertex(c, d, j);
+                                close(actual[0][iw](a * norb + b, c * norb + d) -
+                                          bare(a * norb + b, c * norb + d), expected, 2e-12);
+                            }
+        }
+    }
+    if (ds.comm_h.is_root())
+        std::cout << "Gamma real-kernel interaction: all orbital quartets match the complex reference\n";
+}
+
 void test_native_screening_pipeline(bool negative_mode, bool spin_polarized = false,
                                     bool gamma_only = false)
 {
@@ -315,6 +405,7 @@ int main(int argc, char** argv)
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io();
     test_distributed_complex_contraction();
+    test_distributed_real_interaction();
     test_native_screening_pipeline(false);
     test_native_screening_pipeline(true);
     test_native_screening_pipeline(false, true);
