@@ -530,6 +530,19 @@ typedef struct
      * representations have no automatic complex fallback in this real path.
      * Full head/wing screening retains its existing complex implementation.
      *
+     * @note When a Gamma head correction is supplied, options 5 and 53 require
+     * the s-only submatrix of the bare Coulomb used in the dielectric to have
+     * a real symmetric representation in the active auxiliary basis, including
+     * after compression or transformation. Complex storage of real entries is
+     * allowed. Auxiliary l-shell metadata must match that basis, with at least
+     * one s shell and a positive s-head mode. This requirement also applies to
+     * Gamma on a multi-k mesh with complex Wc. The s-head construction extracts
+     * real components and uses a real symmetric eigensolver; it has no
+     * imaginary-part tolerance diagnostic or automatic complex s-head fallback.
+     * A complex-rephased s block with nonzero imaginary entries is unsupported.
+     * This is separate from real-Wc selection; option 3 does not use the s-only
+     * head construction, and full head/wing screening remains complex.
+     *
      * @par Default
      * 0
      */
