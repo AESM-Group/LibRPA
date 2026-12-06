@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -791,7 +792,7 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
             assert(retained_frequency_tile.ptr()[i] == input.at(freq.front()).at(q).ptr()[i].real());
 }
 
-void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
+void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h, bool atom_pairs = true)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
@@ -820,16 +821,17 @@ void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
                         tile(i, j) = value(ifreq, desc.indx_l2g_r(i), desc.indx_l2g_c(j));
                 input[tfg.get_freq_nodes()[ifreq]][pbc.Rlist.front()] = std::move(tile);
             }
-            const auto output = CT_Wc_gamma_real(input, pbc, tfg, true, 1, 2, true, ".", desc, basis);
+            const auto output = CT_Wc_gamma_real(input, pbc, tfg, true, 1, 2, atom_pairs, ".", desc, basis);
             assert(input.empty());
             assert(output.begin()->second.begin()->second.major() == major);
             blacs_h.comm_h().barrier();
             if (blacs_h.myid == 0)
-                for (int I = 0; I != as_int(counts.size()); ++I)
-                    for (int J = 0; J != as_int(counts.size()); ++J)
+                for (int I = 0; I != (atom_pairs ? as_int(counts.size()) : 1); ++I)
+                    for (int J = 0; J != (atom_pairs ? as_int(counts.size()) : 1); ++J)
                     {
-                        const auto name = "Wc_Mu_" + std::to_string(I) + "_Nu_" + std::to_string(J)
-                                          + "_iR_0_ifreq_1.mtx";
+                        const auto name = atom_pairs
+                            ? "Wc_Mu_" + std::to_string(I) + "_Nu_" + std::to_string(J) + "_iR_0_ifreq_1.mtx"
+                            : "Wc_iR_0_ifreq_1.mtx";
                         std::ifstream file(name);
                         std::string line;
                         assert(std::getline(file, line));
@@ -838,7 +840,8 @@ void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
                         int nr, nc, nnz;
                         std::istringstream dimensions(line);
                         assert(dimensions >> nr >> nc >> nnz);
-                        assert(nr == as_int(counts[I]) && nc == as_int(counts[J]) && nnz == nr * nc);
+                        assert(nr == (atom_pairs ? as_int(counts[I]) : n));
+                        assert(nc == (atom_pairs ? as_int(counts[J]) : n) && nnz == nr * nc);
                         std::vector<bool> seen(nr * nc, false);
                         for (int k = 0; k != nnz; ++k)
                         {
@@ -849,8 +852,8 @@ void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
                             const int index = (i - 1) * nc + j - 1;
                             assert(!seen[index]);
                             seen[index] = true;
-                            const int gi = basis.get_global_index(I, i - 1);
-                            const int gj = basis.get_global_index(J, j - 1);
+                            const int gi = atom_pairs ? basis.get_global_index(I, i - 1) : i - 1;
+                            const int gj = atom_pairs ? basis.get_global_index(J, j - 1) : j - 1;
                             assert_complex_close({real, imag}, {value(1, gi, gj), 0.0}, 1e-12);
                         }
                         std::string extra;
@@ -861,7 +864,68 @@ void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h)
             blacs_h.comm_h().barrier();
         }
     }
-    global::lib_printf_root("Gamma atom-pair export: COL/ROW entries match reference, including empty owners\n");
+    global::lib_printf_root("Gamma %s export: COL/ROW entries match reference, including empty owners\n",
+                           atom_pairs ? "atom-pair" : "full-matrix");
+}
+
+void test_parallel_matrix_export(const BlacsCtxtHandler &blacs_h)
+{
+    const auto check = [&](auto one) {
+        using T = decltype(one);
+        for (const auto shape : {std::pair<int, int>{2, 2}, {7, 7}, {7, 5}})
+        {
+            const int nr = shape.first, nc = shape.second;
+            const int block = nr == 2 ? 2 : 1;
+            const int rsrc = nr == 2 ? 0 : blacs_h.nprows - 1;
+            const int csrc = nr == 2 ? 0 : blacs_h.npcols - 1;
+            ArrayDesc desc(blacs_h);
+            desc.init(nr, nc, block, block, rsrc, csrc);
+            matrix_m<T> expected(nr, nc, MAJOR::COL);
+            for (int j = 0; j != nc; ++j)
+                for (int i = 0; i != nr; ++i)
+                {
+                    expected(i, j) = one * (1.0 + 2.0 * i + 3.0 * j);
+                    if constexpr (std::is_same_v<T, std::complex<double>>)
+                        expected(i, j) += T(0.0, 0.3 * i - 0.7 * j);
+                }
+            for (const auto major : {MAJOR::COL, MAJOR::ROW})
+            {
+                const auto local = get_local_mat(expected, desc, major);
+                std::ostringstream actual_mm, expected_mm;
+                print_matrix_mm_parallel(actual_mm, local, desc, "", 0.0, true, true);
+                if (desc.is_src())
+                {
+                    print_matrix_mm(expected, expected_mm, "", 0.0, true, true);
+                    assert(actual_mm.str() == expected_mm.str());
+                }
+                if (nr == nc)
+                {
+                    const std::string actual_name = "parallel_matrix.csc", expected_name = "serial_matrix.csc";
+                    write_matrix_elsi_csc_parallel(actual_name, local, desc, 0.0, true);
+                    if (desc.is_src())
+                    {
+                        write_matrix_elsi_csc(expected, expected_name, 0.0, true);
+                        std::ifstream actual(actual_name, std::ios::binary), reference(expected_name, std::ios::binary);
+                        assert(actual && reference);
+                        const std::string actual_bytes((std::istreambuf_iterator<char>(actual)), {});
+                        const std::string expected_bytes((std::istreambuf_iterator<char>(reference)), {});
+                        assert(actual_bytes == expected_bytes);
+                        actual.close(); reference.close();
+                        assert(std::remove(actual_name.c_str()) == 0);
+                        assert(std::remove(expected_name.c_str()) == 0);
+                    }
+                }
+                assert(local.major() == major);
+                for (int j = 0; j != desc.n_loc(); ++j)
+                    for (int i = 0; i != desc.m_loc(); ++i)
+                        assert(local(i, j) == expected(desc.indx_l2g_r(i), desc.indx_l2g_c(j)));
+                blacs_h.comm_h().barrier();
+            }
+        }
+    };
+    check(1.0);
+    check(std::complex<double>(1.0, 0.0));
+    global::lib_printf_root("Parallel Matrix Market/CSC export: real/complex COL/ROW controls passed\n");
 }
 
 void test_compressed_wc_cosine_consumes_frequency_tiles()
@@ -1705,7 +1769,9 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h, true);
+        test_parallel_matrix_export(blacs_h);
         test_dense_wc_gamma_atom_pair_export(blacs_h);
+        test_dense_wc_gamma_atom_pair_export(blacs_h, false);
         test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
