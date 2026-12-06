@@ -1427,7 +1427,9 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
                                        const bool zero_response, const int dielectric_option,
                                        const int block_size = 1,
                                        const bool ordinary_screening = false, const bool gpu = false,
-                                       const bool mixed_shell_head = false, const int n = 4)
+                                       const bool mixed_shell_head = false, const int n = 4,
+                                       const bool gamma_only = false,
+                                       const std::string &linear_algorithm = "scalapack")
 {
     if (mixed_shell_head &&
         (dielectric_option != 53 || !rank_deficient || !zero_response || ordinary_screening))
@@ -1512,7 +1514,10 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
 
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
-    pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI, 0.0, 0.0});
+    if (gamma_only)
+        pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    else
+        pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI, 0.0, 0.0});
     AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
     // With every auxiliary s-like, option53's s-block is the full Coulomb
     // matrix. Its unique leading head is the same first eigenchannel as the
@@ -1523,15 +1528,16 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
                                              : std::vector<std::vector<int>>{{0, 0, 0, 0}});
     if (dielectric_option == 5)
         aux_basis.set_l_shells({{0, 1}});
-    MeanField mf(1, 2, 2, 2);
-    for (int ik = 0; ik != 2; ++ik)
+    const int nk = as_int(pbc.klist.size());
+    MeanField mf(1, nk, 2, 2);
+    for (int ik = 0; ik != nk; ++ik)
     {
         mf.get_eigenvals()[0](ik, 0) = -1.0;
         mf.get_eigenvals()[0](ik, 1) = 1.0;
     }
     TFGrids grids(ordinary_screening ? 3 : 1);
     grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
-    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 2);
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
     ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
     desc_wfc.init(2, 2, 1, 1, 0, 0);
     desc_aux.init(n, n, block_size, block_size, 0, 0);
@@ -1569,7 +1575,7 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         }
     }
     velocity_matrix_t velocity;
-    initialize_velocity_matrix(velocity, 1, 2, 2);
+    initialize_velocity_matrix(velocity, 1, nk, 2);
     diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis, grids.get_freq_nodes(),
                         2, 2, 1, n, pbc, global::mpi_comm_global_h, blacs_h);
     headwing.init(0.0, bare_blocks);
@@ -1581,7 +1587,14 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
                                 ordinary_screening ? std::vector<double>{} : std::vector<double>{1.0},
                                 ordinary_screening ? nullptr : &headwing, blacs_h,
                                 desc_aux, false, ".", gpu, "scalapack",
-                                ordinary_screening ? "ddla" : "scalapack");
+                                ordinary_screening ? "ddla" : linear_algorithm);
+    if (gamma_only)
+    {
+        assert(actual.complex_q.empty());
+        assert(actual.real_q.size() == grids.get_freq_nodes().size());
+        for (const auto freq : grids.get_freq_nodes())
+            assert(actual.real_q.at(freq).count(pbc.klist.front()) == 1);
+    }
 
     for (std::size_t iq = 0; iq != pbc.klist.size(); ++iq)
     for (const auto freq : grids.get_freq_nodes())
@@ -1662,6 +1675,8 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
                       << " block_size=" << block_size
                       << " gpu=" << gpu << " ordinary_screening=" << ordinary_screening
                       << " mixed_shell_head=" << mixed_shell_head
+                      << " gamma_only=" << gamma_only
+                      << " linear_algorithm=" << (ordinary_screening ? "ddla" : linear_algorithm)
                       << " iq=" << iq << " ifreq=" << grids.get_freq_index(freq)
                       << " max_error=" << max_error << std::endl;
         assert(max_error < 1e-10);
@@ -1731,6 +1746,17 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
             verify_gamma_wc_retained_identity(blacs_h, rank_deficient, zero_response, 3, 1, false, gpu);
     verify_gamma_wc_retained_identity(blacs_h, true, false, 1, 1, false, gpu);
     verify_gamma_wc_retained_identity(blacs_h, true, false, 5, 1, false, gpu);
+    // Reuse the mixed s/p oracle at a single Gamma point: the s-head e0
+    // differs from the leading eigenvector of the full Coulomb matrix.
+    for (const bool filtered : {false, true})
+    {
+        verify_gamma_wc_retained_identity(blacs_h, filtered, false, 5, 1, false, gpu,
+                                          false, 4, true);
+#ifdef LIBRPA_USE_DDLA
+        verify_gamma_wc_retained_identity(blacs_h, filtered, false, 5, 2, false, gpu,
+                                          false, 4, true, "ddla");
+#endif
+    }
     // The filtered eigenvector starts inside a block, rather than at its edge.
     verify_gamma_wc_retained_identity(blacs_h, true, false, 3, 2, false, gpu);
     // Exercise wing scratch larger than the full matrix, including empty MPI owners.
