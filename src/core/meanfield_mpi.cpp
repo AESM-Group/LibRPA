@@ -491,10 +491,8 @@ static ComplexMatrix matz_to_complex_matrix(const Matz &mat)
     return block;
 }
 
-// The k-BLACS density/Green matrices are formed from row-major wavefunctions
-// as C^T C*. Consequently their symmetry restore uses the wavefunction
-// rotation convention directly: D_bz = M^H D_ibz M (unitary operations),
-// rather than the AO-operator convention used by the Coulomb/GW path.
+// For C_bz = C_ibz M, the product C^T f C* transforms as M^T D M*.
+// An antiunitary operation conjugates this entire product.
 static symmetry_atom_block_matrix_map_t rotate_wfc_product_blocks(
     const SymmetryContext &ctx,
     const std::vector<SpeciesBasisLayout> &layouts,
@@ -570,9 +568,9 @@ static symmetry_atom_block_matrix_map_t rotate_wfc_product_blocks(
             const auto source = get_source_block(source_i, source_j);
             ComplexMatrix transformed;
             if (member.time_reversal)
-                transformed = transpose(M_i, false) * conj(source) * conj(M_j);
+                transformed = transpose(M_i, true) * conj(source) * M_j;
             else
-                transformed = transpose(M_i, true) * source * M_j;
+                transformed = transpose(M_i, false) * source * conj(M_j);
             rotated[static_cast<atom_t>(atom_i)][static_cast<atom_t>(atom_j)] =
                 std::move(transformed);
         }

@@ -36,6 +36,9 @@ typedef std::pair<gloid_t, gloid_t> gloid_ap_t;
  * \phi^R_{U\mu}(r) =
  *     \phi_{\mu}(r - \mathbf{s}_U - \mathbf{R}).
  * \f]
+ * With \f$H_{ij}(\mathbf R)=\langle i\mathbf 0|\hat H|j\mathbf R\rangle\f$
+ * and bloch_ratom = 0, the Fourier sum for H(k) has the same sign as the
+ * Bloch sum. Translating the bra instead reverses the Fourier sign.
  */
 struct BasisConvention
 {

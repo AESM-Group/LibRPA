@@ -84,7 +84,7 @@ void close(Z actual, Z expected, double tolerance = 2e-8)
 BasisConvention orbital_convention()
 {
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -1304,7 +1304,7 @@ void test_magnetic_qstar_screening()
     ctx.set_symmetry_spin_operations({identity}, true);
     ctx.build_periodic_mappings(f.ds.pbc, f.ds.pbc.Rlist);
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = convention.coeff_m_positive = LIBRPA_RSH_COEFF_1_M;
@@ -1668,7 +1668,7 @@ void test_noncollinear_magnetic_crpa()
         std::cout << "Noncollinear magnetic orbital analysis: 3 atom weights; eigenpairs "
                      "unchanged; all v/U/W max="
                   << analysis_tensor_maximum << '\n';
-    ds.basis_convention.bloch_phase = -1;
+    ds.basis_convention.bloch_phase = 1;
     ds.basis_convention.bloch_ratom = 0;
     ds.basis_convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     ds.basis_convention.coeff_m_negative = ds.basis_convention.coeff_m_positive =
@@ -1738,7 +1738,7 @@ void test_soc_and_spin_representation()
         }
 
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;

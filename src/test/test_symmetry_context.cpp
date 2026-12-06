@@ -41,11 +41,8 @@ void assert_matrix_close(const ComplexMatrix& actual,
 
 void test_kspace_shell_rotations_use_direct_rotation()
 {
-    const BasisConvention basis_convention{-1,
-                                           0,
-                                           LIBRPA_ANGULAR_ORDER_NATURAL,
-                                           LIBRPA_RSH_COEFF_1_M,
-                                           LIBRPA_RSH_COEFF_1_M};
+    const BasisConvention basis_convention{1, 0, LIBRPA_ANGULAR_ORDER_NATURAL,
+                                           LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M};
     const Matrix3 cartesian_rotation(0.0, -1.0, 0.0,
                                      1.0, 0.0, 0.0,
                                      0.0, 0.0, 1.0);
@@ -77,6 +74,12 @@ void test_kspace_shell_rotations_use_direct_rotation()
     const auto phase = build_symmetry_kspace_phase(
         k_source, k_target, atom_from, atom_to, return_lattice, basis_convention);
     assert(fequal(phase, std::complex<double>(0.0, 1.0), std::complex<double>(1e-12, 0.0)));
+
+    auto negative = basis_convention;
+    negative.bloch_phase = -1;
+    assert(fequal(build_symmetry_kspace_phase(k_source, k_target, atom_from, atom_to,
+                                              return_lattice, negative),
+                  std::conj(phase), std::complex<double>(1e-12, 0.0)));
 
     const auto phased_shell_rotations =
         build_symmetry_kspace_shell_rotations(op,
@@ -210,7 +213,7 @@ void test_kstar_member_atom_mapping_tolerates_si_fractional_roundoff()
     assert(ctx.kstars.at(0).members.at(0).atom_rotations.at(1).atom_to == 1);
 }
 
-void test_kspace_rotation_derivative_matches_bloch_phase_difference()
+void test_kspace_rotation_derivative_matches_bloch_phase_difference(int sign, int ratom)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0,
@@ -237,8 +240,8 @@ void test_kspace_rotation_derivative_matches_bloch_phase_difference()
     ctx.set_rspace_operations({identity, inversion});
     ctx.set_available();
     ctx.build_periodic_mappings(pbc, pbc.Rlist);
-    ctx.build_rsh_rotations({-1,
-                             1,
+    ctx.build_rsh_rotations({sign,
+                             ratom,
                              LIBRPA_ANGULAR_ORDER_NATURAL,
                              LIBRPA_RSH_COEFF_1_M,
                              LIBRPA_RSH_COEFF_1_M},
@@ -265,6 +268,7 @@ void test_kspace_rotation_derivative_matches_bloch_phase_difference()
         auto shifted = member;
         shifted.k_bz.x += shift;
         const Vector3_Order<double> shifted_kibz{star.k_ibz.x - shift, 0.0, 0.0};
+        shifted.rotation_k_ibz = shifted_kibz;
         for (auto &atom_rotation : shifted.atom_rotations)
         {
             const auto return_lattice = ctx.kspace_return_lattice.at(
@@ -1177,17 +1181,7 @@ void test_equivalent_kpoint_gauge_respects_bloch_atom_phase_convention()
                               {{0, {0.25, 0.0, 0.0}}});
     ctx.rspace_operations.push_back(SpaceGroupSymOp::IDENTITY);
 
-    SymmetryKStarMember member;
-    member.spatial_isym = 0;
-    member.k_bz = {-1.0 / 3.0, 0.0, 0.0};
-    SymmetryKAtomRotation atom_rotation;
-    atom_rotation.atom_from = 0;
-    atom_rotation.atom_to = 0;
-    atom_rotation.atom_type = 0;
-    atom_rotation.lmax = 0;
-    atom_rotation.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
-    atom_rotation.bloch_rsh_rotations[0](0, 0) = {1.0, 0.0};
-    member.atom_rotations.push_back(atom_rotation);
+    const Vector3_Order<double> folded{-1.0 / 3.0, 0.0, 0.0};
 
     SpeciesBasisLayout layout;
     layout.label = "X";
@@ -1200,6 +1194,7 @@ void test_equivalent_kpoint_gauge_respects_bloch_atom_phase_convention()
                             LIBRPA_ANGULAR_ORDER_NATURAL,
                             LIBRPA_RSH_COEFF_1_M,
                             LIBRPA_RSH_COEFF_1_M};
+    auto member = build_symmetry_kspace_operation_member(ctx, 0, false, folded, folded, 0);
     const auto rotation_without_atom_phase = build_symmetry_kspace_rotation_matrix(
         ctx, {layout}, member, atom_nw, member.k_bz, false, &canonical_target);
     assert(fequal(rotation_without_atom_phase(0, 0),
@@ -1207,11 +1202,28 @@ void test_equivalent_kpoint_gauge_respects_bloch_atom_phase_convention()
                   std::complex<double>(1e-12, 0.0)));
 
     ctx.basis_convention.bloch_ratom = 1;
+    member = build_symmetry_kspace_operation_member(ctx, 0, false, folded, folded, 0);
     const auto rotation_with_atom_phase = build_symmetry_kspace_rotation_matrix(
         ctx, {layout}, member, atom_nw, member.k_bz, false, &canonical_target);
     assert(fequal(rotation_with_atom_phase(0, 0),
                   std::complex<double>(0.0, 1.0),
                   std::complex<double>(1e-12, 0.0)));
+    // The input at K + G must first be brought back to K. For the identity,
+    // equal shifts of the two endpoints cancel.
+    const auto source_only = build_symmetry_kspace_rotation_matrix(
+        ctx, {layout}, member, atom_nw, canonical_target);
+    const auto both = build_symmetry_kspace_rotation_matrix(
+        ctx, {layout}, member, atom_nw, canonical_target, false, &canonical_target);
+    assert(std::abs(source_only(0, 0) + std::complex<double>(0.0, 1.0)) < 1e-12);
+    assert(std::abs(both(0, 0) - 1.0) < 1e-12);
+
+    // With time reversal the input shift is conjugated, the output shift is not.
+    const auto reversed = build_symmetry_kspace_operation_member(
+        ctx, 0, true, folded * -1.0, folded, 0);
+    const Vector3_Order<double> shifted_target{4.0 / 3.0, 0.0, 0.0};
+    const auto before_conjugation = build_symmetry_kspace_rotation_matrix(
+        ctx, {layout}, reversed, atom_nw, canonical_target, true, &shifted_target);
+    assert(std::abs(std::conj(before_conjugation(0, 0)) + 1.0) < 1e-12);
 }
 
 void test_mgo_dense_kspace_rotation_matches_atom_block_rotation()
@@ -3033,7 +3045,9 @@ int main()
     test_kstar_member_return_lattice_preserves_input_fractional_representative();
     test_kstar_member_atom_mapping_tolerates_text_coordinate_noise();
     test_kstar_member_atom_mapping_tolerates_si_fractional_roundoff();
-    test_kspace_rotation_derivative_matches_bloch_phase_difference();
+    for (const int sign : {-1, 1})
+        for (const int ratom : {-1, 0, 1})
+            test_kspace_rotation_derivative_matches_bloch_phase_difference(sign, ratom);
     test_species_basis_layout_keeps_shell_order();
     test_species_layouts_match_basis_dimensions();
     test_atomic_basis_builds_symmetry_species_layouts();

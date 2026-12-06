@@ -123,7 +123,7 @@ void check_two_sublattice_model()
     AtomicBasis basis(std::vector<std::size_t>{5, 5, 3, 3});
     basis.set_l_shells({{2}, {2}, {1}, {1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;

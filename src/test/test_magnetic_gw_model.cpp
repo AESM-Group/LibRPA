@@ -440,7 +440,7 @@ Observables calculate(const Model &model, const bool symmetry, const bool irredu
     handler.set_atoms({0, 0, 0}, model.positions);
     const auto ds = api::get_dataset_instance(handler);
     initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
-    handler.set_basis_convention(-1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_1_M,
+    handler.set_basis_convention(1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_1_M,
                                  LIBRPA_RSH_COEFF_1_M);
     handler.set_symmetry_spin_operations(
         6, 1, model.operations.data(), nullptr, model.antiunitary.data(),

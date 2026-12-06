@@ -10,6 +10,7 @@ remain in the built documentation sections.
 - [Selectable Padé, AAA and ridge continuation](analytic_continuation.md)
 
 - [Padé continuation and numerical breakdown](numerical_methods/pade.md)
+- [Bloch phases in k-star reconstruction](numerical_methods/bloch_phase.md)
 - [Real-space screened interaction from an irreducible q grid](numerical_methods/wr_real_space.md)
 
 ## GW

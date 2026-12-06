@@ -138,7 +138,7 @@ int main()
         pbc.set_latvec({0., 1., 1., 1., 0., 1., 1., 1., 0.});
         ctx.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}, {1, 0}},
                                   {{0, {0., 0., 0.}}, {1, {.25, .25, .25}}});
-        ctx.basis_convention = {-1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_M_1,
+        ctx.basis_convention = {1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_M_1,
                                 LIBRPA_RSH_COEFF_1_M};
         ctx.rspace_operations.push_back(SpaceGroupSymOp::IDENTITY);
         ctx.rspace_operations.push_back(SpaceGroupSymOp{
@@ -183,9 +183,9 @@ int main()
             k_ibz, false, &k_bz);
         const auto automatic_rotation = build_symmetry_kspace_rotation_matrix(
             automatic_ctx, {layout}, automatic_member, {{0, 22}, {1, 22}}, k_ibz, false, &k_bz);
-        const auto automatic_wfc = transpose(automatic_rotation, false)
-            * (automatic_member.time_reversal ? conj(density_ibz) : density_ibz)
-            * conj(automatic_rotation);
+        auto automatic_wfc = transpose(automatic_rotation, false) * density_ibz
+                             * conj(automatic_rotation);
+        if (automatic_member.time_reversal) automatic_wfc = conj(automatic_wfc);
         double err = 0., dense_err = 0., wfc_err = 0., norm = 0.;
         double auto_err = 0., auto_dense_err = 0., auto_wfc_err = 0.;
         for (int i = 0; i < 44; ++i)

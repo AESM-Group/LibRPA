@@ -108,7 +108,7 @@ void parse_basis_convention(ReaderContext &ctx, const std::string &convention)
     if (label == "aims")
     {
         known_convention = true;
-        bloch_phase = -1;
+        bloch_phase = 1;
         bloch_ratom = 0;
         order = LIBRPA_ANGULAR_ORDER_NATURAL;
         coeff_m_nega = LIBRPA_RSH_COEFF_1_M;
@@ -117,7 +117,7 @@ void parse_basis_convention(ReaderContext &ctx, const std::string &convention)
     if (label == "abacus")
     {
         known_convention = true;
-        bloch_phase = -1;
+        bloch_phase = 1;
         bloch_ratom = 0;
         order = LIBRPA_ANGULAR_ORDER_ABS_PM;
         coeff_m_nega = LIBRPA_RSH_COEFF_M_1;

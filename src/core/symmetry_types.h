@@ -8,6 +8,7 @@
 #include <complex>
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -159,6 +160,9 @@ struct SymmetryKStarMember
     //! (spatial_isym, time_reversal) and kept consistent with them.
     std::size_t action_id = 0;
     std::vector<SymmetryKAtomRotation> atom_rotations;
+    //! IBZ label used to build the cached phases. Supplied blocks without a label
+    //! are already in the input gauge.
+    std::optional<Vector3_Order<double>> rotation_k_ibz;
 };
 
 /*!
