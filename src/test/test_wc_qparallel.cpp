@@ -3,6 +3,7 @@
 #include <cmath>
 #include <complex>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,39 @@ using Z = std::complex<double>;
 
 namespace
 {
+void check_matrix_size_limit(const BlacsCtxtHandler &grid)
+{
+    BlacsCtxtHandler single(MPI_COMM_SELF);
+    single.init();
+    single.set_square_grid();
+    // Descriptor-only checks: never allocate the multi-GiB matrix payloads.
+    for (int n : {46340, 46341, 65536})
+    {
+        ArrayDesc desc(single);
+        desc.init(n, n, 1, 1, 0, 0);
+        bool rejected = false;
+        try { validate_wc_local_matrix_size(desc, grid.comm_h()); }
+        catch (const std::exception &e)
+        {
+            assert(std::string(e.what()).find("INT_MAX element limit") != std::string::npos);
+            rejected = true;
+        }
+        assert(rejected == (n > 46340));
+    }
+    ArrayDesc uneven(single);
+    const int n = grid.myid == 0 ? 46341 : 46340;
+    uneven.init(n, n, 1, 1, 0, 0);
+    bool rejected = false;
+    try { validate_wc_local_matrix_size(uneven, grid.comm_h()); }
+    catch (const std::exception &e)
+    {
+        assert(std::string(e.what()).find("INT_MAX element limit") != std::string::npos);
+        rejected = true;
+    }
+    assert(rejected); // One unsafe rank must reject the layout on every rank.
+    if (grid.myid == 0) std::cout << "WC_SIZE_LIMIT_PASS\n";
+}
+
 Matz dense_response(int iq, int f)
 {
     Matz chi(3, 3, MAJOR::COL);
@@ -50,7 +84,7 @@ Matz reference(int iq, int f)
 
 void check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_cpu,
            bool enabled, bool inconsistent = false, bool factor_failure = false,
-           bool interleaved = false)
+           bool interleaved = false, bool oversized = false)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({4., 0., 0., 0., 5., 0., 0., 0., 6.});
@@ -61,7 +95,8 @@ void check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla
     std::vector<int> mapping(nq);
     for (int q = 0; q != nq; ++q) mapping[q] = q;
     pbc.set_kq_mapping(mapping);
-    AtomicBasis wfc({2}), aux({3});
+    const int naux = oversized ? 65536 : 3;
+    AtomicBasis wfc({2}), aux({static_cast<std::size_t>(naux)});
     MeanField mf(1, nq, 2, 2);
     TFGrids times(6);
     times.generate_minimax(1., 8.);
@@ -71,10 +106,15 @@ void check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla
                                     KPointBlacsRankLayout::CONTIGUOUS_BLACS);
     ArrayDesc wd(kctx.blacs_h), ad(grid);
     wd.init(2, 2, 1, 1, 0, 0);
-    ad.init(3, 3, 1, 1, 0, 0);
+    ad.init(naux, naux, 1, 1, 0, 0);
+    if (oversized)
+        assert(static_cast<std::size_t>(ad.m_loc()) * ad.n_loc() <=
+               static_cast<std::size_t>(std::numeric_limits<int>::max()));
     Chi0 chi(mf, wfc, aux, pbc, symmetry, times, kctx, wd, inconsistent && grid.myid != 0 ? !enabled : enabled, false);
     Chi0QMap response;
     atpair_k_cplx_mat_t veps, vwc;
+    // Oversized controls intentionally retain tiny input blocks. The size guard
+    // must run before block validation; a missing guard fails safely there.
     for (int iq = 0; iq != nq; ++iq)
     {
         const auto q = pbc.klist_coul.at(iq);
@@ -102,7 +142,7 @@ void check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla
     {
         const auto wc = compute_Wc_freq_q(chi, veps, vwc, 0., false, 0, {}, nullptr,
             grid, ad, false, ".", gpu, "scalapack", gpu || ddla_cpu ? "ddla" : "scalapack");
-        assert(!inconsistent && !factor_failure);
+        assert(!inconsistent && !factor_failure && !oversized);
         const auto check_tiles = [&](const auto &tiles)
         {
             for (int f = 0; f != times.get_freq_nodes().size(); ++f)
@@ -127,16 +167,17 @@ void check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla
     }
     catch (const std::exception &e)
     {
-        if (!(inconsistent || factor_failure)) std::cerr << e.what() << '\n';
-        assert(inconsistent || factor_failure);
-        if (!factor_failure) assert(std::string(e.what()).find("use_kpara_scf_eigvec") != std::string::npos);
+        if (!(inconsistent || factor_failure || oversized)) std::cerr << e.what() << '\n';
+        assert(inconsistent || factor_failure || oversized);
+        if (oversized) assert(std::string(e.what()).find("INT_MAX element limit") != std::string::npos);
+        else if (!factor_failure) assert(std::string(e.what()).find("use_kpara_scf_eigvec") != std::string::npos);
         rejected = true;
     }
-    assert(rejected == (inconsistent || factor_failure));
+    assert(rejected == (inconsistent || factor_failure || oversized));
     if (grid.myid == 0)
         std::cout << "WC_KPARA_PASS nq=" << nq << " groups=" << groups
                   << " enabled=" << enabled << " interleaved=" << interleaved << " gpu=" << gpu << " ddla_cpu=" << ddla_cpu
-                  << " rejected=" << rejected << '\n';
+                  << " oversized=" << oversized << " rejected=" << rejected << '\n';
 }
 }
 
@@ -164,6 +205,7 @@ int main(int argc, char **argv)
 #endif
         BlacsCtxtHandler grid(MPI_COMM_WORLD);
         grid.init(); grid.set_square_grid();
+        check_matrix_size_limit(grid);
 #ifdef LIBRPA_USE_DDLA
         if (gpu) grid.init_ddla_handle(ddla::DdlaBackend::GPU);
         if (cpu) grid.init_ddla_handle(ddla::DdlaBackend::CPU);
@@ -180,6 +222,9 @@ int main(int argc, char **argv)
             check(grid, 3, 2, gpu, cpu, true, false, false, true);
         }
         if (grid.nprocs > 1) check(grid, 3, 1, gpu, cpu, true, true);
+        if (grid.nprocs == 4)
+            for (bool interleaved : {false, true})
+                check(grid, 5, 4, gpu, cpu, true, false, false, interleaved, true);
 
     }
     global::finalize_global_io();

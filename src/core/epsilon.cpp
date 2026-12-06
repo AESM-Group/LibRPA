@@ -3585,6 +3585,21 @@ WcFreqQResult compute_Wc_freq_q_impl(
 
 } // namespace
 
+void validate_wc_local_matrix_size(const ArrayDesc &desc, const MpiCommHandler &dataset_comm)
+{
+    const int nr = desc.m_loc(), nc = desc.n_loc();
+    const auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    // Avoid matrix_m's signed dimension product, including on 32-bit size_t.
+    const int invalid = nr < 0 || nc < 0 ||
+        (nc != 0 && static_cast<std::size_t>(nr) > limit / static_cast<std::size_t>(nc));
+    int any_invalid = 0;
+    dataset_comm.allreduce(&invalid, &any_invalid, 1, MPI_MAX);
+    if (any_invalid)
+        throw LIBRPA_RUNTIME_ERROR(
+            "W q-parallel local matrix exceeds matrix_m's INT_MAX element limit; "
+            "reduce the SCF k-point group count or disable use_kpara_scf_eigvec");
+}
+
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, bool replace_w_head, int option_dielect_func,
@@ -3641,6 +3656,7 @@ WcFreqQResult compute_Wc_freq_q(
     const int n = ad.m();
     const int nb = get_capped_blacs_block_size(n, std::min(128, ad.nb()), grid);
     local_desc.init(n, n, nb, nb, 0, 0);
+    validate_wc_local_matrix_size(local_desc, world);
     global::lib_printf_root("W q parallelism: %d groups, %d MPI ranks per group, %d x %d BLACS grid\n",
         n_q_groups, world.nprocs / n_q_groups, grid.nprows, grid.npcols);
     WcMatrices result;

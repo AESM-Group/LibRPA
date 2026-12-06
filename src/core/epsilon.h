@@ -75,6 +75,10 @@ void project_from_retained_coulomb_basis(std::complex<double>* matrix,
     const std::complex<double>* eigenvectors, std::complex<double>* scratch,
     int retained, const ArrayDesc& desc);
 
+//! Collectively reject local W tiles beyond matrix_m's int indexing limit.
+//! Checks descriptor dimensions only; no matrix storage is allocated.
+void validate_wc_local_matrix_size(const ArrayDesc &desc, const MpiCommHandler &dataset_comm);
+
 template <typename T>
 using WcFreqQ = std::map<double, std::map<Vector3_Order<double>, matrix_m<T>>>;
 
