@@ -124,7 +124,8 @@ Matz reference(int iq, int f)
 
 int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_cpu,
            bool enabled, bool inconsistent = false, bool factor_failure = false,
-           bool interleaved = false, bool oversized = false, int allocation_attempt = 0)
+           bool interleaved = false, bool oversized = false, int allocation_attempt = 0,
+           bool dense_symmetry = false, bool shell_metadata = true)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({4., 0., 0., 0., 5., 0., 0., 0., 6.});
@@ -142,6 +143,21 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
     TFGrids times(6);
     times.generate_minimax(1., 8.);
     SymmetryContext symmetry;
+    if (dense_symmetry)
+    {
+        // A unitary identity group keeps every q distinct while exercising
+        // collective symmetry restoration and dense chi0 materialization.
+        if (shell_metadata) aux.set_l_shells({{0, 0, 0}});
+        symmetry.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}}, {{0, {0., 0., 0.}}});
+        symmetry.set_rspace_operations({SpaceGroupSymOp::IDENTITY});
+        symmetry.set_symmetry_spin_operations({SymmetrySpinOperation{}}, false);
+        symmetry.set_available();
+        symmetry.build_periodic_mappings(pbc, pbc.Rlist);
+        symmetry.build_rsh_rotations(
+            {-1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 0);
+        symmetry.build_kstar_member_rotations(0);
+        assert(symmetry.kstars.size() == pbc.kfrac_list.size());
+    }
     KPointBlacsParallelContext kctx(KPointBlacsProcessShape(groups, grid.nprocs / groups, true), grid.comm(), nq,
         CTXT_LAYOUT::R, interleaved ? KPointBlacsRankLayout::CONTIGUOUS_KPOINT :
                                     KPointBlacsRankLayout::CONTIGUOUS_BLACS);
@@ -151,7 +167,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
     if (oversized)
         assert(static_cast<std::size_t>(ad.m_loc()) * ad.n_loc() <=
                static_cast<std::size_t>(std::numeric_limits<int>::max()));
-    Chi0 chi(mf, wfc, aux, pbc, symmetry, times, kctx, wd, inconsistent && grid.myid != 0 ? !enabled : enabled, false);
+    Chi0 chi(mf, wfc, aux, pbc, symmetry, times, kctx, wd, inconsistent && grid.myid != 0 ? !enabled : enabled, dense_symmetry);
     Chi0QMap response;
     atpair_k_cplx_mat_t veps, vwc;
     // Oversized controls intentionally retain tiny input blocks. The size guard
@@ -211,6 +227,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
                 }
         };
         assert(wc.real_q.empty() != wc.complex_q.empty());
+        assert(wc.real_q.empty() == (nq != 1)); // Preserve upstream single-Gamma real dispatch.
         if (!wc.real_q.empty()) check_tiles(wc.real_q);
         else check_tiles(wc.complex_q);
         for (const auto &frequency : chi.get_chi0_q())
@@ -250,6 +267,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
     if (grid.myid == 0)
         std::cout << "WC_KPARA_PASS nq=" << nq << " groups=" << groups
                   << " enabled=" << enabled << " interleaved=" << interleaved << " gpu=" << gpu << " ddla_cpu=" << ddla_cpu
+                  << " symmetry=" << dense_symmetry << " shells=" << shell_metadata
                   << " oversized=" << oversized << " rejected=" << rejected << '\n';
     return allocation_stage;
 }
@@ -304,6 +322,14 @@ int main(int argc, char **argv)
                     check(grid, 5, 4, gpu, cpu, true, false, false, interleaved, true);
         }
         assert(!preparation_only || (grid.nprocs == 4 && !gpu && !cpu));
+        if (!preparation_only && grid.nprocs % 2 == 0)
+            for (bool interleaved : {false, true})
+                for (bool enabled : {false, true})
+                    for (bool shell_metadata : {false, true})
+                        // Missing shell metadata must retain the ordinary
+                        // collection fallback, just as full-grid W does.
+                        check(grid, 3, 2, gpu, cpu, enabled, false, false,
+                              interleaved, false, 0, true, shell_metadata);
         if (grid.nprocs == 4 && !gpu && !cpu)
             for (bool interleaved : {false, true})
             {

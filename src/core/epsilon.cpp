@@ -874,6 +874,7 @@ CorrEnergy compute_RPA_correlation_blacs_2d_gamma_only(Chi0 &chi0, atpair_k_cplx
         }
 #endif
     };
+    const auto &qpts = chi0.active_qpoints();
     complex<double> tot_RPA_energy(0.0, 0.0);
     map<Vector3_Order<double>, complex<double>> cRPA_q;
     if(comm_h.is_root())
@@ -2314,28 +2315,32 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
 {
     std::map<atom_t, size_t> atom_nabf;
     std::vector<SpeciesBasisLayout> layouts;
-    bool dense = false;
-    std::set<atpair_t> pairs;
+    bool restore = false, distributed_symmetry = false;
+    std::set<std::pair<int, int>> pairs;
+    std::set<atpair_t> symmetry_pairs;
     prepare_wc_input_collectively(source_comm, "chi0 symmetry layout", [&]
     {
         atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
         layouts = chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
-        dense = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
-            source_comm.nprocs > 1 && can_symmetrize_symmetry_chi0_ibz_blocks(
+        // The restoration helper assumes this eligibility check. Ineligible
+        // metadata must retain the ordinary atom-block collection fallback.
+        restore = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
+            can_symmetrize_symmetry_chi0_ibz_blocks(
                 chi0.symmetry_context, layouts, atom_nabf, chi0.pbc);
+        distributed_symmetry = restore && source_comm.nprocs > 1;
         pairs = target ? get_necessary_IJ_from_block_2D_sy(
-            'U', chi0.atbasis_abf, target_desc) : std::set<atpair_t>{};
+            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
+        if (distributed_symmetry) symmetry_pairs.insert(pairs.begin(), pairs.end());
     });
     const bool local = chi0.get_chi0_q().count(frequency) &&
                        chi0.get_chi0_q().at(frequency).count(q);
     const atom_mapping<ComplexMatrix>::pair_t_old empty;
     const auto &local_blocks = local ? chi0.get_chi0_q().at(frequency).at(q) : empty;
-    const bool restore = (local || dense) && chi0.use_symmetry_context && !chi0.qstar_only_symmetry;
     const auto restored = restore ? symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf, pairs) : empty;
+        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf, symmetry_pairs) : empty;
     const auto &response = restore ? restored : local_blocks;
     Matz result;
-    if (dense)
+    if (distributed_symmetry)
     {
         prepare_wc_input_collectively(source_comm, "chi0 materialization", [&]
         {
@@ -2439,7 +2444,6 @@ WcFreqQResult compute_Wc_freq_q_impl(
     const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
 
     const std::set<atpair_t> local_symmetry_pairs(set_IJ_nabf_nabf.begin(), set_IJ_nabf_nabf.end());
-    const auto &qpts = chi0.active_qpoints();
     const auto &klist = chi0.pbc.klist;
     const auto &kfrac_list = chi0.pbc.kfrac_list;
     const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
@@ -3042,7 +3046,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
             if (df_headwing == nullptr)
                 throw LIBRPA_RUNTIME_ERROR("Strict 2D complete-Wc requires head/wing data");
             df_headwing->wing_mu_to_lambda(sqrtveig_blacs, desc_nabf_nabf_opt,
-                                           as_size(n_nonsingular));
+                                           as_size(n_nonsingular), &blacs_h);
             // The analytic Gamma-cell average is assembled in the fixed Coulomb
             // eigenbasis. Keep the bare-Ewald square-root eigenvalues in that
             // basis; the ABF-space Wc Coulomb square root above cannot be used
@@ -3252,7 +3256,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
                                                 1, desc_nabf_nabf_opt.desc, C_ZERO,
                                                 chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc);
                     df_headwing->rewrite_strict_2d_wc(chi0_block, ifreq, desc_nabf_nabf_opt,
-                                                      strict_2d_regular_coulomb_basis);
+                                                      strict_2d_regular_coulomb_basis, &blacs_h);
                     ScalapackConnector::pgemm_f(
                         'N', 'N', n_abf, n_coulomb, n_coulomb, C_ONE, coul_eigen_block.ptr(), 1, 1,
                         desc_nabf_nabf_opt.desc, chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
