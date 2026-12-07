@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -2227,6 +2228,31 @@ struct WcPreparedInputs
     std::map<double, Matz> chi0;
 };
 
+// The callback must be rank-local: all dataset ranks agree before any rank
+// enters the next collection. Retain the exception without allocating an
+// error string while a peer may still be preparing a matrix.
+template <typename Prepare>
+void prepare_wc_input_collectively(const MpiCommHandler &comm, const char *stage, Prepare &&prepare)
+{
+    std::exception_ptr error;
+    try { prepare(); }
+    catch (...) { error = std::current_exception(); }
+    const int failed = error ? 1 : 0;
+    int any_failed = 0;
+    comm.allreduce(&failed, &any_failed, 1, MPI_MAX);
+    if (!any_failed) return;
+    if (error)
+    {
+        try { std::rethrow_exception(error); }
+        catch (const std::exception &e)
+        {
+            throw LIBRPA_RUNTIME_ERROR(std::string("W ") + stage + " failed: " + e.what());
+        }
+        catch (...) { throw LIBRPA_RUNTIME_ERROR(std::string("W ") + stage + " failed"); }
+    }
+    throw LIBRPA_RUNTIME_ERROR(std::string("W ") + stage + ": another rank rejected input preparation");
+}
+
 #ifdef LIBRPA_USE_LIBRI
 // Source ownership is on source_comm; only ranks in the selected q group
 // request blocks. No full response-map replication is needed between groups.
@@ -2238,8 +2264,8 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
     std::map<int, std::map<std::pair<int, std::array<double, 3>>,
                            RI::Tensor<std::complex<double>>>> tensors;
     const std::array<double, 3> qa{q.x, q.y, q.z};
-    std::string error;
-    try
+    std::pair<std::set<int>, std::set<int>> request;
+    prepare_wc_input_collectively(source_comm, "Coulomb collection request", [&]
     {
         for (const auto &mu : coulomb)
             for (const auto &nu : mu.second)
@@ -2260,91 +2286,107 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
                 auto data = std::make_shared<std::valarray<std::complex<double>>>(v->c, v->size);
                 tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
             }
-    }
-    catch (const std::exception &e) { error = e.what(); }
-    check_chi0_collective_error(source_comm, error);
+        const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
+            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
+        request = get_s0_s1_for_comm_map2_first(pairs);
+    });
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
-    const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
-        'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
-    const auto request = get_s0_s1_for_comm_map2_first(pairs);
     if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
     const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
         source_comm.comm, tensors, request.first, request.second);
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
-    if (!target) return {};
-    if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
-    auto result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
-    collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
-        chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
-    if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+    Matz result;
+    prepare_wc_input_collectively(source_comm,
+        truncated ? "truncated Coulomb materialization" : "bare Coulomb materialization", [&]
+    {
+        if (!target) return;
+        if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
+        result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+        collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
+            chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
+        if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+    });
     return result;
 }
 
 Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &q,
     const MpiCommHandler &source_comm, const ArrayDesc &target_desc, bool target)
 {
-    const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
-    const auto layouts = chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
-    const bool dense = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
-        source_comm.nprocs > 1 && can_symmetrize_symmetry_chi0_ibz_blocks(
-            chi0.symmetry_context, layouts, atom_nabf, chi0.pbc);
+    std::map<atom_t, size_t> atom_nabf;
+    std::vector<SpeciesBasisLayout> layouts;
+    bool dense = false;
+    std::set<atpair_t> pairs;
+    prepare_wc_input_collectively(source_comm, "chi0 symmetry layout", [&]
+    {
+        atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
+        layouts = chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type);
+        dense = chi0.use_symmetry_context && !chi0.qstar_only_symmetry &&
+            source_comm.nprocs > 1 && can_symmetrize_symmetry_chi0_ibz_blocks(
+                chi0.symmetry_context, layouts, atom_nabf, chi0.pbc);
+        pairs = target ? get_necessary_IJ_from_block_2D_sy(
+            'U', chi0.atbasis_abf, target_desc) : std::set<atpair_t>{};
+    });
     const bool local = chi0.get_chi0_q().count(frequency) &&
                        chi0.get_chi0_q().at(frequency).count(q);
     const atom_mapping<ComplexMatrix>::pair_t_old empty;
-    const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
-        'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
     const auto &local_blocks = local ? chi0.get_chi0_q().at(frequency).at(q) : empty;
     const bool restore = (local || dense) && chi0.use_symmetry_context && !chi0.qstar_only_symmetry;
     const auto restored = restore ? symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf) : empty;
+        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf, pairs) : empty;
     const auto &response = restore ? restored : local_blocks;
     Matz result;
     if (dense)
     {
-        if (target)
+        prepare_wc_input_collectively(source_comm, "chi0 materialization", [&]
         {
-            result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
-            for (int j = 0; j != target_desc.n_loc(); ++j)
+            if (target)
             {
-                const auto [J, col] = chi0.atbasis_abf.get_local_index(target_desc.indx_l2g_c(j));
-                for (int i = 0; i != target_desc.m_loc(); ++i)
+                result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+                for (int j = 0; j != target_desc.n_loc(); ++j)
                 {
-                    const auto [I, row] = chi0.atbasis_abf.get_local_index(target_desc.indx_l2g_r(i));
-                    const auto &block = response.at(std::min(I, J)).at(std::max(I, J));
-                    result(i, j) = I == J ? 0.5 * (block(row, col) + std::conj(block(col, row))) :
-                        I < J ? block(row, col) : std::conj(block(col, row));
+                    const auto [J, col] = chi0.atbasis_abf.get_local_index(target_desc.indx_l2g_c(j));
+                    for (int i = 0; i != target_desc.m_loc(); ++i)
+                    {
+                        const auto [I, row] = chi0.atbasis_abf.get_local_index(target_desc.indx_l2g_r(i));
+                        const auto &block = response.at(std::min(I, J)).at(std::max(I, J));
+                        result(i, j) = I == J ? 0.5 * (block(row, col) + std::conj(block(col, row))) :
+                            I < J ? block(row, col) : std::conj(block(col, row));
+                    }
                 }
             }
-        }
+        });
     }
     else
     {
         std::map<int, std::map<std::pair<int, std::array<double, 3>>,
                                RI::Tensor<std::complex<double>>>> tensors;
         const std::array<double, 3> qa{q.x, q.y, q.z};
-        for (const auto &mu : response)
-            for (const auto &nu : mu.second)
-            {
-                const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
-                const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
-                auto data = std::make_shared<std::valarray<std::complex<double>>>(nu.second.c, nu.second.size);
-                tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
-            }
-        const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
-            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
-        const auto request = get_s0_s1_for_comm_map2_first(pairs);
+        std::pair<std::set<int>, std::set<int>> request;
+        prepare_wc_input_collectively(source_comm, "chi0 collection request", [&]
+        {
+            for (const auto &mu : response)
+                for (const auto &nu : mu.second)
+                {
+                    const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
+                    const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
+                    auto data = std::make_shared<std::valarray<std::complex<double>>>(nu.second.c, nu.second.size);
+                    tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
+                }
+            request = get_s0_s1_for_comm_map2_first(pairs);
+        });
         global::profiler.start("epsilon_prepare_chi0_2d_comm_map2", LIBRPA_VERBOSE_DEBUG);
         const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
             source_comm.comm, tensors, request.first, request.second);
         global::profiler.stop("epsilon_prepare_chi0_2d_comm_map2");
-        if (target)
+        prepare_wc_input_collectively(source_comm, "chi0 materialization", [&]
         {
+            if (!target) return;
             result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
             global::profiler.start("epsilon_prepare_chi0_2d_collect_block", LIBRPA_VERBOSE_DEBUG);
             collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
                 chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
             global::profiler.stop("epsilon_prepare_chi0_2d_collect_block");
-        }
+        });
     }
     if (local) chi0.free_chi0_q(frequency, q);
     return result;
@@ -3674,7 +3716,10 @@ WcFreqQResult compute_Wc_freq_q(
             for (double freq : chi0.tfg.get_freq_nodes())
             {
                 auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target);
-                if (target) input.chi0.emplace(freq, std::move(response));
+                prepare_wc_input_collectively(world, "chi0 retention", [&]
+                {
+                    if (target) input.chi0.emplace(freq, std::move(response));
+                });
             }
         }
         global::profiler.stop("epsilon_q_pool_collect");
