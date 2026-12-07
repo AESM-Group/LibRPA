@@ -2223,8 +2223,21 @@ static void configure_wc_descriptor(ArrayDesc &desc, const BlacsCtxtHandler &bla
 namespace
 {
 using WcMatrices = std::map<double, std::map<Vector3_Order<double>, Matz>>;
+struct WcCollectionRequest
+{
+    std::pair<std::set<int>, std::set<int>> atoms;
+    std::set<atpair_t> symmetry_pairs;
+};
+
+WcCollectionRequest make_wc_collection_request(const AtomicBasis &basis, const ArrayDesc &desc)
+{
+    const auto pairs = get_necessary_IJ_from_block_2D_sy('U', basis, desc);
+    return {get_s0_s1_for_comm_map2_first(pairs), {pairs.begin(), pairs.end()}};
+}
+
 struct WcPreparedInputs
 {
+    const WcCollectionRequest &request;
     Matz coulomb_eps, coulomb_wc;
     std::map<double, Matz> chi0;
 };
@@ -2259,13 +2272,13 @@ void prepare_wc_input_collectively(const MpiCommHandler &comm, const char *stage
 // request blocks. No full response-map replication is needed between groups.
 Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
     const Vector3_Order<double> &q, const MpiCommHandler &source_comm,
-    const ArrayDesc &target_desc, bool target, bool truncated = false)
+    const ArrayDesc &target_desc, bool target, const WcCollectionRequest &request,
+    bool truncated = false)
 {
     if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
     std::map<int, std::map<std::pair<int, std::array<double, 3>>,
                            RI::Tensor<std::complex<double>>>> tensors;
     const std::array<double, 3> qa{q.x, q.y, q.z};
-    std::pair<std::set<int>, std::set<int>> request;
     prepare_wc_input_collectively(source_comm, "Coulomb collection request", [&]
     {
         for (const auto &mu : coulomb)
@@ -2287,14 +2300,11 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
                 auto data = std::make_shared<std::valarray<std::complex<double>>>(v->c, v->size);
                 tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
             }
-        const auto pairs = target ? get_necessary_IJ_from_block_2D_sy(
-            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
-        request = get_s0_s1_for_comm_map2_first(pairs);
     });
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
     if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_2", "libRI Communicate");
     const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
-        source_comm.comm, tensors, request.first, request.second);
+        source_comm.comm, tensors, request.atoms.first, request.atoms.second);
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
     Matz result;
     prepare_wc_input_collectively(source_comm,
@@ -2311,13 +2321,12 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
 }
 
 Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &q,
-    const MpiCommHandler &source_comm, const ArrayDesc &target_desc, bool target)
+    const MpiCommHandler &source_comm, const ArrayDesc &target_desc, bool target,
+    const WcCollectionRequest &request)
 {
     std::map<atom_t, size_t> atom_nabf;
     std::vector<SpeciesBasisLayout> layouts;
     bool restore = false, distributed_symmetry = false;
-    std::set<std::pair<int, int>> pairs;
-    std::set<atpair_t> symmetry_pairs;
     prepare_wc_input_collectively(source_comm, "chi0 symmetry layout", [&]
     {
         atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
@@ -2328,16 +2337,14 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
             can_symmetrize_symmetry_chi0_ibz_blocks(
                 chi0.symmetry_context, layouts, atom_nabf, chi0.pbc);
         distributed_symmetry = restore && source_comm.nprocs > 1;
-        pairs = target ? get_necessary_IJ_from_block_2D_sy(
-            'U', chi0.atbasis_abf, target_desc) : std::set<std::pair<int, int>>{};
-        if (distributed_symmetry) symmetry_pairs.insert(pairs.begin(), pairs.end());
     });
     const bool local = chi0.get_chi0_q().count(frequency) &&
                        chi0.get_chi0_q().at(frequency).count(q);
     const atom_mapping<ComplexMatrix>::pair_t_old empty;
     const auto &local_blocks = local ? chi0.get_chi0_q().at(frequency).at(q) : empty;
     const auto restored = restore ? symmetrize_symmetry_chi0_ibz_blocks_if_needed(
-        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf, symmetry_pairs) : empty;
+        source_comm, chi0.symmetry_context, layouts, local_blocks, q, chi0.pbc, atom_nabf,
+        request.symmetry_pairs) : empty;
     const auto &response = restore ? restored : local_blocks;
     Matz result;
     if (distributed_symmetry)
@@ -2366,7 +2373,6 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
         std::map<int, std::map<std::pair<int, std::array<double, 3>>,
                                RI::Tensor<std::complex<double>>>> tensors;
         const std::array<double, 3> qa{q.x, q.y, q.z};
-        std::pair<std::set<int>, std::set<int>> request;
         prepare_wc_input_collectively(source_comm, "chi0 collection request", [&]
         {
             for (const auto &mu : response)
@@ -2377,11 +2383,10 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
                     auto data = std::make_shared<std::valarray<std::complex<double>>>(nu.second.c, nu.second.size);
                     tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
                 }
-            request = get_s0_s1_for_comm_map2_first(pairs);
         });
         global::profiler.start("epsilon_prepare_chi0_2d_comm_map2", LIBRPA_VERBOSE_DEBUG);
         const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
-            source_comm.comm, tensors, request.first, request.second);
+            source_comm.comm, tensors, request.atoms.first, request.atoms.second);
         global::profiler.stop("epsilon_prepare_chi0_2d_comm_map2");
         prepare_wc_input_collectively(source_comm, "chi0 materialization", [&]
         {
@@ -2439,11 +2444,12 @@ WcFreqQResult compute_Wc_freq_q_impl(
     ArrayDesc desc_nabf_nabf_opt(blacs_h);
     const int nb_opt = std::min(128, desc_nabf_nabf.nb());
     desc_nabf_nabf_opt.init(n_abf, n_abf, nb_opt, nb_opt, 0, 0);
-    // obtain the indices of atom-pair block necessary to build 2D block of a Hermitian/symmetric matrix
-    const auto set_IJ_nabf_nabf = get_necessary_IJ_from_block_2D_sy('U', chi0.atbasis_abf, desc_nabf_nabf);
-    const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
-
-    const std::set<atpair_t> local_symmetry_pairs(set_IJ_nabf_nabf.begin(), set_IJ_nabf_nabf.end());
+    // Prepared inputs already carry the request for this descriptor.
+    const auto owned_request = prepared ? WcCollectionRequest{} :
+        make_wc_collection_request(chi0.atbasis_abf, desc_nabf_nabf);
+    const auto &request = prepared ? prepared->request : owned_request;
+    const auto &s0_s1 = request.atoms;
+    const auto &local_symmetry_pairs = request.symmetry_pairs;
     const auto &klist = chi0.pbc.klist;
     const auto &kfrac_list = chi0.pbc.kfrac_list;
     const auto atom_nabf = build_atom_nabf_map(chi0.atbasis_abf);
@@ -3703,23 +3709,31 @@ WcFreqQResult compute_Wc_freq_q(
     const int nb = get_capped_blacs_block_size(n, std::min(128, ad.nb()), grid);
     local_desc.init(n, n, nb, nb, 0, 0);
     validate_wc_local_matrix_size(local_desc, world);
+    WcCollectionRequest collection_request;
+    prepare_wc_input_collectively(world, "collection request", [&]
+    {
+        collection_request = make_wc_collection_request(chi0.atbasis_abf, local_desc);
+    });
+    const WcCollectionRequest empty_request;
     global::lib_printf_root("W q parallelism: %d groups, %d MPI ranks per group, %d x %d BLACS grid\n",
         n_q_groups, world.nprocs / n_q_groups, grid.nprows, grid.npcols);
     WcMatrices result;
     for (std::size_t wave = 0; wave < qpoints.size(); wave += n_q_groups)
     {
-        WcPreparedInputs input;
+        WcPreparedInputs input{collection_request};
         const auto end = std::min(qpoints.size(), wave + n_q_groups);
         global::profiler.start("epsilon_q_pool_collect");
         for (std::size_t iq = wave; iq < end; ++iq)
         {
             const bool target = pool.kpoint_group_id() == static_cast<int>(iq - wave);
-            auto veps = collect_wc_coulomb(chi0, coulmat_eps, qpoints[iq], world, local_desc, target);
-            auto vwc = collect_wc_coulomb(chi0, coulmat_wc, qpoints[iq], world, local_desc, target, true);
+            // The descriptor and basis do not change between q points or frequencies.
+            const auto &request = target ? collection_request : empty_request;
+            auto veps = collect_wc_coulomb(chi0, coulmat_eps, qpoints[iq], world, local_desc, target, request);
+            auto vwc = collect_wc_coulomb(chi0, coulmat_wc, qpoints[iq], world, local_desc, target, request, true);
             if (target) { input.coulomb_eps = std::move(veps); input.coulomb_wc = std::move(vwc); }
             for (double freq : chi0.tfg.get_freq_nodes())
             {
-                auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target);
+                auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target, request);
                 prepare_wc_input_collectively(world, "chi0 retention", [&]
                 {
                     if (target) input.chi0.emplace(freq, std::move(response));
