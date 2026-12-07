@@ -203,7 +203,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
         allocation_fault.bytes = static_cast<std::size_t>(target.m_loc()) * target.n_loc() * sizeof(Z);
         allocation_fault.remaining = allocation_attempt;
     }
-    int allocation_stage = 0;
+    int allocation_stage = 0, factor_error = 0;
     bool rejected = false;
     try
     {
@@ -249,11 +249,31 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
             global::profiler.terminate();
         }
         else if (oversized) assert(std::string(e.what()).find("INT_MAX element limit") != std::string::npos);
-        else if (!factor_failure) assert(std::string(e.what()).find("use_kpara_scf_eigvec") != std::string::npos);
+        else if (factor_failure)
+        {
+            const std::string message(e.what());
+            const bool owner = kctx.kpoint_group_id() == 1; // The injected failure is at iq == 1.
+            const bool factor = message.find("Cholesky factorization failed") != std::string::npos;
+            const bool peer = message.find("another rank rejected") != std::string::npos;
+            assert(factor == owner && peer == !owner);
+            factor_error = factor ? 1 : 2;
+        }
+        else assert(std::string(e.what()).find("use_kpara_scf_eigvec") != std::string::npos);
         rejected = true;
     }
     allocation_fault.bytes = 0;
     assert(rejected == (inconsistent || factor_failure || oversized || allocation_attempt));
+    if (factor_failure)
+    {
+        const int local[2] = {factor_error == 1, factor_error == 2};
+        int counts[2]{};
+        grid.comm_h().allreduce(local, counts, 2, MPI_SUM);
+        assert(counts[0] == grid.nprocs / groups);
+        assert(counts[1] == grid.nprocs - counts[0]);
+        if (grid.myid == 0)
+            std::cout << "WC_FACTOR_FAILURE_PASS interleaved=" << interleaved
+                      << " owners=" << counts[0] << " peers=" << counts[1] << '\n';
+    }
     if (allocation_attempt)
     {
         int hits = 0;
@@ -313,7 +333,8 @@ int main(int argc, char **argv)
                                 check(grid, nq, groups, gpu, cpu, enabled);
             if (grid.nprocs % 2 == 0)
             {
-                check(grid, 3, 2, gpu, cpu, true, false, true);
+                for (bool interleaved : {false, true})
+                    check(grid, 3, 2, gpu, cpu, true, false, true, interleaved);
                 check(grid, 3, 2, gpu, cpu, true, false, false, true);
             }
             if (grid.nprocs > 1) check(grid, 3, 1, gpu, cpu, true, true);
