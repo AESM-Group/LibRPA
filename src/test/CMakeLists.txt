@@ -195,11 +195,21 @@ if(LIBRPA_USE_LIBRI)
   add_test(NAME test_wc_qparallel_serial COMMAND $<TARGET_FILE:test_wc_qparallel>)
   set_tests_properties(test_wc_qparallel test_wc_qparallel_serial
     PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 120)
+  if(LIBRPA_USE_DDLA)
+    add_test(NAME test_wc_qparallel_cpu_ddla
+      COMMAND mpirun -np 4 $<TARGET_FILE:test_wc_qparallel> --cpu-ddla)
+    set_tests_properties(test_wc_qparallel_cpu_ddla PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1"
+      PROCESSORS 4 TIMEOUT 120)
+  endif()
   config_test(test_strict_2d_gw_wc 4)
   target_compile_options(test_strict_2d_gw_wc PRIVATE -UNDEBUG)
   add_test(NAME test_strict_2d_gw_wc_serial COMMAND $<TARGET_FILE:test_strict_2d_gw_wc>)
-  set_tests_properties(test_strict_2d_gw_wc test_strict_2d_gw_wc_serial
-    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1" TIMEOUT 60)
+  add_test(NAME test_strict_2d_gw_wc_kpara
+    COMMAND mpirun -np 4 $<TARGET_FILE:test_strict_2d_gw_wc> --kpara)
+  set_tests_properties(test_strict_2d_gw_wc test_strict_2d_gw_wc_serial test_strict_2d_gw_wc_kpara
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1" TIMEOUT 60)
+  set_tests_properties(test_strict_2d_gw_wc_kpara PROPERTIES PROCESSORS 4)
 endif()
 
 # The q-star Coulomb ownership receipt must be partitioned exactly once before
