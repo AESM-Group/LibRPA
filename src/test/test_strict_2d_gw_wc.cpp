@@ -89,7 +89,7 @@ double check_matrix(const Matz &actual, const Matz &expected)
 }
 
 void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
-                       bool gpu = false, bool filtered = false)
+                       bool gpu = false, bool filtered = false, bool kpara = false)
 {
     const int naux = rotation.nr();
     const int retained = filtered ? naux - 1 : naux;
@@ -153,7 +153,8 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
             tensor(mu, 1, 0) += value;
         }
     if (blacs_h.myid == 0) coefficients.data_libri[0][{0, {0, 0, 0}}] = tensor;
-    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs, true),
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(kpara ? std::min(2, blacs_h.nprocs) : 1,
+        kpara ? blacs_h.nprocs / std::min(2, blacs_h.nprocs) : blacs_h.nprocs, true),
                                     MPI_COMM_WORLD, 2);
     ArrayDesc desc_wfc(kctx.blacs_h);
     desc_wfc.init(2, 2, 1, 1, 0, 0);
@@ -255,8 +256,13 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
                   << " retained=" << retained << " cutoff=" << threshold
                   << " nq=" << pbc.klist_coul.size()
                   << " cpu_body=physical_radial_oracle" << std::endl;
+    // The independent response/oracle above is unchanged. Select W's SCF
+    // state explicitly here to test the k-group context boundary in isolation.
+    Chi0 screened(mf, basis_wfc, basis_abf, pbc, symmetry, grids, kctx, desc_wfc, kpara, false);
+    auto response_data = response.take_chi0_q();
+    screened.swap_chi0_q(response_data);
     const auto actual =
-        compute_Wc_freq_q(response, coulomb_blocks, wc_coulomb_blocks, threshold, true, 3, epsmac,
+        compute_Wc_freq_q(screened, coulomb_blocks, wc_coulomb_blocks, threshold, true, 3, epsmac,
                                 &headwing, blacs_h, desc, false, ".",
                                 gpu, "scalapack", gpu ? "ddla" : "scalapack").complex_q;
     assert(actual.size() == frequencies.size());
@@ -282,10 +288,19 @@ int main(int argc, char **argv)
     MPI_Init_thread(&argc, &argv, LIBRPA_MPI_THREAD_LEVEL, &provided);
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io(false, "stdout", false);
-    const bool gpu = argc == 2 && std::string(argv[1]) == "--gpu";
-    if (argc > 1 && !gpu)
+    bool gpu = false;
+    bool kpara = false;
+    bool valid = true;
+    for (int i = 1; i < argc; ++i)
     {
-        if (global::mpi_comm_global_h.is_root()) std::cerr << "Expected no arguments or --gpu\n";
+        const std::string arg(argv[i]);
+        if (arg == "--gpu") gpu = true;
+        else if (arg == "--kpara") kpara = true;
+        else valid = false;
+    }
+    if (!valid)
+    {
+        if (global::mpi_comm_global_h.is_root()) std::cerr << "Expected --gpu and/or --kpara\n";
         global::finalize_global_io(); global::finalize_global_mpi(); MPI_Finalize();
         return 2;
     }
@@ -321,12 +336,12 @@ int main(int argc, char **argv)
         for (int i = 0; i != 3; ++i)
             for (int j = 0; j != 3; ++j) rotation(i, j) = values[i][j];
         rotation(3, 3) = 1.0;
-        test_complete_wc(blacs_h, identity, gpu);
-        test_complete_wc(blacs_h, rotation, gpu);
+        test_complete_wc(blacs_h, identity, gpu, false, kpara);
+        test_complete_wc(blacs_h, rotation, gpu, false, kpara);
         if (gpu)
         {
-            test_complete_wc(blacs_h, identity, true, true);
-            test_complete_wc(blacs_h, rotation, true, true);
+            test_complete_wc(blacs_h, identity, true, true, kpara);
+            test_complete_wc(blacs_h, rotation, true, true, kpara);
         }
         if (gpu && blacs_h.myid == 0)
             std::cout << "STRICT_2D_GW_GPU_FULL_CALLER_PASS cases=4" << std::endl;
