@@ -2410,7 +2410,8 @@ WcFreqQResult compute_Wc_freq_q_impl(
     const BlacsCtxtHandler &blacs_h, const ArrayDesc &ad, const bool debug, const char *output_dir,
     bool use_gpu_replace_scalapack, const std::string &eigensolver_method,
     const std::string &linear_algorithm,
-    const std::vector<Vector3_Order<double>> &qpts, WcPreparedInputs *prepared)
+    const std::vector<Vector3_Order<double>> &qpts, WcPreparedInputs *prepared,
+    std::size_t q_index_offset = 0)
 {
     using std::cout;
     using std::endl;
@@ -2636,6 +2637,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
 #endif
 
         const int iq = std::distance(qpts.cbegin(), std::find(qpts.cbegin(), qpts.cend(), q));
+        const auto global_iq = q_index_offset + static_cast<std::size_t>(iq) + 1;
         const auto q_in_k = std::find(klist.cbegin(), klist.cend(), q);
         // q-point in fractional coordinates
         Vector3_Order<double> qf;
@@ -2648,8 +2650,9 @@ WcFreqQResult compute_Wc_freq_q_impl(
         {
             qf = Vector3_Order<double>{chi0.pbc.latvec * q};
         }
-        librpa_int::global::lib_printf_root("Computing Wc(q), %d / %d, q=(%f, %f, %f)\n", iq + 1,
-                                            qpts.size(), qf.x, qf.y, qf.z);
+        if (!prepared)
+            global::lib_printf_root("Computing Wc(q), %zu / %zu, q=(%f, %f, %f)\n",
+                                    global_iq, qpts.size(), qf.x, qf.y, qf.z);
         const bool debug_output = global::should_output(LIBRPA_VERBOSE_DEBUG);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         std::unique_ptr<ddla::vector<cplxdb>> device_product, device_coulomb;
@@ -3618,8 +3621,8 @@ WcFreqQResult compute_Wc_freq_q_impl(
             }
             profiler.stop("epsilon_wc_work_q_omega");
 
-            librpa_int::global::lib_printf_root("Time for Wc(i_q=%d, i_omega=%d) (seconds, Wall/CPU): %f %f\n",
-                    iq + 1, ifreq + 1,
+            librpa_int::global::lib_printf_root("Time for Wc(i_q=%zu, i_omega=%d) (seconds, Wall/CPU): %f %f\n",
+                    global_iq, ifreq + 1,
                     global::profiler.get_wall_time_last("epsilon_wc_work_q_omega"),
                     global::profiler.get_cpu_time_last("epsilon_wc_work_q_omega"));
         }
@@ -3722,6 +3725,8 @@ WcFreqQResult compute_Wc_freq_q(
     {
         WcPreparedInputs input{collection_request};
         const auto end = std::min(qpoints.size(), wave + n_q_groups);
+        printf_comm_root(world, "Computing Wc(q) batch, %zu-%zu / %zu\n",
+                         wave + 1, end, qpoints.size());
         global::profiler.start("epsilon_q_pool_collect");
         for (std::size_t iq = wave; iq < end; ++iq)
         {
@@ -3754,7 +3759,7 @@ WcFreqQResult compute_Wc_freq_q(
                     sqrt_coulomb_threshold, replace_w_head, option_dielect_func,
                     epsmac_LF_imagfreq, df_headwing, grid, local_desc, debug, output_dir,
                     use_gpu_replace_scalapack, eigensolver_method, linear_algorithm,
-                    {qpoints[iq]}, &input);
+                    {qpoints[iq]}, &input, iq);
                 if (!screened.real_q.empty())
                     throw LIBRPA_RUNTIME_ERROR("W q groups require complex multi-k screening");
                 local = std::move(screened.complex_q);
