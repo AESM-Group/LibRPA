@@ -445,6 +445,10 @@ std::unique_ptr<diele_func> make_analytic_headwing(Dataset &ds, const LibrpaOpti
         headwing_kpara, use_full_bz_frame ? nullptr : &ds.scfk_blacs_ctxt, &desc_scf_wfc);
     optical->use_2d_dielectric = opts.use_2d_dielectric == LIBRPA_SWITCH_ON;
     optical->use_soc = mf.get_n_spinor() > 1;
+    // librpa_set_velocity_matrix_packed stores IBZ occupations with the k-star
+    // multiplicity, like native ABACUS band_out. The SOC normalization below
+    // rewrites them to uniform weights, so the collinear branch is the only user.
+    optical->ibz_occupations_star_weighted = !use_full_bz_frame && !optical->use_soc;
     optical->debug = global::should_output(LIBRPA_VERBOSE_DEBUG);
     if (use_headwing_symmetry && ds.symmetry_context.available &&
         !ds.symmetry_context.kstars.empty())

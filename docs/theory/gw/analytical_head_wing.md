@@ -33,19 +33,32 @@ note; they are not spin or auxiliary labels.
 
 ### Continuum limit
 
-The head is the $\mathbf G=\mathbf G'=0$ block in the long-wavelength limit,
-$\tilde\varepsilon^{\alpha\beta}(i\omega)=\lim_{q\to0}\hat q_{\alpha}\tilde\varepsilon_{00}(\mathbf q,i\omega)\hat q_{\beta}$.
-For a transition $n\mathbf k\to m\mathbf k$ the auxiliary coefficient of the density
-vanishes linearly in $\mathbf q$, because a long-wavelength potential couples
-to the dipole of the transition:
+The head is the $\mathbf G=\mathbf G'=0$ block. Its long-wavelength limit is the
+longitudinal scalar
 
 $$
-D^{\mu}_{mn}(\mathbf k,\mathbf q)
+\hat q_{\alpha}\,\tilde\varepsilon^{\alpha\beta}(i\omega)\,\hat q_{\beta}
+=\lim_{\mathbf q\to0}\tilde\varepsilon_{00}(\mathbf q,i\omega),
+$$
+
+so the tensor is fixed by taking the limit along three independent directions;
+one direction alone gives only its projection. For a transition
+$n\mathbf k\to m\mathbf k$ the $\mathbf G=0$ matrix element of the density
+vanishes at $\mathbf q=0$ by orthogonality of the Bloch states and is linear in
+$\mathbf q$, because a long-wavelength potential couples to the dipole of the
+transition:
+
+$$
+\langle\psi_{m\mathbf k}|e^{-i\mathbf q\cdot\mathbf r}|\psi_{n\mathbf k}\rangle
 =i\,\mathbf q\cdot\boldsymbol\xi_{mn}(\mathbf k)+O(q^2),
 \qquad
 \boldsymbol\xi_{mn}(\mathbf k)=\frac{\mathbf v_{mn}(\mathbf k)}
 {\Delta_{mn}(\mathbf k)} .
 $$
+
+The auxiliary coefficients $C^{\mu}_{mn}(\mathbf k)$ of the product density stay
+finite at $\mathbf q=0$; the linear $\mathbf q$ sits in the $\mathbf G=0$
+plane-wave element, not in the auxiliary expansion.
 
 Inserting this into the response
 [of the conventional RPA](../rpa/conventional.md#response) keeps a factor
@@ -58,15 +71,17 @@ $$
 \tilde\varepsilon^{\alpha\beta}(i\omega)=\delta_{\alpha\beta}
 +\frac{4\pi}{\Omega}\sum_{s}\sum_{n}\sum_{m}\sum_{\mathbf k}w_{\mathbf k}
 \frac{\left(f_{n\mathbf k s}-f_{m\mathbf k s}\right)
-2\Delta_{mn}(\mathbf k)\,\xi^{\alpha}_{mn}(\mathbf k)\xi^{\beta}_{nm}(\mathbf k)}
+2\Delta_{mn}(\mathbf k)\,\xi^{\alpha}_{mn}(\mathbf k)\left[\xi^{\beta}_{mn}(\mathbf k)\right]^*}
 {\Delta^2_{mn}(\mathbf k)+\omega^2},
 $$
 
-where $n$ runs over occupied and $m$ over empty states of the reference. The
-sign is the one required by a negative-semidefinite $\chi^0$: the correction is
-positive along any direction and $\tilde\varepsilon\succeq I$. The two
-frequency directions of the response pair produce the factor two in the
-numerator; it is not a spin degeneracy.
+where $n$ runs over occupied and $m$ over empty states of the reference and
+$v^{\beta}_{nm}=(v^{\beta}_{mn})^*$ for the Hermitian velocity operator. Writing
+$\xi^{\beta}_{nm}$ with its own gap $\Delta_{nm}=-\Delta_{mn}$ would flip the
+sign of the whole correction. The sign is the one required by a
+negative-semidefinite $\chi^0$: the correction is positive along any direction
+and $\tilde\varepsilon\succeq I$. The two frequency directions of the response
+pair produce the factor two in the numerator; it is not a spin degeneracy.
 
 ### Implemented form
 
@@ -105,26 +120,36 @@ representative.
 ## Wing
 
 The wing carries one auxiliary index and one $\mathbf G=0$ index, diverges as
-$1/q$, and is stored for every $\mu$ and Cartesian direction. Its two time
-orderings are accumulated separately,
+$1/q$, and is stored for every $\mu$ and Cartesian direction. The stored block
+is the finite coefficient of that divergence: with
+$\tilde\varepsilon_{\mu0}(\mathbf q,i\omega)\to\hat q_{\alpha}\tilde\varepsilon^{\alpha}_{\mu0}(i\omega)/q$,
+the divergent Coulomb factor is stripped off and only the direction survives.
+The code reads the transformed coefficient with the occupied band as the first
+index and the empty band as the second,
+$c^{\mu}_{nm}(\mathbf k)=C^{\mu}_{nm}(\mathbf k)$, the row and column of the
+band-basis coefficient matrix; in the table's order this is
+$c^{\mu}_{nm}=(C^{\mu}_{mn})^*$. It multiplies that element by
+$v^{\alpha}_{mn}(\mathbf k)=\langle\psi_{m\mathbf k}|v^{\alpha}|\psi_{n\mathbf k}\rangle$.
+Both Pauli-weighted orderings are accumulated with the same sign:
 
 $$
 \tilde\varepsilon^{\alpha}_{\mu0}(i\omega)
-=-2\sqrt{\frac{4\pi}{\Omega}}\sum_{s}\sum_{n,m}\sum_{\mathbf k}
+=-2\sqrt{\frac{4\pi}{\Omega}}\sum_{s}\sum_{n<m}\sum_{\mathbf k\in{\rm BZ}}
 \frac{w_{\mathbf k}}{\Delta^2_{mn}(\mathbf k)+\omega^2}
 \left[
 f_{n\mathbf k s}\left(1-f_{m\mathbf k s}\right)
-\overline{C^{\mu}_{mn}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)}
--f_{m\mathbf k s}\left(1-f_{n\mathbf k s}\right)
-C^{\mu}_{mn}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)
+\overline{c^{\mu}_{nm}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)}
++f_{m\mathbf k s}\left(1-f_{n\mathbf k s}\right)
+c^{\mu}_{nm}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)
 \right],
 $$
 
-with the Pauli factors of the forward and reverse transition. For a filled
-valence band and an empty conduction band the reverse ordering vanishes
-identically, so the bracket is $\overline{C^{\mu}_{mn}v^{\alpha}_{mn}}$ with the
-full weight; partial occupations keep both orderings and their difference is
-the Pauli-blocked occupation difference.
+with $n<m$ the occupied-empty pair of the band loop and $w_{\mathbf k}=1/N_k$.
+For a filled valence band and an empty conduction band the reverse ordering
+vanishes identically, so the bracket is the conjugate product with the full
+weight. Partial occupations keep both orderings: the implementation retains the
+reverse Pauli-weighted term for metallic references instead of replacing the
+bracket by the occupation difference used in the head.
 
 The prefactor $2\sqrt{4\pi/\Omega}$ is the mixed-block analogue of
 $4\pi/\Omega$: it carries one power of the $\mathbf G=0$ Coulomb normalization
@@ -185,8 +210,10 @@ mesh of a cubic cell with $n_{\rm ibz}=29$), and above one at general points
 where the star is large ($48\times29/512$ for a star of 48).
 `cal_head_symmetric` and `cal_wing_symmetric` therefore use $1/|\star|$ in the
 collinear case only when the stored occupations carry the star multiplicity,
-selected by `ibz_occupations_star_weighted` and set by the native ABACUS input
-branch.
+selected by `ibz_occupations_star_weighted`. The native ABACUS input branch and
+the public head/wing builder, whose occupations follow the
+`librpa_set_velocity_matrix_packed` contract, set it; the uniform bundle and the
+FHI-aims reader leave it false.
 
 The PyATB velocity bundle follows the other convention: its `band_out` stores
 the uniform occupation two at every point, and the reader keeps the IBZ
@@ -209,16 +236,20 @@ are built (`normalize_ibz_star_weighted_occupations`,
 `scale = N_k/(n_{\rm ibz}|\star|)`), so its stored weight becomes
 $w=1/n_{\rm ibz}$ and the plain rescaling $n_{\rm ibz}/N_k$ is exactly the
 per-member $1/N_k$. The collinear route has no such conversion: the native
-ABACUS weights keep the star multiplicity and take the $1/|\star|$ scale, while
-the uniform bundle and aims weights take $n_{\rm iz}/N_k$. All three therefore
-give $1/N_k$ per member for a filled band, twice that when the transition is
-spin degenerate, and the reductions are not interchangeable.
+ABACUS weights and the public velocity-setter occupations keep the star
+multiplicity and take the $1/|\star|$ scale, while the uniform bundle and aims
+weights take $n_{\rm iz}/N_k$. All three therefore give $1/N_k$ per member for a
+filled band, twice that when the transition is spin degenerate, and the
+reductions are not interchangeable.
 
 ## What to check
 
 The reduced sum must reproduce the full-BZ sum term by term, not only in
-total. `cal_head_symmetric` prints the head at $\omega=0$ of every member
-(`print_head_k_contribution`), and the same per-k accumulation exists in the
-full-BZ loop, so the two routes can be compared member by member. A comparison
-that reuses the reduced factor on both sides cannot detect a wrong occupation
-normalization.
+total. `cal_head_symmetric` prints the head of every processed member at the
+first frequency node through `print_head_k_contribution`; that node is the
+index-zero entry of the frequency list and need not be $\omega=0$. The same
+per-k accumulation exists in the full-BZ loop. The print comes from the root
+rank and covers only the members that rank owns, so a member-by-member
+comparison runs on one MPI rank with k-point parallelism disabled; otherwise
+compare the reduced tensors after the allreduce. A comparison that reuses the
+reduced factor on both sides cannot detect a wrong occupation normalization.

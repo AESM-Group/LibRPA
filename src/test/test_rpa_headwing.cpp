@@ -2650,6 +2650,282 @@ void test_ibz_soc_headwing_matches_complete_complex_bz(const BlacsCtxtHandler &b
     assert(maximum_error < 2e-11);
 }
 
+// Collinear counterpart of the SOC complete-BZ oracle above: equal-spin channels,
+// a complex Bloch gauge, unequal k-star sizes and integer occupations, so the wing
+// keeps a single Pauli ordering. The reference is the explicit full-BZ sum. Native
+// star-weighted occupations and uniform PyATB/FHI-aims occupations must both
+// reproduce it; star-weighted inputs read with the uniform member scale must not.
+void test_ibz_collinear_star_weighted_headwing_matches_complete_bz(
+    const BlacsCtxtHandler &blacs_h)
+{
+#ifdef LIBRPA_USE_LIBRI
+    constexpr bool test_wing = true;
+#else
+    constexpr bool test_wing = false;
+#endif
+    const std::vector<double> lattice{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    PeriodicBoundaryData full_pbc, ibz_pbc;
+    full_pbc.set_latvec(lattice);
+    full_pbc.set_kgrids_kvec(1, 3, 1,
+                             {0.0, 0.0, 0.0, 0.0, librpa_int::TWO_PI / 3.0, 0.0, 0.0,
+                              2.0 * librpa_int::TWO_PI / 3.0, 0.0});
+    ibz_pbc.set_latvec(lattice);
+    ibz_pbc.set_irreducible_kgrids_kvec(
+        1, 3, 1, {0.0, 0.0, 0.0, 0.0, librpa_int::TWO_PI / 3.0, 0.0},
+        {{{0.0, 0.0, 0.0}}, {{0.0, 1.0 / 3.0, 0.0}, {0.0, 2.0 / 3.0, 0.0}}});
+    SymmetryContext ctx;
+    ctx.set_available();
+    ctx.lattice_vectors.Identity();
+    ctx.atom_to_type = {{0, 0}, {1, 0}};
+    // Atoms displaced along x while the star moves along b: the -1/3 -> 2/3
+    // target gauge phase is one, so the full-BZ TR partner is a plain conjugate.
+    ctx.input_coord_frac = {{0, {0.0, 0.0, 0.0}}, {1, {0.5, 0.0, 0.0}}};
+    ctx.basis_convention.bloch_phase = 1;
+    ctx.basis_convention.bloch_ratom = 1;
+    SymmetryOperation identity;
+    identity.rotation.Identity();
+    ctx.rspace_operations = {identity};
+    const std::array<std::complex<double>, 4> spin_identity{1.0, 0.0, 0.0, 1.0};
+    ctx.spin_operations = {
+        {0, spin_identity, false, librpa_int::SymmetrySpinActionSource::DerivedFromSpatialSOC},
+        {0, spin_identity, true, librpa_int::SymmetrySpinActionSource::DerivedFromSpatialSOC}};
+    ctx.kspace_actions = {{0, {0}}, {1, {1}}};
+    const auto make_member = [](const Vector3_Order<double> &k, const bool anti)
+    {
+        SymmetryKStarMember member;
+        member.spatial_isym = 0;
+        member.action_id = anti ? 1 : 0;
+        member.time_reversal = anti;
+        member.k_bz = k;
+        for (int iatom = 0; iatom != 2; ++iatom)
+        {
+            SymmetryKAtomRotation atom;
+            atom.atom_from = atom.atom_to = iatom;
+            atom.atom_type = 0;
+            atom.lmax = 0;
+            atom.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
+            atom.bloch_rsh_rotations[0](0, 0) = 1.0;
+            member.atom_rotations.push_back(atom);
+        }
+        return member;
+    };
+    librpa_int::SymmetryKStar gamma, pair;
+    gamma.star_index = 0;
+    gamma.k_ibz = {0.0, 0.0, 0.0};
+    gamma.members = {make_member(gamma.k_ibz, false)};
+    pair.star_index = 1;
+    pair.k_ibz = {0.0, 1.0 / 3.0, 0.0};
+    pair.members = {make_member(pair.k_ibz, false), make_member({0.0, -1.0 / 3.0, 0.0}, true)};
+    ctx.kstars = {gamma, pair};
+    ctx.kstar_grid_mapping = {{0, 0, {{0.0, 0.0, 0.0}}},
+                              {1, 1, {{0.0, 1.0 / 3.0, 0.0}, {0.0, 2.0 / 3.0, 0.0}}}};
+
+    AtomicBasis basis_wfc(std::vector<size_t>{1, 1});
+    AtomicBasis basis_abf(std::vector<size_t>{1, 1});
+    basis_wfc.set_l_shells({{0}, {0}});
+    basis_abf.set_l_shells({{0}, {0}});
+    librpa_int::Cs_LRI cs;
+    cs.use_libri = true;
+    if (librpa_int::global::mpi_comm_global_h.is_root())
+    {
+        cs.data_libri[0][{0, {0, 0, 0}}] = make_single_value_tensor(0.83);
+        cs.data_libri[0][{1, {0, 0, 0}}] = make_single_value_tensor(0.24);
+        cs.data_libri[0][{1, {0, 1, 0}}] = make_single_value_tensor(-0.13);
+        cs.data_libri[1][{0, {0, 0, 0}}] = make_single_value_tensor(-0.31);
+        cs.data_libri[1][{1, {0, 0, 0}}] = make_single_value_tensor(0.66);
+    }
+    const std::vector<double> frequencies{0.17, 0.61, 1.3};
+    const atpair_k_cplx_mat_t empty_vq;
+
+    const auto make_complex_frame = [](const double base)
+    {
+        ComplexMatrix frame(4, 2);
+        for (int band = 0; band != 4; ++band)
+            for (int ao = 0; ao != 2; ++ao)
+                frame(band, ao) =
+                    std::polar(0.25 + 0.21 * band + 0.13 * ao + 0.05 * band * ao,
+                               base + 0.37 * band + 0.53 * ao + 0.61 * band * ao);
+        return frame;
+    };
+    const auto make_velocity_frame = [](const double phase, const double scale)
+    {
+        const std::array<std::pair<int, int>, 4> pairs{{{2, 0}, {2, 1}, {3, 0}, {3, 1}}};
+        std::array<ComplexMatrix, 3> velocity;
+        for (auto &component : velocity) component.create(4, 4);
+        for (int alpha = 0; alpha != 3; ++alpha)
+            for (int ipair = 0; ipair != 4; ++ipair)
+            {
+                const int iunocc = pairs[ipair].first;
+                const int iocc = pairs[ipair].second;
+                const std::complex<double> value =
+                    scale * (0.2 + 0.1 * alpha + 0.05 * ipair) *
+                    std::polar(1.0, phase + 0.9 * alpha + 0.7 * ipair);
+                velocity[alpha](iunocc, iocc) = value;
+                velocity[alpha](iocc, iunocc) = std::conj(value);
+            }
+        return velocity;
+    };
+    const std::array<std::array<double, 4>, 2> energies{
+        {{-0.85, -0.55, 0.75, 1.15}, {-0.78, -0.49, 0.82, 1.21}}};
+    const auto wfc_gamma = make_complex_frame(0.0);
+    const auto wfc_pair = make_complex_frame(0.6);
+    const auto velocity_gamma = make_velocity_frame(0.0, 1.0);
+    const auto velocity_pair = make_velocity_frame(0.6, 0.8);
+
+    MeanField full_mf(1, 3, 4, 2), ibz_mf(1, 2, 4, 2);
+    librpa_int::velocity_matrix_t full_velocity, ibz_velocity;
+    librpa_int::initialize_velocity_matrix(full_velocity, 1, 3, 4);
+    librpa_int::initialize_velocity_matrix(ibz_velocity, 1, 2, 4);
+    for (int band = 0; band != 4; ++band)
+    {
+        const double occupation = band < 2 ? 2.0 / 3.0 : 0.0;
+        ibz_mf.get_eigenvals()[0](0, band) = energies[0][band];
+        ibz_mf.get_eigenvals()[0](1, band) = energies[1][band];
+        ibz_mf.get_weight()[0](0, band) = band < 2 ? 2.0 / 3.0 : 0.0;
+        ibz_mf.get_weight()[0](1, band) = band < 2 ? 4.0 / 3.0 : 0.0;
+        for (int ik = 0; ik != 3; ++ik)
+        {
+            full_mf.get_eigenvals()[0](ik, band) = energies[ik == 0 ? 0 : 1][band];
+            full_mf.get_weight()[0](ik, band) = occupation;
+        }
+    }
+    ibz_mf.get_eigenvectors()[0][0][0] = wfc_gamma;
+    ibz_mf.get_eigenvectors()[0][0][1] = wfc_pair;
+    full_mf.get_eigenvectors()[0][0][0] = wfc_gamma;
+    full_mf.get_eigenvectors()[0][0][1] = wfc_pair;
+    // Time-reversed partner at 2/3 in the grid gauge: conj(wfc) and -conj(v).
+    full_mf.get_eigenvectors()[0][0][2] = conj(wfc_pair);
+    for (int alpha = 0; alpha != 3; ++alpha)
+    {
+        ibz_velocity[0][0][alpha] = velocity_gamma[alpha];
+        ibz_velocity[0][1][alpha] = velocity_pair[alpha];
+        full_velocity[0][0][alpha] = velocity_gamma[alpha];
+        full_velocity[0][1][alpha] = velocity_pair[alpha];
+        full_velocity[0][2][alpha] = std::complex<double>{-1.0, 0.0} * conj(velocity_pair[alpha]);
+    }
+
+    diele_func full(full_mf, full_velocity, full_pbc.kfrac_list, basis_wfc, basis_abf, frequencies,
+                    2, 4, 1, 2, full_pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+    full.init(0.0, empty_vq);
+    full.cal_head();
+    std::vector<Matz> full_wing;
+    if (test_wing)
+    {
+        full.cal_wing(cs, 0.0, empty_vq);
+        for (const auto &tensor : full.get_wing_auxiliary()) full_wing.push_back(tensor.copy());
+    }
+    const auto &full_head = full.get_head_tensors();
+
+    MeanField star_mf = ibz_mf, uniform_mf = ibz_mf;
+    for (int ik = 0; ik != 2; ++ik)
+        for (int band = 0; band != 4; ++band)
+            uniform_mf.get_weight()[0](ik, band) = band < 2 ? 1.0 : 0.0;
+    // Star-weighted IBZ occupations sum to the physical spin-summed filling.
+    double star_weight_sum = 0.0, uniform_weight_sum = 0.0;
+    for (int ik = 0; ik != 2; ++ik)
+    {
+        star_weight_sum += star_mf.get_weight()[0](ik, 0);
+        uniform_weight_sum += uniform_mf.get_weight()[0](ik, 0);
+    }
+    assert_complex_close(star_weight_sum, 2.0, 1e-15);
+    assert_complex_close(uniform_weight_sum, 2.0, 1e-15);
+
+    enum class InputRoute
+    {
+        StarWeighted,
+        Uniform,
+        StarWeightedLegacyScale
+    };
+    double star_error = 0.0, uniform_error = 0.0, legacy_head_error = 0.0,
+           legacy_wing_error = 0.0;
+    double head_magnitude = 0.0, wing_magnitude = 0.0;
+    for (const auto route : {InputRoute::StarWeighted, InputRoute::Uniform,
+                             InputRoute::StarWeightedLegacyScale})
+    {
+        diele_func reduced(route == InputRoute::Uniform ? uniform_mf : star_mf, ibz_velocity,
+                           ibz_pbc.kfrac_list, basis_wfc, basis_abf, frequencies, 2, 4, 1, 2,
+                           ibz_pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+        reduced.use_symmetry = true;
+        reduced.set_symmetry_context(ctx);
+        reduced.atom_nw = basis_wfc.get_atom_nb_map();
+        reduced.coord_frac = ctx.input_coord_frac;
+        // The legacy route keeps the star-weighted occupations but reads them with
+        // the uniform member scale, which is the behavior this test must reject.
+        reduced.ibz_occupations_star_weighted = route == InputRoute::StarWeighted;
+        reduced.init(0.0, empty_vq);
+        // Collinear occupations must reach the loop untouched: no SOC-style
+        // normalization may rewrite the star-weighted input.
+        assert_complex_close(reduced.get_meanfield_df().get_weight()[0](0, 0),
+                             route == InputRoute::Uniform ? 1.0 : 2.0 / 3.0, 1e-15);
+        assert_complex_close(reduced.get_meanfield_df().get_weight()[0](1, 0),
+                             route == InputRoute::Uniform ? 1.0 : 4.0 / 3.0, 1e-15);
+        reduced.cal_head();
+        if (test_wing) reduced.cal_wing(cs, 0.0, empty_vq);
+        const auto &ibz_head = reduced.get_head_tensors();
+        const auto &ibz_wing = reduced.get_wing_auxiliary();
+        assert(full_head.size() == frequencies.size() && ibz_head.size() == frequencies.size());
+        if (test_wing)
+            assert(full_wing.size() == frequencies.size() && ibz_wing.size() == frequencies.size());
+        double head_error = 0.0, wing_error = 0.0;
+        for (std::size_t frequency = 0; frequency != frequencies.size(); ++frequency)
+        {
+            for (int row = 0; row != 3; ++row)
+                for (int col = 0; col != 3; ++col)
+                {
+                    head_magnitude = std::max(
+                        head_magnitude,
+                        std::abs(full_head[frequency](row, col) - (row == col ? 1.0 : 0.0)));
+                    head_error = std::max(head_error, std::abs(full_head[frequency](row, col) -
+                                                              ibz_head[frequency](row, col)));
+                }
+            if (test_wing)
+                for (int mu = 0; mu != 2; ++mu)
+                    for (int alpha = 0; alpha != 3; ++alpha)
+                    {
+                        wing_magnitude =
+                            std::max(wing_magnitude, std::abs(full_wing[frequency](mu, alpha)));
+                        wing_error =
+                            std::max(wing_error, std::abs(full_wing[frequency](mu, alpha) -
+                                                          ibz_wing[frequency](mu, alpha)));
+                    }
+        }
+        if (route == InputRoute::StarWeighted)
+            star_error = head_error;
+        else if (route == InputRoute::Uniform)
+            uniform_error = head_error;
+        else
+        {
+            legacy_head_error = head_error;
+            if (test_wing) legacy_wing_error = wing_error;
+            continue;
+        }
+        assert(head_error < 2e-11);
+        if (test_wing) assert(wing_error < 2e-11);
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &head_magnitude, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &wing_magnitude, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &star_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &uniform_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &legacy_head_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &legacy_wing_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (librpa_int::global::mpi_comm_global_h.is_root())
+    {
+        std::cout << "Collinear full-BZ vs star-weighted/uniform IBZ hole: star error " << star_error
+                  << ", uniform error " << uniform_error << ", legacy-scale head error "
+                  << legacy_head_error;
+        if (test_wing) std::cout << ", wing error " << legacy_wing_error;
+        std::cout << "; nonzero head " << head_magnitude;
+        if (test_wing) std::cout << "; nonzero wing " << wing_magnitude;
+        std::cout << std::endl;
+    }
+    assert(head_magnitude > 1e-6);
+    if (test_wing) assert(wing_magnitude > 1e-4);
+    // The old uniform member scale must visibly change both tensors, otherwise
+    // this test would pass without exercising the star-weighted branch.
+    assert(legacy_head_error > 1e-3);
+    if (test_wing) assert(legacy_wing_error > 1e-3);
+}
+
 void test_headwing_direct_full_bz_velocity_selects_kstar_member()
 {
     librpa_int::velocity_matrix_t velocity_full;
@@ -5299,6 +5575,7 @@ int main(int argc, char *argv[])
         test_headwing_velocity_restore_uses_inverse_spatial_route();
         test_ibz_soc_wfc_velocity_matches_nonorthogonal_ao_oracle();
         test_ibz_soc_headwing_matches_complete_complex_bz(blacs_h);
+        test_ibz_collinear_star_weighted_headwing_matches_complete_bz(blacs_h);
         test_headwing_direct_full_bz_velocity_selects_kstar_member();
         test_headwing_direct_full_bz_wfc_selects_same_kstar_member();
         test_headwing_direct_full_bz_wfc_local_block(blacs_h);

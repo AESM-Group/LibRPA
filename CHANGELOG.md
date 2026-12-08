@@ -95,6 +95,7 @@
 
 ### Fixed
 
+- Fixed the k-star weight of collinear occupations in the native symmetry-reduced analytic head/wing path, present in v0.9.0. When the mean field came from native ABACUS with spatial symmetry and `nspin = 2`, the IBZ occupations carry the k-star multiplicity, but the head and wing applied a uniform per-point weight instead. Contributions of stars larger (smaller) than the grid average were over (under) weighted. In an 8x8x8 rocksalt MgO G0W0 band calculation this shifted the gap by about 57 meV (7.1695 eV against 7.2271 eV with symmetry off; 7.2262 eV after the fix, 0.9 meV). SOC and uniform-occupation inputs (PyATB bundle, FHI-aims) are unchanged.
 - Fixed mixed matrix layouts in the dense LAPACK screened-interaction path (`use_scalapack_gw_wc = false`), present in v0.5.0 through v0.9.0. The mismatch caused an assertion failure and could give incorrect complex screened interactions when assertions were disabled. The numerical error depends on the input ([#66](https://github.com/AESM-Group/LibRPA/issues/66)).
 - Ignored Git metadata (`.git` file or directory) at the root of a user-supplied source path when computing third-party tree hashes. A submodule or clone at the pinned commit now has status `pinned` and not `unpinned`. Overlay copies leave out the root `.git`, so patching works for a submodule.
 - Detected parent greenX targets automatically, avoiding duplicate targets.
