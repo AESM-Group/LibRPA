@@ -1,0 +1,211 @@
+# Analytic head and wing of the dielectric matrix
+
+The head and the wing are the blocks of the symmetrized dielectric matrix that
+carry the $\mathbf G=\mathbf G'=0$ index. The Coulomb kernel diverges as
+$4\pi/(\Omega q^2)$ at $\mathbf q\to0$, so neither block follows from the
+auxiliary coefficients of the response on a regular $\mathbf q$ grid; LibRPA
+replaces them by the analytic limits built from band velocities. This note
+covers `replace_w_head = true` in three dimensions
+(`use_2d_dielectric = false`): the head for `option_dielect_func` 3, 4 and 53,
+the wing for 3 and 53, the discretized sums in `cal_head` and `cal_wing_mu`,
+and the occupation normalization these sums need when the k list is symmetry
+reduced. The body blocks and the inversion of the assembled matrix are in
+[the screened-interaction note](correlation_screened_coulomb.md).
+
+| Symbol | Definition |
+| :--- | :--- |
+| $\psi_{n\mathbf k s}$ | Bloch state of band $n$, spin channel $s$ |
+| $\epsilon_{n\mathbf k}$ | band energy |
+| $\Delta_{mn}(\mathbf k)=\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$ | transition energy, $m$ empty, $n$ occupied |
+| $v^{\alpha}_{mn}(\mathbf k)$ | velocity matrix element $\langle\psi_{m\mathbf k}|v^{\alpha}|\psi_{n\mathbf k}\rangle$ |
+| $C^{\mu}_{mn}(\mathbf k)$ | auxiliary coefficient of the transition density $\psi^{*}_{m\mathbf k}\psi_{n\mathbf k}$ |
+| $V_{\mu\nu}(\mathbf q)$ | Coulomb matrix in the auxiliary basis |
+| $\chi^0$, $\tilde\varepsilon$ | independent-particle response and symmetrized dielectric matrix |
+| $f_{n\mathbf k s}$ | occupation of one spin channel, $0\le f\le1$ |
+| $w_{n\mathbf k}$ | stored occupation weight, see [the reduction](#brillouin-zone-reduction) |
+| $N_k$, $n_{\rm ibz}$, $|\star(\mathbf k)|$ | full mesh size, reduced list size, star size |
+| $\Omega$ | primitive cell volume |
+
+$\alpha,\beta$ label Cartesian directions of the head and wing tensors in this
+note; they are not spin or auxiliary labels.
+
+## Head
+
+### Continuum limit
+
+The head is the $\mathbf G=\mathbf G'=0$ block in the long-wavelength limit,
+$\tilde\varepsilon^{\alpha\beta}(i\omega)=\lim_{q\to0}\hat q_{\alpha}\tilde\varepsilon_{00}(\mathbf q,i\omega)\hat q_{\beta}$.
+For a transition $n\mathbf k\to m\mathbf k$ the auxiliary coefficient of the density
+vanishes linearly in $\mathbf q$, because a long-wavelength potential couples
+to the dipole of the transition:
+
+$$
+D^{\mu}_{mn}(\mathbf k,\mathbf q)
+=i\,\mathbf q\cdot\boldsymbol\xi_{mn}(\mathbf k)+O(q^2),
+\qquad
+\boldsymbol\xi_{mn}(\mathbf k)=\frac{\mathbf v_{mn}(\mathbf k)}
+{\Delta_{mn}(\mathbf k)} .
+$$
+
+Inserting this into the response
+[of the conventional RPA](../rpa/conventional.md#response) keeps a factor
+$q^2$ in $\hat q_{\alpha}\chi^0_{00}(\mathbf q,i\omega)\hat q_{\beta}$, which
+cancels the $1/q^2$ of $V_{00}(\mathbf q)=4\pi/(\Omega q^2)$ in
+$\tilde\varepsilon=I-V^{1/2}\chi^0V^{1/2}$. With normalized k weights
+$w_{\mathbf k}=1/N_k$ the head becomes
+
+$$
+\tilde\varepsilon^{\alpha\beta}(i\omega)=\delta_{\alpha\beta}
++\frac{4\pi}{\Omega}\sum_{s}\sum_{n}\sum_{m}\sum_{\mathbf k}w_{\mathbf k}
+\frac{\left(f_{n\mathbf k s}-f_{m\mathbf k s}\right)
+2\Delta_{mn}(\mathbf k)\,\xi^{\alpha}_{mn}(\mathbf k)\xi^{\beta}_{nm}(\mathbf k)}
+{\Delta^2_{mn}(\mathbf k)+\omega^2},
+$$
+
+where $n$ runs over occupied and $m$ over empty states of the reference. The
+sign is the one required by a negative-semidefinite $\chi^0$: the correction is
+positive along any direction and $\tilde\varepsilon\succeq I$. The two
+frequency directions of the response pair produce the factor two in the
+numerator; it is not a spin degeneracy.
+
+### Implemented form
+
+`cal_head` reads the velocity matrix elements instead of $\boldsymbol\xi$ and
+uses $\xi=v/\Delta$:
+
+$$
+\tilde\varepsilon^{\alpha\beta}(i\omega)=\delta_{\alpha\beta}
++\frac{4\pi}{\Omega}\sum_{s}\sum_{n}\sum_{m}\sum_{\mathbf k}w_{\mathbf k}
+\frac{\left(f_{n\mathbf k s}-f_{m\mathbf k s}\right)
+2\,v^{\alpha}_{mn}(\mathbf k)v^{\beta}_{nm}(\mathbf k)}
+{\Delta_{mn}(\mathbf k)\left[\Delta^2_{mn}(\mathbf k)+\omega^2\right]} .
+$$
+
+The code forms $e_{\rm gap}=\epsilon_{n\mathbf k}-\epsilon_{m\mathbf k}=-\Delta_{mn}$
+and accumulates `head -= tmp`; the two negative signs cancel, so the stored block
+has the plus sign above. `cal_factor("head")` supplies
+$4\pi/\Omega$. The occupation difference is `headwing_transition_weight`,
+$(w_n-w_m)n_{\rm spin}/2$ for collinear states and $w_n-w_m$ for spinors,
+where $w$ is the stored weight and already carries the doubled occupation of
+the spin-degenerate case; `headwing_spin_prefactor`, $2/n_{\rm spin}$ or $1$,
+restores the missing spin partner of a non-polarized reference. For a fully
+occupied valence band the product of the accumulated sum and
+`headwing_spin_prefactor` is $4/N_k$ for both $n_{\rm spin}=1$ and
+$n_{\rm spin}=2$, which is the two spin channels of the equation above times
+$2/N_k$; a spinor transition carries $2/N_k$ because it is not spin degenerate.
+The sum $\sum_s$ in the equation therefore always runs over the two spin
+channels of the physical system: a non-polarized mean field stores one channel,
+and $2/n_{\rm spin}$ supplies the second.
+
+The spatial symmetry leaves $\Delta_{mn}$ invariant and rotates
+$\mathbf v_{mn}$ together with the Cartesian labels, so
+$v^{\alpha}_{mn}v^{\beta}_{nm}$ at a star member is the rotated tensor of the
+representative.
+
+## Wing
+
+The wing carries one auxiliary index and one $\mathbf G=0$ index, diverges as
+$1/q$, and is stored for every $\mu$ and Cartesian direction. Its two time
+orderings are accumulated separately,
+
+$$
+\tilde\varepsilon^{\alpha}_{\mu0}(i\omega)
+=-2\sqrt{\frac{4\pi}{\Omega}}\sum_{s}\sum_{n,m}\sum_{\mathbf k}
+\frac{w_{\mathbf k}}{\Delta^2_{mn}(\mathbf k)+\omega^2}
+\left[
+f_{n\mathbf k s}\left(1-f_{m\mathbf k s}\right)
+\overline{C^{\mu}_{mn}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)}
+-f_{m\mathbf k s}\left(1-f_{n\mathbf k s}\right)
+C^{\mu}_{mn}(\mathbf k)\,v^{\alpha}_{mn}(\mathbf k)
+\right],
+$$
+
+with the Pauli factors of the forward and reverse transition. For a filled
+valence band and an empty conduction band the reverse ordering vanishes
+identically, so the bracket is $\overline{C^{\mu}_{mn}v^{\alpha}_{mn}}$ with the
+full weight; partial occupations keep both orderings and their difference is
+the Pauli-blocked occupation difference.
+
+The prefactor $2\sqrt{4\pi/\Omega}$ is the mixed-block analogue of
+$4\pi/\Omega$: it carries one power of the $\mathbf G=0$ Coulomb normalization
+instead of two, and `wing_mu_to_lambda` later contracts the block with the
+$\sqrt V$ eigenbasis of the retained channels.
+
+`cal_wing_mu` forms both Pauli factors from the member occupations
+$f=s\,w_{n\mathbf k}n_{\rm spin}N_k/2$, where $s$ is the per-member scale of
+the next section. A filled band must give $f=1$ there; otherwise the reverse
+ordering does not vanish and the wing receives spurious weight.
+
+## Brillouin-zone reduction
+
+Both sums run over the full mesh. On a symmetry-reduced k list they are
+evaluated as
+
+$$
+\sum_{\mathbf k\in{\rm BZ}}g(\mathbf k)
+=\sum_{\mathbf k\in{\rm IBZ}}\sum_{\mathbf k_m\in\star(\mathbf k)}g(\mathbf k_m),
+\qquad
+\sum_{\mathbf k\in{\rm IBZ}}|\star(\mathbf k)|=N_k ,
+$$
+
+with the BZ weight $1/N_k$ attached to every member.
+
+The occupations stored by the reader do not have that normalization. For a
+symmetry-reduced producer output the occupation column carries the star
+multiplicity, so that its mean over the reduced list is the physical
+occupation: $\mathrm{occ}_{n\mathbf k}=2|\star(\mathbf k)|n_{\rm ibz}/N_k$ for
+a filled band, one half of it per spin channel in a spin-polarized mean field.
+The reader divides by the number of stored k points, so the spin-summed weight
+is
+
+$$
+w_{n\mathbf k}=\frac{2|\star(\mathbf k)|}{N_k}
+\quad\text{instead of}\quad \frac{2}{N_k},
+$$
+
+Each member may therefore take only $1/|\star(\mathbf k)|$ of the
+representative's weight,
+
+$$
+s=\frac{1}{|\star(\mathbf k)|},
+\qquad
+s\,w_{n\mathbf k}=\frac{2}{N_k},
+\qquad
+\sum_{\mathbf k_m\in\star}s\,w_{n\mathbf k}=w_{n\mathbf k},
+$$
+
+and the star total equals the stored weight, which sums to two over the reduced
+list. Rescaling by $n_{\rm ibz}/N_k$ instead would apply a second,
+star-dependent factor, and the star total would come out as
+$|\star(\mathbf k)|n_{\rm ibz}/N_k$ of its correct value: below one at
+$\Gamma$, where the star is a single point ($29/512$ for an $8\times8\times8$
+mesh of a cubic cell with $n_{\rm ibz}=29$), and above one at general points
+where the star is large ($48\times29/512$ for a star of 48).
+`cal_head_symmetric` and `cal_wing_symmetric` use $1/|\star|$ in the collinear
+case.
+
+The reduced loop runs only when the star table belongs to the active k list and
+its member count exceeds the list size (`can_sym` in `cal_head`); if the
+symmetry restore cannot be built, the code falls back to the full-BZ loop.
+Then $s=1$ and $w$ already equals $2/N_k$; a k list that is itself the full
+Brillouin zone reaches the same sum without any rescaling.
+
+## Occupation normalization of the spinor route
+
+The SOC route rewrites its own copy of the occupations before the head and wing
+are built (`normalize_ibz_star_weighted_occupations`,
+`scale = N_k/(n_{\rm ibz}|\star|)`), so its stored weight becomes
+$w=1/n_{\rm ibz}$ and the plain rescaling $n_{\rm ibz}/N_k$ is exactly the
+per-member $1/N_k$. The collinear route has no such conversion: its weights keep
+the star multiplicity and must use $1/|\star|$. Both routes therefore give
+$1/N_k$ per member for a filled band, twice that when the transition is spin
+degenerate, and the two reductions are not interchangeable.
+
+## What to check
+
+The reduced sum must reproduce the full-BZ sum term by term, not only in
+total. `cal_head_symmetric` prints the head at $\omega=0$ of every member
+(`print_head_k_contribution`), and the same per-k accumulation exists in the
+full-BZ loop, so the two routes can be compared member by member. A comparison
+that reuses the reduced factor on both sides cannot detect a wrong occupation
+normalization.
