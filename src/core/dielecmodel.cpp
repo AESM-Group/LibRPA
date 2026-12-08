@@ -1904,10 +1904,13 @@ void diele_func::cal_head_symmetric()
     const auto member_targets =
         librpa_int::build_symmetry_kstar_member_kfrac_targets(ctx, pbc_);
 
-    // The reader stores IBZ occupations already carrying the k-star multiplicity
-    // (2*|star|/n_kpoints_bz), so every star member may take only 1/|star| of its
-    // representative's weight. Rescaling by nk/n_kpoints_bz would apply a second,
-    // |star|-dependent factor and destroy the equivalence with the full-BZ head.
+    // Two storage conventions share this loop. Native ABACUS band_out carries the
+    // k-star multiplicity in the IBZ occupation (2*|star|/N_k per point), so every
+    // star member may take only 1/|star| of its representative's weight. Uniform
+    // inputs (PyATB bundle, FHI-aims) store the plain occupation, so the active-grid
+    // rescaling nk/n_kpoints_bz already gives each member the physical BZ weight.
+    // The SOC route normalizes its occupations to f/N_IBZ beforehand and keeps the
+    // active-grid rescaling in both conventions.
     const std::size_t n_kpoints_bz = ctx.count_kstar_members();
     const double bz_weight_scale = static_cast<double>(nk) / static_cast<double>(n_kpoints_bz);
     const bool use_kblacs = use_matching_kpoint_blacs(nk, kblacs_ctxt_);
@@ -1973,12 +1976,14 @@ void diele_func::cal_head_symmetric()
                     for (int iunocc = 0; iunocc != n_states; iunocc++)
                     {
                         if (iocc >= iunocc) continue;
+                        const double member_scale =
+                            (use_soc || !ibz_occupations_star_weighted)
+                                ? bz_weight_scale
+                                : 1.0 / static_cast<double>(star.members.size());
                         const double factor =
-                            (use_soc ? bz_weight_scale
-                                     : 1.0 / static_cast<double>(star.members.size())) *
-                            headwing_transition_weight(wg(ik_ibz, iocc),
-                                                       wg(ik_ibz, iunocc), n_spin,
-                                                       use_soc);
+                            member_scale * headwing_transition_weight(wg(ik_ibz, iocc),
+                                                                      wg(ik_ibz, iunocc), n_spin,
+                                                                      use_soc);
                         if (factor <= 1.e-8) continue;
 
                         const double egap =
@@ -2619,7 +2624,7 @@ void diele_func::cal_wing_symmetric(const Cs_LRI &Cs_data, double coulomb_eigen_
                             const double egap =
                                 eigenvalues[isp](ik_ibz, iunocc) - eigenvalues[isp](ik_ibz, iocc);
                             const double wg_member_scale =
-                                use_soc_wing
+                                (use_soc_wing || !ibz_occupations_star_weighted)
                                     ? bz_weight_scale_wing
                                     : 1.0 / static_cast<double>(star.members.size());
                             const double wg_occ = wg(ik_ibz, iocc) * wg_member_scale;

@@ -744,6 +744,11 @@ void read_headwing_input(const string &dir_path, bool need_wing,
         pds->p_headwing->configure_strict_2d_coulomb_head(false);
     }
     pds->p_headwing->use_soc = mf.get_n_spinor() > 1;
+    // Native ABACUS band_out stores IBZ occupations carrying the k-star multiplicity;
+    // the PyATB velocity bundle and FHI-aims store the uniform occupation at every point.
+    pds->p_headwing->ibz_occupations_star_weighted =
+        !restore_mf.active && (driver::driver_params.input_preset == "abacus" ||
+                               driver::driver_params.input_preset == "abacus-legacy");
     pds->p_headwing->debug = librpa_int::global::should_output(LIBRPA_VERBOSE_DEBUG);
     // Symmetry-aware head/wing uses the same active k-list as the main LibRPA
     // path: full BZ without symmetry, IBZ with input k-star metadata.

@@ -150,10 +150,12 @@ $$
 
 with the BZ weight $1/N_k$ attached to every member.
 
-The occupations stored by the reader do not have that normalization. For a
-symmetry-reduced producer output the occupation column carries the star
-multiplicity, so that its mean over the reduced list is the physical
-occupation: $\mathrm{occ}_{n\mathbf k}=2|\star(\mathbf k)|n_{\rm ibz}/N_k$ for
+The occupations stored by the reader do not always have that normalization, and
+their convention depends on the producer.
+
+For the native ABACUS output of a symmetry-reduced run the occupation column
+carries the star multiplicity, so that its mean over the reduced list is the
+physical occupation: $\mathrm{occ}_{n\mathbf k}=2|\star(\mathbf k)|n_{\rm ibz}/N_k$ for
 a filled band, one half of it per spin channel in a spin-polarized mean field.
 The reader divides by the number of stored k points, so the spin-summed weight
 is
@@ -181,8 +183,18 @@ $|\star(\mathbf k)|n_{\rm ibz}/N_k$ of its correct value: below one at
 $\Gamma$, where the star is a single point ($29/512$ for an $8\times8\times8$
 mesh of a cubic cell with $n_{\rm ibz}=29$), and above one at general points
 where the star is large ($48\times29/512$ for a star of 48).
-`cal_head_symmetric` and `cal_wing_symmetric` use $1/|\star|$ in the collinear
-case.
+`cal_head_symmetric` and `cal_wing_symmetric` therefore use $1/|\star|$ in the
+collinear case only when the stored occupations carry the star multiplicity,
+selected by `ibz_occupations_star_weighted` and set by the native ABACUS input
+branch.
+
+The PyATB velocity bundle follows the other convention: its `band_out` stores
+the uniform occupation two at every point, and the reader keeps the IBZ
+representatives with the uniform weight $2/n_{\rm ibz}$, with no star
+multiplicity in the column. There the member scale stays the active-grid ratio
+$n_{\rm iz}/N_k$, and each member again receives $2/N_k$; dividing by the star
+size on top of it would undercount every multi-member star. The FHI-aims
+reader, which also stores plain occupations, keeps the same uniform scale.
 
 The reduced loop runs only when the star table belongs to the active k list and
 its member count exceeds the list size (`can_sym` in `cal_head`); if the
@@ -196,10 +208,11 @@ The SOC route rewrites its own copy of the occupations before the head and wing
 are built (`normalize_ibz_star_weighted_occupations`,
 `scale = N_k/(n_{\rm ibz}|\star|)`), so its stored weight becomes
 $w=1/n_{\rm ibz}$ and the plain rescaling $n_{\rm ibz}/N_k$ is exactly the
-per-member $1/N_k$. The collinear route has no such conversion: its weights keep
-the star multiplicity and must use $1/|\star|$. Both routes therefore give
-$1/N_k$ per member for a filled band, twice that when the transition is spin
-degenerate, and the two reductions are not interchangeable.
+per-member $1/N_k$. The collinear route has no such conversion: the native
+ABACUS weights keep the star multiplicity and take the $1/|\star|$ scale, while
+the uniform bundle and aims weights take $n_{\rm iz}/N_k$. All three therefore
+give $1/N_k$ per member for a filled band, twice that when the transition is
+spin degenerate, and the reductions are not interchangeable.
 
 ## What to check
 
