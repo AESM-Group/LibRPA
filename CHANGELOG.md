@@ -104,8 +104,6 @@
 
 ### Fixed
 
-- Corrected k-star reconstruction for complex Bloch phases ([#114](https://github.com/AESM-Group/LibRPA/issues/114)). In v0.9.0 the k-BLACS density and Green function could use the conjugate spatial phase. A two-orbital mirror example gave −0.25 instead of +0.25 for the off-diagonal density at zero translation. In v0.7.0–v0.9.0 scalar time reversal could also leave the spatial phase unconjugated, and atom-dependent phases could be wrong for equivalent IBZ labels. The FHI-aims and ABACUS presets now use `(+1, 0)` together with the corrected return-lattice phase. API callers that copied the old presets should pass `(+1, 0)` for these data. The cRPA window construction requires this convention.
-
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
