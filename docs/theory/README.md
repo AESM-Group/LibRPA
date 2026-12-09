@@ -16,6 +16,7 @@ remain in the built documentation sections.
 ## GW
 
 - [Correlation part of the screened Coulomb interaction](gw/correlation_screened_coulomb.md)
+- [Analytic head and wing of the dielectric matrix](gw/analytical_head_wing.md)
 
 ## RPA
 

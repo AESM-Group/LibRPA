@@ -283,6 +283,12 @@ public:
     // input symmetry context can restore the BZ from the IBZ k-grid, cal_head
     // and cal_wing sum over k-star members instead of the bare IBZ grid.
     bool use_symmetry = false;
+    //! Input IBZ occupations carry the k-star multiplicity (2*|star|/N_k per point).
+    //! Native ABACUS band_out and occupations set through librpa_set_wg_ekb_efermi
+    //! carry it. Uniform-weight inputs (PyATB bundle, FHI-aims) leave it false:
+    //! they store f_i/n_iz, and the active-grid rescaling n_k/n_BZ supplies the
+    //! per-point weight.
+    bool ibz_occupations_star_weighted = false;
     std::map<atom_t, size_t> atom_nw;
     std::map<atom_t, std::array<double, 3>> coord_frac;
     void set_symmetry_context(const SymmetryContext &ctx) { symmetry_context_ = &ctx; }
