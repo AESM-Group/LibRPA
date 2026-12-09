@@ -168,6 +168,13 @@ int main()
             ctx, {layout}, member, blocks, {{0, 22}, {1, 22}}, k_ibz, false, nullptr, &k_bz);
         const auto dense_actual = rotate_symmetry_kspace_matrix(
             ctx, {layout}, member, density_ibz, {{0, 22}, {1, 22}}, k_ibz, false, &k_bz);
+        // For nonmagnetic Si in a real AO basis, D(-k) = D(k)*. Use the
+        // producer's full-grid D(k) below as the reference for the TR partner.
+        const Vector3_Order<double> minus_k = k_bz * -1.0;
+        const auto tr_member = build_symmetry_kspace_operation_member(
+            ctx, 1, true, minus_k, k_ibz, 2);
+        const auto tr_dense = rotate_symmetry_kspace_matrix(
+            ctx, {layout}, tr_member, density_ibz, {{0, 22}, {1, 22}}, k_ibz, false, &minus_k);
         // C_BZ = C_IBZ * rotation, hence D_BZ = rotation^T * D_IBZ * rotation^*.
         // Compare the row-major wave-function route to the independent density too.
         const auto rotation = build_symmetry_kspace_rotation_matrix(
@@ -186,7 +193,7 @@ int main()
         auto automatic_wfc = transpose(automatic_rotation, false) * density_ibz
                              * conj(automatic_rotation);
         if (automatic_member.time_reversal) automatic_wfc = conj(automatic_wfc);
-        double err = 0., dense_err = 0., wfc_err = 0., norm = 0.;
+        double err = 0., dense_err = 0., tr_err = 0., wfc_err = 0., norm = 0.;
         double auto_err = 0., auto_dense_err = 0., auto_wfc_err = 0.;
         for (int i = 0; i < 44; ++i)
             for (int j = 0; j < 44; ++j)
@@ -200,6 +207,7 @@ int main()
                 std::complex<double> ref{re, im};
                 err += std::norm(actual.at(i / 22).at(j / 22)(i % 22, j % 22) - ref);
                 dense_err += std::norm(dense_actual(i, j) - ref);
+                tr_err += std::norm(tr_dense(i, j) - std::conj(ref));
                 wfc_err += std::norm(wfc_density(i, j) - ref);
                 auto_err += std::norm(automatic_actual.at(i / 22).at(j / 22)(i % 22, j % 22) - ref);
                 auto_dense_err += std::norm(automatic_dense(i, j) - ref);
@@ -213,10 +221,12 @@ int main()
         }
         const double relative = std::sqrt(err / norm);
         const double dense_relative = std::sqrt(dense_err / norm);
+        const double tr_relative = std::sqrt(tr_err / norm);
         const double wfc_relative = std::sqrt(wfc_err / norm);
         std::cout << "case " << c << " block_relative_error " << relative
                   << " dense_relative_error " << dense_relative << " wfc_relative_error "
-                  << wfc_relative << std::endl;
+                  << wfc_relative << " tr_dense_relative_error " << tr_relative << std::endl;
+        failed |= !std::isfinite(tr_relative) || tr_relative > 1e-3;
         failed |= !std::isfinite(relative) || relative > 1e-3 || !std::isfinite(dense_relative) ||
                   dense_relative > 1e-3 || !std::isfinite(wfc_relative) || wfc_relative > 1e-3;
         const double auto_relative = std::sqrt(auto_err / norm);

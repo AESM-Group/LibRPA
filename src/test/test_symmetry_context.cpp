@@ -1226,6 +1226,50 @@ void test_equivalent_kpoint_gauge_respects_bloch_atom_phase_convention()
     assert(std::abs(std::conj(before_conjugation(0, 0)) + 1.0) < 1e-12);
 }
 
+void test_glide_phase_with_equivalent_kpoint_labels()
+{
+    // (x,y,z) -> (x+1/2,-y,z) exchanges the two s orbitals. Only atom 1
+    // crosses the cell boundary, so the return translations are 0 and +a.
+    SymmetryContext ctx;
+    Matrix3 lattice;
+    lattice.Identity();
+    ctx.set_crystal_structure(lattice, lattice, {{0, 0}, {1, 0}},
+                              {{0, {0.125, 0., 0.}}, {1, {0.625, 0., 0.}}});
+    ctx.basis_convention = {1, 1, LIBRPA_ANGULAR_ORDER_NATURAL,
+                            LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M};
+    const SymmetryOperation glide{Matrix3(1, 0, 0, 0, -1, 0, 0, 0, 1), {0.5, 0., 0.}};
+    ctx.rspace_operations = {SpaceGroupSymOp::IDENTITY, glide};
+    const Vector3_Order<double> K{0.25, 0.125, 0.}, k{0.25, -0.125, 0.};
+    const Vector3_Order<double> G{1., 0., 0.};
+    const auto member = build_symmetry_kspace_operation_member(ctx, 1, false, k, K, 0);
+    SpeciesBasisLayout layout;
+    layout.set({0});
+    const std::map<atom_t, size_t> atom_nw{{0, 1}, {1, 1}};
+
+    // In units of 2 pi the phases are (5/8 - 1/8)/4 and (1 + 1/8 - 5/8)/4.
+    const auto phase = std::polar(1.0, TWO_PI / 8);
+    const auto rotation = build_symmetry_kspace_rotation_matrix(ctx, {layout}, member, atom_nw, K);
+    assert(std::abs(rotation(1, 0) - phase) < 1e-12);
+    assert(std::abs(rotation(0, 1) - phase) < 1e-12);
+
+    // K+G adds the row atom's coordinate to the exponent: 3/4 and 1/4.
+    const auto source = build_symmetry_kspace_rotation_matrix(ctx, {layout}, member, atom_nw, K + G);
+    assert(std::abs(source(1, 0) - std::complex<double>(0., -1.)) < 1e-12);
+    assert(std::abs(source(0, 1) - std::complex<double>(0., 1.)) < 1e-12);
+
+    // k+G subtracts the column atom's coordinate: 0 and -1/2.
+    // The operator transform stores these same blocks in transposed positions.
+    const Vector3_Order<double> target_k = k + G;
+    const auto target = build_symmetry_kspace_rotation_matrix(
+        ctx, {layout}, member, atom_nw, K, false, &target_k);
+    const auto op = build_symmetry_kspace_operator_transform_matrix(
+        ctx, {layout}, member, atom_nw, K, false, &target_k);
+    assert(std::abs(target(1, 0) - 1.) < 1e-12);
+    assert(std::abs(target(0, 1) + 1.) < 1e-12);
+    assert(std::abs(op(0, 1) - 1.) < 1e-12);
+    assert(std::abs(op(1, 0) + 1.) < 1e-12);
+}
+
 void test_mgo_dense_kspace_rotation_matches_atom_block_rotation()
 {
     PeriodicBoundaryData pbc;
@@ -3066,6 +3110,7 @@ int main()
     test_dense_kspace_rotation_matrix_orders_atom_swap_blocks();
     test_dense_operator_rotation_matches_atom_blocks_for_asymmetric_swap_phases();
     test_equivalent_kpoint_gauge_respects_bloch_atom_phase_convention();
+    test_glide_phase_with_equivalent_kpoint_labels();
     test_mgo_dense_kspace_rotation_matches_atom_block_rotation();
     test_mgo_k333_irreducible_sector_matches_single();
     test_rspace_sector_star_member_isym_maps_full_to_ir_r();

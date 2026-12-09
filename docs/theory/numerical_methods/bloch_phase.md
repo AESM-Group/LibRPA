@@ -85,3 +85,21 @@ spatial operation and any time reversal, then multiply the result on atom
 $i$ by $Q_i(\mathbf k_{\rm out}-\mathbf k)$. When the target factor is
 included in $M$ before time reversal, it enters conjugated. Both factors
 are unity for $b=0$.
+
+## Impact on earlier results
+
+In v0.9.0 the k-BLACS reconstruction of densities and Green functions
+could conjugate the wrong rotation block when the Bloch phases were
+complex. In the [two-orbital mirror example in issue #114](https://github.com/AESM-Group/LibRPA/issues/114),
+k-BLACS gave $D_{01}(\mathbf 0)=-0.25$. The corrected result, $+0.25$,
+agrees with the explicit full-BZ sum.
+
+In v0.7.0 through v0.9.0, scalar time reversal in the head/wing code
+conjugated only the input coefficients. This left complex spatial phases
+unchanged. For $b\ne 0$, reconstruction could also omit the phase from
+an equivalent input IBZ label.
+
+For FHI-aims and ABACUS data, use `(+1, 0)` with the corrected
+return-lattice phase. API callers that copied the old `(-1, 0)` preset
+should change the sign and keep the original coefficients. The cRPA
+window builder requires `(+1, 0)`.
