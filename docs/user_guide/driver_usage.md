@@ -89,7 +89,8 @@ prefix_coul_full = coulomb_mat_alt
 prefix_coul_cut = coulomb_cut_alt
 ```
 
-If `stru_out` contains symmetry operations, the driver builds a symmetry context from
+If `stru_out` contains symmetry operations, the driver builds a
+[symmetry context](../theory/symmetry.md) from
 the structure, basis metadata, and k-point grids. Runtime `use_symmetry_*` switches
 then decide whether calculation paths use that context.
 

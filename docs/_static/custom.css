@@ -22,9 +22,27 @@
     white-space: nowrap;
 }
 
+/* Wrap definitions and align the symbol columns across the notation tables. */
+#notation .pst-scrollable-table-container {
+    overflow-x: auto;
+}
+
+#notation table {
+    white-space: normal;
+}
+
+#notation th:first-child {
+    width: 25%;
+}
+
 /* Default alignment for documentation table cells. */
 .bd-content table th,
 .bd-content table td {
     /* text-align: left; */
     vertical-align: middle;
+}
+
+/* The preceding paragraph already supplies the space above the equation. */
+.bd-article p + div.math > mjx-container[display="true"] {
+    margin-block: 0 1rem;
 }
