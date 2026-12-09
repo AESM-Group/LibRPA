@@ -1,0 +1,41 @@
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,helvet}
+\definecolor{ink}{HTML}{20384C}
+\definecolor{orbital}{HTML}{005F94}
+\definecolor{auxiliary}{HTML}{A73F0E}
+\begin{document}
+\begin{tikzpicture}[text=ink,font=\sffamily\large,
+  title/.style={font=\sffamily\bfseries\large},
+  vertex/.style={circle,draw=ink,fill=white,line width=.9pt,
+                 minimum size=1.12cm,inner sep=1pt},
+  orbital/.style={draw=orbital,line width=1.4pt},
+  auxiliary/.style={draw=auxiliary,line width=1.4pt,dash pattern=on 5pt off 2pt},
+  label/.style={fill=white,inner sep=2.5pt}]
+  \node[title] at (0,2.35) {Exchange $\Sigma^{\mathrm x}_{ab}$};
+  \draw[orbital] (-3.05,0) -- (3.05,0);
+  \node[left,orbital!100] at (-3.05,0) {$a$};
+  \node[right,orbital!100] at (3.05,0) {$b$};
+  \draw[auxiliary] (-1.83,0) -- (-1.83,1.24) -- (1.83,1.24) -- (1.83,0);
+  \node[label,text=auxiliary] at (0,1.24) {$V^{\mathrm x}_{\mu\nu}$};
+  \node[label,text=orbital] at (0,0) {$D_{cd}$};
+  \node[vertex] at (-1.83,0) {$C^\mu_{ac}$};
+  \node[vertex] at (1.83,0) {$C^\nu_{bd}$};
+  \draw[ink!20] (3.82,-1.02) -- (3.82,2.65);
+  \begin{scope}[xshift=7.64cm]
+    \node[title] at (0,2.35) {Response $\chi_{0,\mu\nu}(\tau)$};
+    \draw[auxiliary] (-3.05,.42) -- (-1.83,.42) (1.83,.42) -- (3.05,.42);
+    \node[left,text=auxiliary] at (-3.05,.42) {$\mu$};
+    \node[right,text=auxiliary] at (3.05,.42) {$\nu$};
+    \draw[orbital] (-1.83,.42) -- (-1.83,1.24) -- (1.83,1.24) -- (1.83,.42)
+      -- (1.83,-.4) -- (-1.83,-.4) -- cycle;
+    \node[label,text=orbital] at (0,1.24) {$G^0_{ac}(\tau)$};
+    \node[label,text=orbital] at (0,-.4) {$G^0_{db}(-\tau)$};
+    \node[vertex] at (-1.83,.42) {$C^\mu_{ab}$};
+    \node[vertex] at (1.83,.42) {$C^\nu_{cd}$};
+  \end{scope}
+  \draw[orbital] (.33,-1.45) -- (1.18,-1.45);
+  \node[right,font=\sffamily] at (1.25,-1.45) {Orbital indices};
+  \draw[auxiliary] (4.1,-1.45) -- (4.95,-1.45);
+  \node[right,font=\sffamily] at (5.02,-1.45) {Auxiliary indices};
+\end{tikzpicture}
+\end{document}

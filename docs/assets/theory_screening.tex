@@ -1,0 +1,40 @@
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,helvet}
+\usetikzlibrary{arrows.meta}
+\definecolor{ink}{HTML}{20384C}
+\definecolor{head}{HTML}{FAD8BE}
+\definecolor{wing}{HTML}{C7E6E1}
+\definecolor{body}{HTML}{DAE6F4}
+\begin{document}
+\begin{tikzpicture}[text=ink,font=\sffamily\large,
+  title/.style={font=\sffamily\bfseries\large},
+  region/.style={align=center,inner sep=0pt},
+  separator/.style={draw=ink!60,line width=.55pt}]
+  % Index 0 is the macroscopic mode. The remaining indices form the body.
+  \foreach \x in {0,9.3} {
+    \begin{scope}[xshift=\x cm]
+      \fill[head] (0,2.25) rectangle (2,3.85);
+      \fill[wing] (2,2.25) rectangle (5.85,3.85);
+      \fill[wing] (0,0) rectangle (2,2.25);
+      \fill[body] (2,0) rectangle (5.85,2.25);
+      \draw[separator] (2,0) -- (2,3.85) (0,2.25) -- (5.85,2.25);
+      \draw[ink,line width=.8pt] (0,0) rectangle (5.85,3.85);
+    \end{scope}
+  }
+  \node[title] at (2.925,4.45) {Density response $\chi_0$};
+  \node[region] at (1,3.05) {Head\\[3pt]$O(q^2)$};
+  \node[region] at (3.925,3.05) {Wing\\[3pt]$O(q)$};
+  \node[region] at (1,1.125) {Wing\\[3pt]$O(q)$};
+  \node[region] at (3.925,1.125) {Body\\[3pt]$O(1)$};
+  \draw[ink,line width=1.1pt,-{Stealth[length=2.6mm]}] (6.2,1.925) -- (8.95,1.925);
+  \node at (7.575,2.42) {$I-V^{1/2}\chi_0 V^{1/2}$};
+  \node at (7.575,1.38) {$\sqrt{V_{00}}\propto 1/q$};
+  \begin{scope}[xshift=9.3cm]
+    \node[title] at (2.925,4.45) {Dielectric matrix $\tilde{\varepsilon}$};
+    \node[region] at (1,3.05) {$h(\hat{\mathbf q})$\\[3pt]$O(1)$};
+    \node[region] at (3.925,3.05) {$\mathbf w^\dagger(\hat{\mathbf q})$\\[3pt]$O(1)$};
+    \node[region] at (1,1.125) {$\mathbf w(\hat{\mathbf q})$\\[3pt]$O(1)$};
+    \node[region] at (3.925,1.125) {$\mathcal B$\\[3pt]$O(1)$};
+  \end{scope}
+\end{tikzpicture}
+\end{document}

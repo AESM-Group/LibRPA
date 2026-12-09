@@ -2,9 +2,8 @@
 
 The conventional method computes the response by a direct sum over band
 transitions at each frequency. It is available for `task = rpa`. Use it to check
-the space-time method, or to calculate on a grid without time nodes. The
-equations and the cost are in `docs/theory/rpa/conventional.md` in the source
-tree.
+the space-time method, or to calculate on a grid without time nodes. See the
+[derivation and computational cost](../theory/rpa.md#conventional-k-space-method).
 
 ## Input
 

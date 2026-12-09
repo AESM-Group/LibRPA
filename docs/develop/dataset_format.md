@@ -590,6 +590,23 @@ The 3 float numbers stand for the occupation number, the energy in Hartree unit 
 unit, respectively.
 For spin-unpolarized calculation, `f_n` is a number from 0 to 2, otherwise it is from 0 to 1.
 
+**Occupation weights on reduced meshes.** When the SCF k list is symmetry-reduced,
+the occupation column can follow one of two conventions. The native ABACUS
+output of a symmetry-reduced run stores the star multiplicity, so a filled band
+has $\mathrm{occ}_{n\mathbf k}=2|\star(\mathbf k)|n_{\rm ibz}/N_k$, one half of
+it per spin channel in a spin-polarized mean field; the mean over the reduced
+list is then the physical occupation. The PyATB velocity bundle and the
+FHI-aims reader store plain occupations, two at every point for a filled band,
+with no star multiplicity in the column. LibRPA divides by the number of stored
+k points, so the two conventions give different stored weights. For the first
+convention the per-member scale is $1/|\star(\mathbf k)|$; for the second it is
+the active-grid ratio $n_{\rm ibz}/N_k$. Both give $2/N_k$ per member for a
+filled band. The spinor route normalizes its own copy to $w=1/n_{\rm ibz}$
+before the head and wing are built, so the plain rescaling $n_{\rm ibz}/N_k$ is
+exact there. These conventions are consumed by the
+[BZ reduction](../theory/screened_interaction.md#brillouin-zone-reduction) of
+the head and wing.
+
 (ks-eigenvector-scf)=
 ## `KS_eigenvector*`
 These files contain the wave functions (eigenvectors) from the starting-point calculation expanded by orbital basis.

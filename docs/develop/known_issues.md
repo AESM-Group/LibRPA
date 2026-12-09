@@ -11,7 +11,7 @@ interface does not yet have a Fortran wrapper. See [API usage](../user_guide/api
 
 ### `nan` in GW output
 
-`nan` values in the `sigc` output indicate that the quasi-particle equation (QPE) solver was unable to find a stable solution.
+`nan` values in the `sigc` output indicate that the quasiparticle equation (QPE) solver was unable to find a stable solution.
 This issue is occasionally encountered for unoccupied states far above the Fermi level (typically beyond 20 eV).
 
 When such cases occur only sporadically and not at consecutive k-points, they usually have little effect on the visual appearance of a plotted band structure, and may be ignored for plotting purposes.
