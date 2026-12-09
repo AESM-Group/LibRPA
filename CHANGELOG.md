@@ -104,7 +104,6 @@
 
 ### Fixed
 
-- Fixed the k-star weight of collinear occupations in the native symmetry-reduced analytic head/wing path, present in v0.9.0. When the mean field came from native ABACUS with spatial symmetry and `nspin = 2`, the IBZ occupations carry the k-star multiplicity, but the head and wing applied a uniform per-point weight instead. Contributions of stars larger (smaller) than the grid average were over (under) weighted. In an 8x8x8 rocksalt MgO G0W0 band calculation this shifted the gap by about 57 meV (7.1695 eV against 7.2271 eV with symmetry off; 7.2262 eV after the fix, 0.9 meV). SOC and uniform-occupation inputs (PyATB bundle, FHI-aims) are unchanged.
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky

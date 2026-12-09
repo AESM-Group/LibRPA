@@ -41,20 +41,30 @@ $$
 =\lim_{\mathbf q\to0}\tilde\varepsilon_{00}(\mathbf q,i\omega),
 $$
 
-so the tensor is fixed by taking the limit along three independent directions;
-one direction alone gives only its projection. For a transition
-$n\mathbf k\to m\mathbf k$ the $\mathbf G=0$ matrix element of the density
-vanishes at $\mathbf q=0$ by orthogonality of the Bloch states and is linear in
-$\mathbf q$, because a long-wavelength potential couples to the dipole of the
-transition:
+so a directional limit gives only the projection of the tensor along that
+direction. Reconstructing the full tensor from directional limits would need
+several of them; `cal_head` instead builds all nine components directly from
+the velocity sum below. For a transition $n\mathbf k\to m\mathbf k$ the
+$\mathbf G=0$ matrix element of the density vanishes at $\mathbf q=0$ by
+orthogonality of the Bloch states and is linear in $\mathbf q$, because a
+long-wavelength potential couples to the dipole of the transition:
 
 $$
-\langle\psi_{m\mathbf k}|e^{-i\mathbf q\cdot\mathbf r}|\psi_{n\mathbf k}\rangle
-=i\,\mathbf q\cdot\boldsymbol\xi_{mn}(\mathbf k)+O(q^2),
+\langle\psi_{m\mathbf k}|e^{-i\mathbf q\cdot\mathbf r}|\psi_{n,\mathbf k+\mathbf q}\rangle
+=\langle u_{m\mathbf k}|u_{n,\mathbf k+\mathbf q}\rangle
+=-\,\mathbf q\cdot\boldsymbol\xi_{mn}(\mathbf k)+O(q^2),
 \qquad
 \boldsymbol\xi_{mn}(\mathbf k)=\frac{\mathbf v_{mn}(\mathbf k)}
-{\Delta_{mn}(\mathbf k)} .
+{\Delta_{mn}(\mathbf k)},
 $$
+
+with $\mathbf v_{mn}(\mathbf k)=\langle u_{m\mathbf k}|
+\partial_{\mathbf k}H_{\mathbf k}|u_{n\mathbf k}\rangle$ in atomic units and
+$u_{n\mathbf k}$ the cell-periodic part of the Bloch state. The
+operator $e^{-i\mathbf q\cdot\mathbf r}$ connects Bloch states whose momenta
+differ by $\mathbf q$; a matrix element with the same $\mathbf k$ on both sides
+would vanish identically for $\mathbf q\ne0$ instead of being linear in
+$\mathbf q$.
 
 The auxiliary coefficients $C^{\mu}_{mn}(\mathbf k)$ of the product density stay
 finite at $\mathbf q=0$; the linear $\mathbf q$ sits in the $\mathbf G=0$
@@ -119,11 +129,16 @@ representative.
 
 ## Wing
 
-The wing carries one auxiliary index and one $\mathbf G=0$ index, diverges as
-$1/q$, and is stored for every $\mu$ and Cartesian direction. The stored block
-is the finite coefficient of that divergence: with
-$\tilde\varepsilon_{\mu0}(\mathbf q,i\omega)\to\hat q_{\alpha}\tilde\varepsilon^{\alpha}_{\mu0}(i\omega)/q$,
-the divergent Coulomb factor is stripped off and only the direction survives.
+The wing carries one auxiliary index and one $\mathbf G=0$ index and is stored
+for every $\mu$ and Cartesian direction. The stored block is finite. In
+$\tilde\varepsilon=I-\sqrt V\chi^0\sqrt V$ the only divergent factor of the
+$(\mu,0)$ element is $\sqrt{V_{00}}=\sqrt{4\pi/\Omega}/q$, and it multiplies
+the $\mathbf q$-linear $\mathbf G=0$ response $\chi^0_{\mu0}$, the same dipole
+matrix element as in the head, so the product stays finite. The limit
+$\tilde\varepsilon_{\mu0}(\mathbf q,i\omega)\to
+\hat q_{\alpha}\tilde\varepsilon^{\alpha}_{\mu0}(i\omega)$ therefore defines a
+finite tensor $\tilde\varepsilon^{\alpha}_{\mu0}$, which the code stores
+without the body Coulomb factor of the auxiliary index.
 The code reads the transformed coefficient with the occupied band as the first
 index and the empty band as the second,
 $c^{\mu}_{nm}(\mathbf k)=C^{\mu}_{nm}(\mathbf k)$, the row and column of the
@@ -211,8 +226,8 @@ where the star is large ($48\times29/512$ for a star of 48).
 `cal_head_symmetric` and `cal_wing_symmetric` therefore use $1/|\star|$ in the
 collinear case only when the stored occupations carry the star multiplicity,
 selected by `ibz_occupations_star_weighted`. The native ABACUS input branch and
-the public head/wing builder, whose occupations follow the
-`librpa_set_velocity_matrix_packed` contract, set it; the uniform bundle and the
+the public head/wing builder, whose occupations are set through
+`librpa_set_wg_ekb_efermi`, set it; the uniform bundle and the
 FHI-aims reader leave it false.
 
 The PyATB velocity bundle follows the other convention: its `band_out` stores
@@ -236,9 +251,9 @@ are built (`normalize_ibz_star_weighted_occupations`,
 `scale = N_k/(n_{\rm ibz}|\star|)`), so its stored weight becomes
 $w=1/n_{\rm ibz}$ and the plain rescaling $n_{\rm ibz}/N_k$ is exactly the
 per-member $1/N_k$. The collinear route has no such conversion: the native
-ABACUS weights and the public velocity-setter occupations keep the star
-multiplicity and take the $1/|\star|$ scale, while the uniform bundle and aims
-weights take $n_{\rm iz}/N_k$. All three therefore give $1/N_k$ per member for a
+ABACUS weights and the occupations set through `librpa_set_wg_ekb_efermi` keep
+the star multiplicity and take the $1/|\star|$ scale, while the uniform bundle
+and aims weights take $n_{\rm iz}/N_k$. All three therefore give $1/N_k$ per member for a
 filled band, twice that when the transition is spin degenerate, and the
 reductions are not interchangeable.
 
