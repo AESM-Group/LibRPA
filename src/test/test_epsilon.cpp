@@ -1803,11 +1803,27 @@ int main(int argc, char *argv[])
     librpa_int::global::init_global_mpi(MPI_COMM_WORLD);
     librpa_int::global::init_global_io(false, "stdout", false);
 
+    int status = 0;
+    if (argc > 1 && std::string(argv[1]) == "--headwing-gpu-grid")
+    {
+        if (argc != 4)
+        {
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "Usage: test_epsilon --headwing-gpu-grid ROWS COLS\n";
+            status = 2;
+        }
+        else
+        {
 #if defined(LIBRPA_USE_LIBRI) && (defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP))
-    if (argc == 4 && std::string(argv[1]) == "--headwing-gpu-grid")
-        test_rectangular_gpu_headwing(std::stoi(argv[2]), std::stoi(argv[3]));
-    else
+            test_rectangular_gpu_headwing(std::stoi(argv[2]), std::stoi(argv[3]));
+#else
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "--headwing-gpu-grid requires LibRI and a CUDA/HIP build\n";
+            status = 2;
 #endif
+        }
+    }
+    else
     {
         BlacsCtxtHandler blacs_h(MPI_COMM_WORLD);
         blacs_h.init();
@@ -1896,5 +1912,5 @@ int main(int argc, char *argv[])
     librpa_int::global::finalize_global_io();
     librpa_int::global::finalize_global_mpi();
     MPI_Finalize();
-    return 0;
+    return status;
 }

@@ -163,6 +163,17 @@ foreach(target
   config_test(${target} 4)
 endforeach()
 
+add_test(NAME test_epsilon_gpu_grid_missing_dimension
+  COMMAND mpirun -np 4 $<TARGET_FILE:test_epsilon> --headwing-gpu-grid 1)
+set_tests_properties(test_epsilon_gpu_grid_missing_dimension
+  PROPERTIES WILL_FAIL TRUE PROCESSORS 4 TIMEOUT 60)
+if(NOT LIBRPA_USE_LIBRI OR (NOT LIBRPA_USE_CUDA AND NOT LIBRPA_USE_HIP))
+  add_test(NAME test_epsilon_gpu_grid_unsupported_build
+    COMMAND mpirun -np 4 $<TARGET_FILE:test_epsilon> --headwing-gpu-grid 1 4)
+  set_tests_properties(test_epsilon_gpu_grid_unsupported_build
+    PROPERTIES WILL_FAIL TRUE PROCESSORS 4 TIMEOUT 60)
+endif()
+
 # Some processes own no block columns. Check that the matrix helpers do not
 # index the empty row buffer (libstdc++ assertions) and do not pass its null
 # data pointer to memcpy (trapping nonnull-attribute sanitizer).
