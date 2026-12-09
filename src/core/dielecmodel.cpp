@@ -49,9 +49,11 @@ using RI::Tensor;
 using RI::Communicate_Tensors_Map_Judge::comm_map2;
 using RI::Communicate_Tensors_Map_Judge::comm_map2_first;
 
-bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
-    const ArrayDesc& desc, const ArrayDesc& rhs_desc,
-    bool allow_lu_fallback, std::complex<double>* backup)
+enum class DielectricSolve { Cholesky, CholeskyWithLURetry, LU };
+
+template <typename T>
+static bool solve_dielectric_system_impl(T* epsilon, T* rhs,
+    const ArrayDesc& desc, const ArrayDesc& rhs_desc, DielectricSolve method, T* backup)
 {
     const int n = desc.m(), nrhs = rhs_desc.n();
     const std::size_t count = desc.m_loc() == 0 ? 0 : std::size_t(desc.lld()) * desc.n_loc();
@@ -66,21 +68,23 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
                                       " failed with info=" + std::to_string(info));
     };
     int info = 0;
-    if (allow_lu_fallback && count)
-        LaConnector::copy_local(backup, epsilon, count, desc);
-    LaConnector::ppotrf('L', n, epsilon, 1, 1, desc, info);
-    info = collective_info(info);
-    if (info == 0)
+    if (method != DielectricSolve::LU)
     {
-        LaConnector::ppotrs('L', n, nrhs, epsilon, 1, 1, desc,
-                            rhs, 1, 1, rhs_desc, info);
-        require_success(collective_info(info), "Cholesky solve");
-        return true;
+        if (method == DielectricSolve::CholeskyWithLURetry && count)
+            LaConnector::copy_local(backup, epsilon, count, desc);
+        LaConnector::ppotrf('L', n, epsilon, 1, 1, desc, info);
+        info = collective_info(info);
+        if (info == 0)
+        {
+            LaConnector::ppotrs('L', n, nrhs, epsilon, 1, 1, desc,
+                                rhs, 1, 1, rhs_desc, info);
+            require_success(collective_info(info), "Cholesky solve");
+            return true;
+        }
+        if (info < 0 || method != DielectricSolve::CholeskyWithLURetry)
+            require_success(info, "Cholesky factorization");
+        if (count) LaConnector::copy_local(epsilon, backup, count, desc);
     }
-    // A negative INFO is an invalid argument, not loss of definiteness.
-    if (info < 0 || !allow_lu_fallback)
-        require_success(info, "Cholesky factorization");
-    if (count) LaConnector::copy_local(epsilon, backup, count, desc);
 
     // Standard LU is for the W solve; RPA correlation keeps its separate bpiv policy.
     std::vector<int> host_pivots;
@@ -107,6 +111,28 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
                         rhs, 1, 1, rhs_desc, info);
     require_success(collective_info(info), "LU solve");
     return false;
+}
+
+bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
+    const ArrayDesc& desc, const ArrayDesc& rhs_desc,
+    bool allow_lu_fallback, std::complex<double>* backup)
+{
+    return solve_dielectric_system_impl(epsilon, rhs, desc, rhs_desc,
+        allow_lu_fallback ? DielectricSolve::CholeskyWithLURetry : DielectricSolve::Cholesky, backup);
+}
+
+void solve_general_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
+                                     const ArrayDesc& desc)
+{
+    solve_dielectric_system_impl<std::complex<double>>(
+        epsilon, rhs, desc, desc, DielectricSolve::LU, nullptr);
+}
+
+bool solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc,
+    bool allow_lu_fallback, double* backup)
+{
+    return solve_dielectric_system_impl(epsilon, rhs, desc, desc,
+        allow_lu_fallback ? DielectricSolve::CholeskyWithLURetry : DielectricSolve::Cholesky, backup);
 }
 
 std::complex<double> compute_pi_det_blacs_2d(Matz &loc_piT, const ArrayDesc &arrdesc_pi, int *ipiv,
@@ -3120,8 +3146,11 @@ bool rpa_headwing_matrix_matches_descriptor(
 
 void diele_func::wing_mu_to_lambda(matrix_m<std::complex<double>> &sqrtveig_blacs,
                                    const ArrayDesc &desc_nabf_nabf_opt,
-                                   const std::size_t n_nonsingular_in)
+                                   const std::size_t n_nonsingular_in, const BlacsCtxtHandler *execution_grid)
 {
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
     // GW and RPA can produce different valid blocks on rectangular process grids.
     // Check the supplied layout in our context, not an inferred RPA-only layout.
     int local_contract_ok = 0;
@@ -3731,8 +3760,11 @@ void diele_func::get_g_enclosing_gamma()
 };
 
 ArrayDesc diele_func::get_body_inv(matrix_m<std::complex<double>> &chi0_block,
-                                   ArrayDesc &desc_nabf_nabf_opt)
+                                   ArrayDesc &desc_nabf_nabf_opt, const BlacsCtxtHandler *execution_grid)
 {
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
     using global::profiler;
 
     comm_h.barrier();
@@ -3760,8 +3792,11 @@ ArrayDesc diele_func::get_body_inv(matrix_m<std::complex<double>> &chi0_block,
     return desc_body;
 }
 
-void diele_func::construct_L(const int ifreq, ArrayDesc &desc_body)
+void diele_func::construct_L(const int ifreq, ArrayDesc &desc_body, const BlacsCtxtHandler *execution_grid)
 {
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
     using global::profiler;
 
     const int n_lambda = as_int(n_nonsingular) - 1;
@@ -3895,8 +3930,11 @@ void diele_func::calculate_q_gamma_2d()
 
 void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt,
                                   ArrayDesc &desc_body,
-                                  const matrix_m<std::complex<double>> &regular_coulomb_basis)
+                                  const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid)
 {
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
     using global::mpi_comm_global_h;
     using global::profiler;
 
@@ -3917,7 +3955,7 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
     this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, true);
     const double gamma_area = strict_2d_physical_gamma_cell_area(vol_gamma);
     const int nleb = as_int(qw_leb.size());
-    construct_L(ifreq, desc_body);
+    construct_L(ifreq, desc_body, &blacs_h);
 
     std::vector<std::complex<double>> i0_weights(nleb);
     std::vector<std::complex<double>> i1_weights(nleb);
@@ -4039,8 +4077,11 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
 }
 
 void diele_func::assign_chi0(matrix_m<std::complex<double>> &chi0_block,
-                             ArrayDesc &desc_nabf_nabf_opt)
+                             ArrayDesc &desc_nabf_nabf_opt, const BlacsCtxtHandler *execution_grid)
 {
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
     using global::profiler;
     profiler.start("assign_chi0");
     comm_h.barrier();
@@ -4461,11 +4502,14 @@ void diele_func::rewrite_eps_abf_space(
 
 void diele_func::rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block, const int ifreq,
                                       ArrayDesc &desc_nabf_nabf_opt,
-                                      const matrix_m<std::complex<double>> &regular_coulomb_basis)
+                                      const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid)
 {
-    auto desc_body = get_body_inv(chi0_block, desc_nabf_nabf_opt);
-    cal_strict_2d_wc(ifreq, desc_nabf_nabf_opt, desc_body, regular_coulomb_basis);
-    assign_chi0(chi0_block, desc_nabf_nabf_opt);
+    const auto &blacs_h = execution_grid ? *execution_grid : this->blacs_h;
+    const auto &comm_h = blacs_h.comm_h();
+
+    auto desc_body = get_body_inv(chi0_block, desc_nabf_nabf_opt, &blacs_h);
+    cal_strict_2d_wc(ifreq, desc_nabf_nabf_opt, desc_body, regular_coulomb_basis, &blacs_h);
+    assign_chi0(chi0_block, desc_nabf_nabf_opt, &blacs_h);
     this->chi0.clear();
     this->Lind.clear();
     this->body_inv.clear();

@@ -696,48 +696,57 @@ void map_block_to_IJ_storage_new(std::map<int, std::map<int, matrix_m<T>>> &IJma
     // IJmap.merge(IJmap_local);
 }
 
-template <typename T, typename Treal = typename to_real<T>::type>
-void print_matrix_mm_parallel(std::ostream &os, const matrix_m<T> &mat_loc, const ArrayDesc &ad,
-                              const std::string &comment = "", Treal threshold = 1e-15, bool row_first = true)
+// PBLAS redistribution reads and writes column-major local buffers.
+template <typename T>
+static matrix_m<T> gather_matrix_on_source(const matrix_m<T> &mat_loc, const ArrayDesc &ad)
 {
     ArrayDesc ad_fb(ad.ictxt());
     const int nr = ad.m(), nc = ad.n();
-    const int irsrc = ad.irsrc(), icsrc = ad.icsrc();
-    ad_fb.init(nr, nc, nr, nc, irsrc, icsrc);
-    matrix_m<T> mat_glo = init_local_mat<T>(ad_fb, mat_loc.major());
+    ad_fb.init(nr, nc, nr, nc, ad.irsrc(), ad.icsrc());
+    auto mat_glo = init_local_mat<T>(ad_fb, MAJOR::COL);
+    auto mat_col = mat_loc; // Column-major inputs share storage without copying.
+    if (mat_loc.size() == 0)
+        mat_col = init_local_mat<T>(ad, MAJOR::COL);
+    else if (mat_loc.is_row_major())
+        mat_col = matrix_m<T>(mat_loc.nr(), mat_loc.nc(), mat_loc.ptr(), MAJOR::ROW, MAJOR::COL);
+    ScalapackConnector::pgemr2d_f(nr, nc, mat_col.ptr(), 1, 1, ad.desc,
+                                 mat_glo.ptr(), 1, 1, ad_fb.desc, ad.ictxt());
+    return mat_glo;
+}
 
-    ScalapackConnector::pgemr2d_f(nr, nc, mat_loc.ptr(), 1, 1, ad.desc, mat_glo.ptr(), 1, 1,
-                                  ad_fb.desc, ad.ictxt());
-    if (ad_fb.is_src() && os.good())
+template <typename T, typename Treal = typename to_real<T>::type>
+void print_matrix_mm_parallel(std::ostream &os, const matrix_m<T> &mat_loc, const ArrayDesc &ad,
+                              const std::string &comment = "", Treal threshold = 1e-15,
+                              bool row_first = true, bool complex_output = false)
+{
+    const auto mat_glo = gather_matrix_on_source(mat_loc, ad);
+    if (ad.is_src() && os.good())
     {
-        print_matrix_mm(mat_glo, os, comment, threshold, row_first);
+        print_matrix_mm(mat_glo, os, comment, threshold, row_first, complex_output);
     }
 }
 
 template <typename T, typename Treal = typename to_real<T>::type>
 void print_matrix_mm_file_parallel(const string &fn, const matrix_m<T> &mat_loc,
                                    const ArrayDesc &ad, const std::string &comment = "",
-                                   Treal threshold = 1e-15, bool row_first = true)
+                                   Treal threshold = 1e-15, bool row_first = true,
+                                   bool complex_output = false)
 {
     ofstream fs;
     if (ad.is_src())
         fs.open(fn);
-    print_matrix_mm_parallel(fs, mat_loc, ad, comment, threshold, row_first);
+    print_matrix_mm_parallel(fs, mat_loc, ad, comment, threshold, row_first, complex_output);
     if (ad.is_src())
         fs.close();
 }
 
 template <typename T, typename Treal = typename to_real<T>::type>
-void write_matrix_elsi_csc_parallel(const string &fn, const matrix_m<T> &mat_loc, const ArrayDesc &ad, Treal threshold = 1e-15)
+void write_matrix_elsi_csc_parallel(const string &fn, const matrix_m<T> &mat_loc,
+                                    const ArrayDesc &ad, Treal threshold = 1e-15,
+                                    bool complex_output = false)
 {
-    ArrayDesc ad_fb(ad.ictxt());
-    const int nr = ad.m(), nc = ad.n();
-    const int irsrc = ad.irsrc(), icsrc = ad.icsrc();
-    ad_fb.init(nr, nc, nr, nc, irsrc, icsrc);
-    matrix_m<T> mat_glo = init_local_mat<T>(ad_fb, mat_loc.major());
-
-    ScalapackConnector::pgemr2d_f(nr, nc, mat_loc.ptr(), 1, 1, ad.desc, mat_glo.ptr(), 1, 1, ad_fb.desc, ad.ictxt());
-    if (ad_fb.is_src()) write_matrix_elsi_csc(mat_glo, fn, threshold);
+    const auto mat_glo = gather_matrix_on_source(mat_loc, ad);
+    if (ad.is_src()) write_matrix_elsi_csc(mat_glo, fn, threshold, complex_output);
     ad.barrier();
 }
 

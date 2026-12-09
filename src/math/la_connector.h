@@ -627,14 +627,15 @@ inline void pposv(
 // for LLD*local_columns: d_A uses ad_A; d_Z and d_scaled use ad_Z.
 // For n>1 GPU scratch holds the power in d_A, eigenvectors in d_Z and their
 // weighted copy in d_scaled. The scalar shortcut updates host outputs only.
-// Host output matrix storage is preserved. W always ends on host.
+// Host output matrix storage is preserved. W ends on host in ascending order by
+// default. Gamma screening requests descending order to keep the head in column one.
 template <typename T>
 matrix_m<std::complex<T>> power_hemat_la(
     matrix_m<std::complex<T>>& A, const ArrayDesc& ad_A,
     matrix_m<std::complex<T>>& Z, const ArrayDesc& ad_Z, size_t& filtered, T* W,
     T power, const T& threshold = -1.e5, bool gpu = false,
     const std::string& method = "scalapack", std::complex<T>* d_A = nullptr,
-    std::complex<T>* d_Z = nullptr, std::complex<T>* d_scaled = nullptr);
+    std::complex<T>* d_Z = nullptr, std::complex<T>* d_scaled = nullptr, bool descending = false);
 
 // Diagonalizes -real(A) and negates eigenvalues, preserving descending order.
 // Optional real_output receives A.size() HOST real elements in A's local
@@ -649,6 +650,12 @@ matrix_m<std::complex<T>> power_hemat_la_real(
     T power, const T& threshold = -1.e5, bool gpu = false,
     const std::string& method = "scalapack", T* d_A = nullptr,
     T* d_Z = nullptr, T* d_scaled = nullptr, T* real_output = nullptr);
+
+// In-place square root of a real symmetric matrix; return the number of filtered modes.
+std::size_t sqrt_symmetric_la(Matd& A, Matd& eigenvectors, const ArrayDesc& desc,
+                             double* eigenvalues, double threshold, bool gpu,
+                             const std::string& method, double* d_A = nullptr,
+                             double* d_Z = nullptr, double* d_scaled = nullptr);
 
 }  // namespace LaConnector
 

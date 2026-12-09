@@ -37,6 +37,13 @@ bool solve_dielectric_system(std::complex<double>* epsilon, std::complex<double>
     const ArrayDesc& desc, const ArrayDesc& rhs_desc,
     bool allow_lu_fallback, std::complex<double>* backup = nullptr);
 
+bool solve_dielectric_system(double* epsilon, double* rhs, const ArrayDesc& desc,
+    bool allow_lu_fallback = false, double* backup = nullptr);
+
+//! A complex macroscopic head can make the dielectric non-Hermitian.
+void solve_general_dielectric_system(std::complex<double>* epsilon, std::complex<double>* rhs,
+                                     const ArrayDesc& desc);
+
 //! double-dispersion Havriliak-Negami model
 struct DoubleHavriliakNegami
 {
@@ -419,7 +426,7 @@ public:
     // int J, int j, int ik); transform wing from ABF to Coulomb representation
     void wing_mu_to_lambda(matrix_m<std::complex<double>> &sqrtveig_blacs,
                            const ArrayDesc &desc_nabf_nabf_opt,
-                           std::size_t n_nonsingular_in);
+                           std::size_t n_nonsingular_in, const BlacsCtxtHandler *execution_grid = nullptr);
     // tranform Cs_ij(R) to Cs_ij(k)
     // diagonalize real Vq_cut(q=0)
     // void get_Xv_real(double vq_threshold, const librpa_int::atpair_k_cplx_mat_t &Vq);
@@ -457,8 +464,8 @@ public:
         int ifreq, const RpaHeadwingSettings &settings) const;
 
     ArrayDesc get_body_inv(matrix_m<std::complex<double>> &chi0_block,
-                           ArrayDesc &desc_nabf_nabf_opt);
-    void construct_L(const int ifreq, ArrayDesc &desc_body);
+                           ArrayDesc &desc_nabf_nabf_opt, const BlacsCtxtHandler *execution_grid = nullptr);
+    void construct_L(const int ifreq, ArrayDesc &desc_body, const BlacsCtxtHandler *execution_grid = nullptr);
 
     // Lebedev-Laikov quadrature
     void get_Leb_points();
@@ -477,12 +484,12 @@ public:
         const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
         const ArrayDesc &desc_cart);
     void cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt, ArrayDesc &desc_body,
-                          const matrix_m<std::complex<double>> &regular_coulomb_basis);
+                          const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid = nullptr);
     void assign_chi0(matrix_m<std::complex<double>> &chi0_block,
-                     ArrayDesc &desc_nabf_nabf_opt);
+                     ArrayDesc &desc_nabf_nabf_opt, const BlacsCtxtHandler *execution_grid = nullptr);
     void rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block, const int ifreq,
                               ArrayDesc &desc_nabf_nabf_opt,
-                              const matrix_m<std::complex<double>> &regular_coulomb_basis);
+                              const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid = nullptr);
     std::complex<double> compute_rpa_trace_log_average(
         matrix_m<std::complex<double>> &response_block, const int ifreq, ArrayDesc &desc_response,
         const RpaHeadwingSettings &settings);

@@ -3,11 +3,16 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
+#include <valarray>
 #include <vector>
 
 #include "../core/epsilon.h"
@@ -18,7 +23,6 @@
 #include "../mpi/base_blacs.h"
 #include "../mpi/base_mpi.h"
 #include "../utils/constants.h"
-#include "../utils/dev_options.h"
 #include "mpi_test_config.h"
 
 using namespace librpa_int;
@@ -510,6 +514,21 @@ void test_wq_to_wr_symmetry_collective_handles_empty_local_rank()
         assert(expected.empty());
         assert(actual.empty());
     }
+
+    // Empty ranks request no rotations, but must reject malformed owner metadata collectively.
+    ctx.kstars.front().members.front().atom_rotations.clear();
+    bool rejected = false;
+    try
+    {
+        librpa_int::FT_Wc_q2R(librpa_int::global::mpi_comm_global_h, basis_abf, ctx, wq_sym,
+                              dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
+    }
+    catch (const std::exception&)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
 }
 
 Matz dense_wq_from_scalar_blocks(const librpa_int::symmetry_atom_block_matrix_map_t &blocks,
@@ -687,7 +706,8 @@ void test_dense_wc_real_ct_matches_complex_real_part(const MAJOR major = MAJOR::
     }
 }
 
-void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h)
+void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h,
+                                                   const bool share_input_storage = false)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0,
@@ -699,7 +719,8 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
 
     // A partial last slice on the owner and empty tiles on the other ranks.
     ArrayDesc desc(blacs_h);
-    desc.init(1, 4101, 1, 4101, 0, 0);
+    desc.init(65, 65, 65, 65, 0, 0);
+    const AtomicBasis basis_aux(std::vector<std::size_t>{65});
     const auto &q = pbc.klist.front();
     const auto &R = pbc.Rlist.front();
     const auto &freq = tfg.get_freq_nodes();
@@ -707,37 +728,55 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
     const auto &weights = tfg.get_costrans_f2t();
     std::map<double, std::map<Vector3_Order<double>, Matz>> input;
     std::map<double, std::map<Vector3_Order<double>, Matz>> real_input;
+    std::map<double, std::map<Vector3_Order<int>, Matd>> native_input;
+    std::vector<std::weak_ptr<std::valarray<double>>> native_storage;
+    Matd retained_frequency_tile;
     for (std::size_t i = 0; i < freq.size(); ++i)
     {
         Matz tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
         Matz real_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+        Matd native_tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
         for (std::size_t j = 0; j < tile.size(); ++j)
         {
             const double real = 0.1 * i + 0.001 * j;
             tile.ptr()[j] = {real, 0.02 * i * i - 0.0001 * j};
             real_tile.ptr()[j] = real;
+            native_tile.ptr()[j] = real;
         }
         input[freq[i]][q] = std::move(tile);
         real_input[freq[i]][q] = std::move(real_tile);
+        native_storage.emplace_back(native_tile.sptr());
+        if (share_input_storage && i == 0)
+            retained_frequency_tile = native_tile;
+        native_input[freq[i]][R] = std::move(native_tile);
     }
 
     const auto result = librpa_int::CT_FT_Wc_freq_q(
         librpa_int::global::mpi_comm_global_h, input, pbc, tfg, false);
     const auto real_result = librpa_int::CT_FT_Wc_freq_q_real(
         librpa_int::global::mpi_comm_global_h, real_input, pbc, tfg);
+    const auto native_result = librpa_int::CT_Wc_gamma_real(
+        native_input, pbc, tfg, false, 0, -1, false, ".", desc, basis_aux);
     assert(input.size() == freq.size());
     assert(real_input.empty());
+    assert(native_input.empty());
     assert(result.size() == time.size());
     assert(real_result.size() == time.size());
+    assert(native_result.size() == time.size());
     for (std::size_t itau = 0; itau < time.size(); ++itau)
     {
         const auto &output = result.at(time[itau]).at(R);
         const auto &real_output = real_result.at(time[itau]).at(R);
+        const auto &native_output = native_result.at(time[itau]).at(R);
         assert(output.nr() == desc.m_loc());
         assert(output.nc() == desc.n_loc());
         assert(output.major() == MAJOR::ROW);
         assert(real_output.nr() == output.nr() && real_output.nc() == output.nc());
         assert(real_output.major() == output.major());
+        assert(native_output.nr() == output.nr() && native_output.nc() == output.nc());
+        assert(native_output.major() == output.major());
+        if (native_output.size() && !share_input_storage)
+            assert(native_storage[itau].lock() == native_output.sptr());
         for (std::size_t i = 0; i < output.size(); ++i)
         {
             std::complex<double> expected = 0.0;
@@ -745,8 +784,148 @@ void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_
                 expected += weights(itau, ifreq) * input.at(freq[ifreq]).at(q).ptr()[i];
             assert_complex_close(output.ptr()[i], expected, 1e-12);
             assert(std::abs(real_output.ptr()[i] - expected.real()) < 1e-12);
+            assert(std::abs(native_output.ptr()[i] - expected.real()) < 1e-12);
         }
     }
+    if (share_input_storage)
+        for (std::size_t i = 0; i < retained_frequency_tile.size(); ++i)
+            assert(retained_frequency_tile.ptr()[i] == input.at(freq.front()).at(q).ptr()[i].real());
+}
+
+void test_dense_wc_gamma_atom_pair_export(const BlacsCtxtHandler &blacs_h, bool atom_pairs = true)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    TFGrids tfg(2);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+    const auto value = [](int ifreq, int i, int j) {
+        return 1.0 + 10.0 * ifreq + (i + 1) * (j + 1) + (i == j ? 0.1 * (i + 1) : 0.0);
+    };
+    // Unequal atom blocks cross process boundaries; the small case has empty owners.
+    for (const std::vector<std::size_t> counts : {std::vector<std::size_t>{2, 3, 2}, {1, 1}})
+    {
+        const AtomicBasis basis(counts);
+        const int n = basis.nb_total;
+        ArrayDesc desc(blacs_h);
+        desc.init(n, n, n <= 2 ? n : (n + blacs_h.nprows - 1) / blacs_h.nprows,
+                  n <= 2 ? n : (n + blacs_h.npcols - 1) / blacs_h.npcols, 0, 0);
+        for (const auto major : {MAJOR::COL, MAJOR::ROW})
+        {
+            std::map<double, std::map<Vector3_Order<int>, Matd>> input;
+            for (int ifreq = 0; ifreq != 2; ++ifreq)
+            {
+                auto tile = init_local_mat<double>(desc, major);
+                for (int j = 0; j != desc.n_loc(); ++j)
+                    for (int i = 0; i != desc.m_loc(); ++i)
+                        tile(i, j) = value(ifreq, desc.indx_l2g_r(i), desc.indx_l2g_c(j));
+                input[tfg.get_freq_nodes()[ifreq]][pbc.Rlist.front()] = std::move(tile);
+            }
+            const auto output = CT_Wc_gamma_real(input, pbc, tfg, true, 1, 2, atom_pairs, ".", desc, basis);
+            assert(input.empty());
+            assert(output.begin()->second.begin()->second.major() == major);
+            blacs_h.comm_h().barrier();
+            if (blacs_h.myid == 0)
+                for (int I = 0; I != (atom_pairs ? as_int(counts.size()) : 1); ++I)
+                    for (int J = 0; J != (atom_pairs ? as_int(counts.size()) : 1); ++J)
+                    {
+                        const auto name = atom_pairs
+                            ? "Wc_Mu_" + std::to_string(I) + "_Nu_" + std::to_string(J) + "_iR_0_ifreq_1.mtx"
+                            : "Wc_iR_0_ifreq_1.mtx";
+                        std::ifstream file(name);
+                        std::string line;
+                        assert(std::getline(file, line));
+                        assert(line == "%%MatrixMarket matrix coordinate complex general");
+                        do { assert(std::getline(file, line)); } while (line.empty() || line.front() == '%');
+                        int nr, nc, nnz;
+                        std::istringstream dimensions(line);
+                        assert(dimensions >> nr >> nc >> nnz);
+                        assert(nr == (atom_pairs ? as_int(counts[I]) : n));
+                        assert(nc == (atom_pairs ? as_int(counts[J]) : n) && nnz == nr * nc);
+                        std::vector<bool> seen(nr * nc, false);
+                        for (int k = 0; k != nnz; ++k)
+                        {
+                            int i, j;
+                            double real, imag;
+                            assert(file >> i >> j >> real >> imag);
+                            assert(i >= 1 && i <= nr && j >= 1 && j <= nc);
+                            const int index = (i - 1) * nc + j - 1;
+                            assert(!seen[index]);
+                            seen[index] = true;
+                            const int gi = atom_pairs ? basis.get_global_index(I, i - 1) : i - 1;
+                            const int gj = atom_pairs ? basis.get_global_index(J, j - 1) : j - 1;
+                            assert_complex_close({real, imag}, {value(1, gi, gj), 0.0}, 1e-12);
+                        }
+                        std::string extra;
+                        assert(!(file >> extra));
+                        file.close();
+                        assert(std::remove(name.c_str()) == 0);
+                    }
+            blacs_h.comm_h().barrier();
+        }
+    }
+    global::lib_printf_root("Gamma %s export: COL/ROW entries match reference, including empty owners\n",
+                           atom_pairs ? "atom-pair" : "full-matrix");
+}
+
+void test_parallel_matrix_export(const BlacsCtxtHandler &blacs_h)
+{
+    const auto check = [&](auto one) {
+        using T = decltype(one);
+        for (const auto shape : {std::pair<int, int>{2, 2}, {7, 7}, {7, 5}})
+        {
+            const int nr = shape.first, nc = shape.second;
+            const int block = nr == 2 ? 2 : 1;
+            const int rsrc = nr == 2 ? 0 : blacs_h.nprows - 1;
+            const int csrc = nr == 2 ? 0 : blacs_h.npcols - 1;
+            ArrayDesc desc(blacs_h);
+            desc.init(nr, nc, block, block, rsrc, csrc);
+            matrix_m<T> expected(nr, nc, MAJOR::COL);
+            for (int j = 0; j != nc; ++j)
+                for (int i = 0; i != nr; ++i)
+                {
+                    expected(i, j) = one * (1.0 + 2.0 * i + 3.0 * j);
+                    if constexpr (std::is_same_v<T, std::complex<double>>)
+                        expected(i, j) += T(0.0, 0.3 * i - 0.7 * j);
+                }
+            for (const auto major : {MAJOR::COL, MAJOR::ROW})
+            {
+                const auto local = get_local_mat(expected, desc, major);
+                std::ostringstream actual_mm, expected_mm;
+                print_matrix_mm_parallel(actual_mm, local, desc, "", 0.0, true, true);
+                if (desc.is_src())
+                {
+                    print_matrix_mm(expected, expected_mm, "", 0.0, true, true);
+                    assert(actual_mm.str() == expected_mm.str());
+                }
+                if (nr == nc)
+                {
+                    const std::string actual_name = "parallel_matrix.csc", expected_name = "serial_matrix.csc";
+                    write_matrix_elsi_csc_parallel(actual_name, local, desc, 0.0, true);
+                    if (desc.is_src())
+                    {
+                        write_matrix_elsi_csc(expected, expected_name, 0.0, true);
+                        std::ifstream actual(actual_name, std::ios::binary), reference(expected_name, std::ios::binary);
+                        assert(actual && reference);
+                        const std::string actual_bytes((std::istreambuf_iterator<char>(actual)), {});
+                        const std::string expected_bytes((std::istreambuf_iterator<char>(reference)), {});
+                        assert(actual_bytes == expected_bytes);
+                        actual.close(); reference.close();
+                        assert(std::remove(actual_name.c_str()) == 0);
+                        assert(std::remove(expected_name.c_str()) == 0);
+                    }
+                }
+                assert(local.major() == major);
+                for (int j = 0; j != desc.n_loc(); ++j)
+                    for (int i = 0; i != desc.m_loc(); ++i)
+                        assert(local(i, j) == expected(desc.indx_l2g_r(i), desc.indx_l2g_c(j)));
+                blacs_h.comm_h().barrier();
+            }
+        }
+    };
+    check(1.0);
+    check(std::complex<double>(1.0, 0.0));
+    global::lib_printf_root("Parallel Matrix Market/CSC export: real/complex COL/ROW controls passed\n");
 }
 
 void test_compressed_wc_cosine_consumes_frequency_tiles()
@@ -926,22 +1105,32 @@ Matz serial_inverse(const Matz &input)
     return inverse;
 }
 
-void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm)
+void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm,
+                    bool complex_gamma = false,
+                    const std::vector<double> &head = {},
+                    bool gamma_only = false, bool complex_coulomb = false,
+                    bool shared_coulomb = false, bool gpu = false, bool only_gamma_q = false,
+                    int dielectric_option = 0, int nspinor = 1)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
-    pbc.set_kgrids_kvec(3, 1, 1,
-                        {0.0, 0.0, 0.0, 2.0 * PI / 3.0, 0.0, 0.0, -2.0 * PI / 3.0, 0.0, 0.0});
+    const int nk = gamma_only ? 1 : 3;
+    pbc.set_kgrids_kvec(nk, 1, 1, gamma_only ? std::vector<double>{0.0, 0.0, 0.0}
+        : std::vector<double>{2.0 * PI / 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0 * PI / 3.0, 0.0, 0.0});
+    if (only_gamma_q)
+        pbc.klist_coul = {Vector3_Order<double>{0.0, 0.0, 0.0}};
     AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
-    MeanField mf(1, 3, 2, 2);
-    for (int ik = 0; ik != 3; ++ik)
+    if (dielectric_option == 5)
+        aux_basis.set_l_shells({{0}, {0}});
+    MeanField mf(1, nk, 2, 2, nspinor);
+    for (int ik = 0; ik != nk; ++ik)
     {
         mf.get_eigenvals()[0](ik, 0) = -1.0;
         mf.get_eigenvals()[0](ik, 1) = 1.0;
     }
     TFGrids grids(3);
     grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
-    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 3);
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
     ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
     desc_wfc.init(2, 2, 1, 1, 0, 0);
     desc_aux.init(2, 2, 1, 1, 0, 0);
@@ -953,14 +1142,15 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
     auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
     atpair_k_cplx_mat_t bare_blocks, cut_blocks;
     std::map<double, std::map<Vector3_Order<double>, Matz>> expected;
-    for (std::size_t iq = 0; iq != pbc.klist.size(); ++iq)
+    const bool expect_real_gamma = gamma_only && nspinor == 1;
+    for (const auto &q : chi0.active_qpoints())
     {
-        const auto &q = pbc.klist[iq];
-        const double phase = iq == 0 ? 0.0 : (iq == 1 ? 1.0 : -1.0);
+        const bool gamma = is_gamma_point(q);
+        const double phase = gamma ? (complex_coulomb ? 1.0 : 0.0) : (q.x > 0.0 ? 1.0 : -1.0);
         // Positive-definite, noncommuting square roots. At +/-q the matrices are conjugates.
         const Matz s({{{2.0, 0.0}, {0.2, 0.3 * phase}}, {{0.2, -0.3 * phase}, {1.5, 0.0}}},
                      MAJOR::COL);
-        const Matz t({{{1.1, 0.0}, {-0.1, 0.2 * phase}}, {{-0.1, -0.2 * phase}, {0.8, 0.0}}},
+        const Matz t = shared_coulomb ? s : Matz({{{1.1, 0.0}, {-0.1, 0.2 * phase}}, {{-0.1, -0.2 * phase}, {0.8, 0.0}}},
                      MAJOR::COL);
         Matz bare(2, 2, MAJOR::COL), cut(2, 2, MAJOR::COL);
         for (int i = 0; i != 2; ++i)
@@ -981,8 +1171,9 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
         for (std::size_t iw = 0; iw != grids.get_freq_nodes().size(); ++iw)
         {
             const double freq = grids.get_freq_nodes()[iw];
+            const double imag = gamma && complex_gamma ? 0.05 : (gamma ? 0.0 : 0.05 * phase);
             Matz response(
-                {{{-0.3, 0.0}, {0.04, 0.05 * phase}}, {{0.04, -0.05 * phase}, {-0.2, 0.0}}},
+                {{{-0.3, 0.0}, {0.04, imag}}, {{0.04, -imag}, {-0.2, 0.0}}},
                 MAJOR::COL);
             response *= iw == 2 ? 0.0 : 1.0 / (iw + 1);
             for (int i = 0; i != 2; ++i)
@@ -991,6 +1182,10 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
                     auto &block = response_blocks[freq][q][i][j];
                     block.create(1, 1);
                     block(0, 0) = response(i, j);
+                    // A tiny imaginary component scaled to the response distinguishes the
+                    // selected real solve from a complex solve on the same Gamma input.
+                    if (gamma && expect_real_gamma && i != j)
+                        block(0, 0) += std::complex<double>(0.0, 5e-13 * std::abs(response(0, 0)));
                 }
             // Wc = T [(I - S chi0 S)^(-1) - I] T. Use scalar products and
             // the explicit 2x2 inverse, independent of the production BLAS/eigensolver calls.
@@ -1003,6 +1198,21 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
                         for (int l = 0; l != 2; ++l)
                             eps(i, j) -= s(i, k) * response(k, l) * s(l, j);
                 }
+            if (gamma && !head.empty())
+            {
+                // Analytic leading eigenvector of the positive 2x2 Coulomb root.
+                const double angle = 0.5 * std::atan2(2.0 * std::abs(s(0, 1)),
+                    s(0, 0).real() - s(1, 1).real());
+                const std::array<std::complex<double>, 2> u{
+                    std::cos(angle), std::sin(angle) * s(1, 0) / std::abs(s(0, 1))};
+                std::complex<double> projection{};
+                for (int i = 0; i != 2; ++i)
+                    for (int j = 0; j != 2; ++j)
+                        projection += std::conj(u[i]) * eps(i, j) * u[j];
+                for (int i = 0; i != 2; ++i)
+                    for (int j = 0; j != 2; ++j)
+                        eps(i, j) += (head.at(iw) - projection) * u[i] * std::conj(u[j]);
+            }
             const auto det = eps(0, 0) * eps(1, 1) - eps(0, 1) * eps(1, 0);
             Matz inverse({{eps(1, 1) / det - 1.0, -eps(0, 1) / det},
                           {-eps(1, 0) / det, eps(0, 0) / det - 1.0}},
@@ -1023,8 +1233,11 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
         response_blocks.clear();
     }
     const auto parallel =
-        compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, false, 0, {}, nullptr,
-                          blacs_h, desc_aux, false, ".", false, "scalapack", linear_algorithm);
+        compute_Wc_freq_q(chi0, bare_blocks, shared_coulomb ? bare_blocks : cut_blocks, 0.0,
+                          !head.empty(), dielectric_option, head, nullptr, blacs_h, desc_aux, false, ".",
+                          gpu, "scalapack", linear_algorithm);
+    assert(parallel.real_q.empty() == !expect_real_gamma);
+    assert(parallel.complex_q.empty() == expect_real_gamma);
     double local_error = 0.0;
     const auto compare =
         [&](const std::complex<double> actual, const std::complex<double> reference)
@@ -1036,21 +1249,160 @@ void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_a
             local_error = std::max(local_error, std::abs(actual - reference));
     };
     for (const auto &[freq, q_wc] : expected)
-        for (const auto &[q, reference] : q_wc)
+        for (const auto &entry : q_wc)
         {
-            const auto &distributed = parallel.at(freq).at(q);
-            assert(distributed.major() == MAJOR::COL);
-            for (int i = 0; i != desc_aux.m_loc(); ++i)
-                for (int j = 0; j != desc_aux.n_loc(); ++j)
-                    compare(distributed(i, j),
-                            reference(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j)));
+            const auto &q = entry.first;
+            const auto &reference = entry.second;
+            const auto check_tile = [&](const auto &tile) {
+                assert(tile.major() == MAJOR::COL);
+                for (int i = 0; i != desc_aux.m_loc(); ++i)
+                    for (int j = 0; j != desc_aux.n_loc(); ++j)
+                    {
+                        const std::complex<double> value = tile(i, j);
+                        if (expect_real_gamma)
+                            assert(value.imag() == 0.0);
+                        compare(value, reference(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j)));
+                    }
+            };
+            if (expect_real_gamma)
+                check_tile(parallel.real_q.at(freq).at(q));
+            else
+                check_tile(parallel.complex_q.at(freq).at(q));
         }
     double max_error = 0.0;
     MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     if (blacs_h.myid == 0)
-        std::cout << "Wc analytic layout control (" << linear_algorithm
+        std::cout << "Wc analytic layout control (" << linear_algorithm << ", nk=" << nk
+                  << ", nspinor=" << nspinor << ", nq=" << chi0.active_qpoints().size() << ", head_only=" << !head.empty()
                   << "): max_error=" << max_error << std::endl;
     assert(max_error < 1e-12);
+}
+
+void test_wc_small_gamma_mesh_contract(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
+    ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+    desc_wfc.init(2, 2, 1, 1, 0, 0);
+    desc_aux.init(2, 2, 1, 1, 0, 0);
+    const SymmetryContext context;
+    const auto q = pbc.klist.front();
+    const double freq = grids.get_freq_nodes().front();
+    const std::array<std::complex<double>, 2> phase{{{1.0, 0.0}, {0.0, -1.0}}};
+    const Matz base_response({{{-1.0e-12, 0.0}, {0.5e-12, 0.0}},
+                              {{0.5e-12, 0.0}, {-1.0e-12, 0.0}}},
+                             MAJOR::COL);
+
+    const auto analytic_wc = [&](const Matz &response) {
+        Matz eps(2, 2, MAJOR::COL);
+        for (int i = 0; i != 2; ++i)
+            for (int j = 0; j != 2; ++j)
+                eps(i, j) = (i == j ? 1.0 : 0.0) - 1.0e6 * response(i, j);
+        const auto det = eps(0, 0) * eps(1, 1) - eps(0, 1) * eps(1, 0);
+        Matz wc({{eps(1, 1) / det - 1.0, -eps(0, 1) / det},
+                 {-eps(1, 0) / det, eps(0, 0) / det - 1.0}},
+                MAJOR::COL);
+        wc *= 1.0e6;
+        return wc;
+    };
+
+    const auto run_case = [&](const Matz &response, bool expect_real) {
+        PeriodicBoundaryData case_pbc;
+        case_pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+        const int nk = expect_real ? 1 : 3;
+        case_pbc.set_kgrids_kvec(nk, 1, 1, expect_real ? std::vector<double>{0.0, 0.0, 0.0}
+            : std::vector<double>{2.0 * PI / 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0 * PI / 3.0, 0.0, 0.0});
+        case_pbc.klist_coul = {q};
+        MeanField mf(1, nk, 2, 2);
+        for (int ik = 0; ik != nk; ++ik)
+        {
+            mf.get_eigenvals()[0](ik, 0) = -1.0;
+            mf.get_eigenvals()[0](ik, 1) = 1.0;
+        }
+        KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
+        Chi0 chi0(mf, wfc_basis, aux_basis, case_pbc, context, grids, kctx, desc_wfc, false, false);
+        using ResponseMap =
+            std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+        auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+        atpair_k_cplx_mat_t bare_blocks, cut_blocks;
+        if (blacs_h.myid == 0)
+        {
+            for (int i = 0; i != 2; ++i)
+                for (int j = i; j != 2; ++j)
+                {
+                    const std::complex<double> v = i == j ? 1.0e6 : 0.0;
+                    bare_blocks[i][j][q] = std::make_shared<ComplexMatrix>(1, 1);
+                    cut_blocks[i][j][q] = std::make_shared<ComplexMatrix>(1, 1);
+                    (*bare_blocks[i][j][q])(0, 0) = v;
+                    (*cut_blocks[i][j][q])(0, 0) = v;
+                    auto &block = response_blocks[freq][q][i][j];
+                    block.create(1, 1);
+                    block(0, 0) = response(i, j);
+                }
+        }
+        const auto result = compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, false, 0, {},
+                                              nullptr, blacs_h, desc_aux, false, ".", false,
+                                              "scalapack", linear_algorithm);
+        assert(result.real_q.empty() == !expect_real);
+        assert(result.complex_q.empty() == expect_real);
+        return result;
+    };
+
+    // Control 1: real small response takes real FP64 and matches analytic inversion.
+    Matz real_input(base_response);
+    // The single-Gamma real-basis contract discards roundoff in complex storage.
+    real_input(0, 1) += std::complex<double>(0.0, 5.0e-25);
+    real_input(1, 0) += std::complex<double>(0.0, -5.0e-25);
+    const auto real_ref = analytic_wc(base_response);
+    const auto real_res = run_case(real_input, true);
+
+    // Control 2: q=Gamma on a multi-k mesh stays complex, including a rephased
+    // auxiliary representation U = diag(1, -i), and gives U Wc U^dag.
+    Matz rephased_input(2, 2, MAJOR::COL);
+    for (int i = 0; i != 2; ++i)
+        for (int j = 0; j != 2; ++j)
+            rephased_input(i, j) = phase[i] * base_response(i, j) * std::conj(phase[j]);
+    const auto complex_ref = analytic_wc(rephased_input);
+    const auto complex_res = run_case(rephased_input, false);
+
+    double local_errors[2]{};
+    const auto update_error = [](double &bucket, std::complex<double> actual, std::complex<double> ref) {
+        if (!std::isfinite(actual.real()) || !std::isfinite(actual.imag()) ||
+            !std::isfinite(ref.real()) || !std::isfinite(ref.imag()))
+            bucket = std::numeric_limits<double>::infinity();
+        else
+            bucket = std::max(bucket, std::abs(actual - ref));
+    };
+    const auto &real_tile = real_res.real_q.at(freq).at(q);
+    const auto &complex_tile = complex_res.complex_q.at(freq).at(q);
+    for (int i = 0; i != desc_aux.m_loc(); ++i)
+        for (int j = 0; j != desc_aux.n_loc(); ++j)
+        {
+            const int gi = desc_aux.indx_l2g_r(i);
+            const int gj = desc_aux.indx_l2g_c(j);
+            double &bucket = local_errors[gi == gj ? 0 : 1];
+            update_error(bucket, real_tile(i, j), real_ref(gi, gj));
+            update_error(bucket, complex_tile(i, j), complex_ref(gi, gj));
+            const auto rotated_ref = phase[gi] * real_ref(gi, gj) * std::conj(phase[gj]);
+            const auto rotated_computed =
+                phase[gi] * std::complex<double>(real_tile(i, j)) * std::conj(phase[gj]);
+            update_error(bucket, complex_tile(i, j), rotated_ref);
+            update_error(bucket, complex_tile(i, j), rotated_computed);
+        }
+    double max_errors[2]{};
+    MPI_Allreduce(local_errors, max_errors, 2, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (blacs_h.myid == 0)
+        std::cout << "Wc small Gamma mesh contract (" << linear_algorithm
+                  << "): diag_error=" << max_errors[0]
+                  << ", offdiag_error=" << max_errors[1] << std::endl;
+    // Subtracting I from eps^-1 before scaling by V = 1e6 leaves O(1e-10) diagonal
+    // rounding error, whereas off-diagonal entries avoid identity cancellation.
+    assert(max_errors[0] < 1e-9);
+    assert(max_errors[1] < 1e-12);
 }
 
 double rectangular_gamma_volume_ratio()
@@ -1074,11 +1426,13 @@ double rectangular_gamma_volume_ratio()
 void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool rank_deficient,
                                        const bool zero_response, const int dielectric_option,
                                        const int block_size = 1,
-                                       const bool mixed_test = false, const bool gpu = false,
-                                       const bool mixed_shell_head = false, const int n = 4)
+                                       const bool ordinary_screening = false, const bool gpu = false,
+                                       const bool mixed_shell_head = false, const int n = 4,
+                                       const bool gamma_only = false,
+                                       const std::string &linear_algorithm = "scalapack")
 {
     if (mixed_shell_head &&
-        (dielectric_option != 53 || !rank_deficient || !zero_response || mixed_test))
+        (dielectric_option != 53 || !rank_deficient || !zero_response || ordinary_screening))
         throw std::invalid_argument("mixed-shell head oracle requires filtered option53 and zero response");
     const int retained = rank_deficient ? n - 1 : n;
     std::vector<double> eigenvalues{4.0, 2.0, 1.0, 0.5};
@@ -1118,10 +1472,11 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         {
             response_channels(2, 2) = -0.09;
             response_channels(3, 3) = -0.11;
-            response_channels(1, 2) = {0.012, 0.009};
-            response_channels(2, 1) = {0.012, -0.009};
-            response_channels(2, 3) = {0.006, -0.005};
-            response_channels(3, 2) = {0.006, 0.005};
+            const bool real_head_only = dielectric_option == 5;
+            response_channels(1, 2) = {0.012, real_head_only ? 0.0 : 0.009};
+            response_channels(2, 1) = std::conj(response_channels(1, 2));
+            response_channels(2, 3) = {0.006, real_head_only ? 0.0 : -0.005};
+            response_channels(3, 2) = std::conj(response_channels(2, 3));
         }
     }
     const auto adjoint = transpose(eigenvectors, true);
@@ -1159,7 +1514,10 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
 
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
-    pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI, 0.0, 0.0});
+    if (gamma_only)
+        pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    else
+        pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI, 0.0, 0.0});
     AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
     // With every auxiliary s-like, option53's s-block is the full Coulomb
     // matrix. Its unique leading head is the same first eigenchannel as the
@@ -1168,15 +1526,18 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
     if (dielectric_option == 53)
         aux_basis.set_l_shells(mixed_shell_head ? std::vector<std::vector<int>>{{0, 1}}
                                              : std::vector<std::vector<int>>{{0, 0, 0, 0}});
-    MeanField mf(1, 2, 2, 2);
-    for (int ik = 0; ik != 2; ++ik)
+    if (dielectric_option == 5)
+        aux_basis.set_l_shells({{0, 1}});
+    const int nk = as_int(pbc.klist.size());
+    MeanField mf(1, nk, 2, 2);
+    for (int ik = 0; ik != nk; ++ik)
     {
         mf.get_eigenvals()[0](ik, 0) = -1.0;
         mf.get_eigenvals()[0](ik, 1) = 1.0;
     }
-    TFGrids grids(mixed_test ? 3 : 1);
+    TFGrids grids(ordinary_screening ? 3 : 1);
     grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
-    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 2);
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
     ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
     desc_wfc.init(2, 2, 1, 1, 0, 0);
     desc_aux.init(n, n, block_size, block_size, 0, 0);
@@ -1214,7 +1575,7 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         }
     }
     velocity_matrix_t velocity;
-    initialize_velocity_matrix(velocity, 1, 2, 2);
+    initialize_velocity_matrix(velocity, 1, nk, 2);
     diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis, grids.get_freq_nodes(),
                         2, 2, 1, n, pbc, global::mpi_comm_global_h, blacs_h);
     headwing.init(0.0, bare_blocks);
@@ -1222,12 +1583,18 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
     headwing.init_wing(0.0, bare_blocks);
     headwing.set_0_wing();
     const auto actual =
-        compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, !mixed_test, dielectric_option,
-                                mixed_test ? std::vector<std::complex<double>>{} :
-                                             std::vector<std::complex<double>>{1.0},
-                                mixed_test ? nullptr : &headwing, blacs_h,
+        compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, !ordinary_screening, dielectric_option,
+                                ordinary_screening ? std::vector<double>{} : std::vector<double>{1.0},
+                                ordinary_screening ? nullptr : &headwing, blacs_h,
                                 desc_aux, false, ".", gpu, "scalapack",
-                                mixed_test ? "ddla" : "scalapack");
+                                ordinary_screening ? "ddla" : linear_algorithm);
+    if (gamma_only)
+    {
+        assert(actual.complex_q.empty());
+        assert(actual.real_q.size() == grids.get_freq_nodes().size());
+        for (const auto freq : grids.get_freq_nodes())
+            assert(actual.real_q.at(freq).count(pbc.klist.front()) == 1);
+    }
 
     for (std::size_t iq = 0; iq != pbc.klist.size(); ++iq)
     for (const auto freq : grids.get_freq_nodes())
@@ -1239,6 +1606,20 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
             frequency_dielectric *= -(1.0 + 0.25 * grids.get_freq_index(freq));
             for (int i = 0; i != n; ++i) frequency_dielectric(i, i) += 1.0;
             expected_channels = serial_inverse(frequency_dielectric);
+        }
+        if (dielectric_option == 5 && iq == 0)
+        {
+            // One s auxiliary selects e0 in ABF space. In the known Coulomb
+            // eigenbasis this direction overlaps all four channels.
+            auto eps = dielectric_channels.copy();
+            std::complex<double> projection{};
+            for (int i = 0; i != n; ++i)
+                for (int j = 0; j != n; ++j)
+                    projection += adjoint(i, 0) * eps(i, j) * eigenvectors(0, j);
+            for (int i = 0; i != n; ++i)
+                for (int j = 0; j != n; ++j)
+                    eps(i, j) += (1.0 - projection) * adjoint(i, 0) * eigenvectors(0, j);
+            expected_channels = serial_inverse(eps);
         }
         if (mixed_shell_head && iq == 0)
         {
@@ -1256,7 +1637,7 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
                 for (int j = 0; j != retained; ++j)
                     expected_channels(i, j) = coefficient * adjoint(i, 0) * std::conj(adjoint(j, 0));
         }
-        else if (!mixed_test && iq == 0 && (dielectric_option == 3 || dielectric_option == 53))
+        else if (!ordinary_screening && iq == 0 && (dielectric_option == 3 || dielectric_option == 53))
         {
             expected_channels(0, 0) = rectangular_gamma_volume_ratio();
             for (int i = 0; i != n; ++i)
@@ -1267,12 +1648,14 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         else
             for (int i = 0; i != n; ++i) expected_channels(i, i) -= 1.0;
         const auto expected = cut_root * eigenvectors * expected_channels * adjoint * cut_root;
-        const auto &result = actual.at(freq).at(pbc.klist[iq]);
+        const auto &q = pbc.klist[iq];
         double local_error = 0.0;
         for (int i = 0; i != desc_aux.m_loc(); ++i)
             for (int j = 0; j != desc_aux.n_loc(); ++j)
             {
-                const auto actual_value = result(i, j);
+                const auto actual_value = actual.real_q.empty()
+                    ? actual.complex_q.at(freq).at(q)(i, j)
+                    : std::complex<double>(actual.real_q.at(freq).at(q)(i, j));
                 const auto expected_value = expected(desc_aux.indx_l2g_r(i),
                                                      desc_aux.indx_l2g_c(j));
                 const double error = std::abs(actual_value - expected_value);
@@ -1290,15 +1673,17 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
             std::cout << "Gamma Wc dense control: rank=" << retained
                       << " zero_response=" << zero_response << " option=" << dielectric_option
                       << " block_size=" << block_size
-                      << " gpu=" << gpu << " mixed=" << mixed_test
+                      << " gpu=" << gpu << " ordinary_screening=" << ordinary_screening
                       << " mixed_shell_head=" << mixed_shell_head
+                      << " gamma_only=" << gamma_only
+                      << " linear_algorithm=" << (ordinary_screening ? "ddla" : linear_algorithm)
                       << " iq=" << iq << " ifreq=" << grids.get_freq_index(freq)
                       << " max_error=" << max_error << std::endl;
         assert(max_error < 1e-10);
     }
 }
 
-void verify_scalar_mixed_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filtered)
+void verify_scalar_gamma_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filtered)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
@@ -1341,7 +1726,8 @@ void verify_scalar_mixed_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filt
     for (const auto freq:grids.get_freq_nodes())
     {
         const auto expected=9.0*(1.0/(1.0-std::max(0.0,v)*response(freq))-1.0);
-        const auto &local=result.at(freq).at(q);
+        assert(result.complex_q.empty());
+        const auto &local=result.real_q.at(freq).at(q);
         for (size_t i=0;i<local.size();++i)
         {
             const double e=std::abs(local.ptr()[i]-expected);
@@ -1359,12 +1745,52 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
         for (const bool zero_response : {true, false})
             verify_gamma_wc_retained_identity(blacs_h, rank_deficient, zero_response, 3, 1, false, gpu);
     verify_gamma_wc_retained_identity(blacs_h, true, false, 1, 1, false, gpu);
+    verify_gamma_wc_retained_identity(blacs_h, true, false, 5, 1, false, gpu);
+    // Reuse the mixed s/p oracle at a single Gamma point: the s-head e0
+    // differs from the leading eigenvector of the full Coulomb matrix.
+    for (const bool filtered : {false, true})
+    {
+        verify_gamma_wc_retained_identity(blacs_h, filtered, false, 5, 1, false, gpu,
+                                          false, 4, true);
+#ifdef LIBRPA_USE_DDLA
+        verify_gamma_wc_retained_identity(blacs_h, filtered, false, 5, 2, false, gpu,
+                                          false, 4, true, "ddla");
+#endif
+    }
     // The filtered eigenvector starts inside a block, rather than at its edge.
     verify_gamma_wc_retained_identity(blacs_h, true, false, 3, 2, false, gpu);
     // Exercise wing scratch larger than the full matrix, including empty MPI owners.
     for (int n : {1, 2})
         verify_gamma_wc_retained_identity(blacs_h, false, false, 3, 1, false, gpu, false, n);
 }
+
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+void test_rectangular_gpu_headwing(const int rows, const int cols)
+{
+    BlacsCtxtHandler grid(MPI_COMM_WORLD);
+    grid.init();
+    if (rows < 1 || cols < 1 || rows == cols ||
+        grid.nprocs % rows != 0 || cols != grid.nprocs / rows)
+        throw std::invalid_argument("GPU head/wing test requires a rectangular grid covering all ranks");
+    grid.set_grid(rows, cols);
+    grid.init_ddla_handle(ddla::DdlaBackend::GPU);
+
+    // Check the production projection and rank-one update against the analytic Wc,
+    // including Cholesky-to-LU retry when the scalar head is negative.
+    const std::vector<double> head{1.25, -0.5, 1.1};
+    test_wc_layout(grid, "ddla", false, head, true, false, false, true);
+    test_wc_layout(grid, "ddla", true, head, true, false, false, true, false, 0, 2);
+    verify_gamma_wc_retained_identity(grid, true, false, 5, 2, false, true,
+                                      false, 4, true, "ddla");
+
+    // Full head/wing follows an independent route, including filtered modes.
+    verify_gamma_wc_retained_identity(grid, true, false, 3, 2, false, true);
+    verify_gamma_wc_retained_identity(grid, true, true, 53, 2, false, true, true);
+    if (grid.myid == 0)
+        std::cout << "GPU rectangular head/wing checks passed on "
+                  << rows << 'x' << cols << std::endl;
+}
+#endif
 
 #endif
 
@@ -1377,6 +1803,27 @@ int main(int argc, char *argv[])
     librpa_int::global::init_global_mpi(MPI_COMM_WORLD);
     librpa_int::global::init_global_io(false, "stdout", false);
 
+    int status = 0;
+    if (argc > 1 && std::string(argv[1]) == "--headwing-gpu-grid")
+    {
+        if (argc != 4)
+        {
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "Usage: test_epsilon --headwing-gpu-grid ROWS COLS\n";
+            status = 2;
+        }
+        else
+        {
+#if defined(LIBRPA_USE_LIBRI) && (defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP))
+            test_rectangular_gpu_headwing(std::stoi(argv[2]), std::stoi(argv[3]));
+#else
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "--headwing-gpu-grid requires LibRI and a CUDA/HIP build\n";
+            status = 2;
+#endif
+        }
+    }
+    else
     {
         BlacsCtxtHandler blacs_h(MPI_COMM_WORLD);
         blacs_h.init();
@@ -1396,52 +1843,68 @@ int main(int argc, char *argv[])
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::ROW);
         test_dense_wc_real_ct_matches_complex_real_part(MAJOR::COL, true);
         test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h);
+        test_dense_wc_gamma_ct_matches_frequency_sum(blacs_h, true);
+        test_parallel_matrix_export(blacs_h);
+        test_dense_wc_gamma_atom_pair_export(blacs_h);
+        test_dense_wc_gamma_atom_pair_export(blacs_h, false);
         test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
 #ifdef LIBRPA_USE_LIBRI
+        // A negative head forces the real Cholesky-to-LU retry.
+        const std::vector<double> real_head{1.25, -0.5, 1.1};
         test_wc_layout(blacs_h, "scalapack");
+        test_wc_layout(blacs_h, "scalapack", true);
+        // A single requested q=0 on a three-k-point mesh must use complex Wc.
+        test_wc_layout(blacs_h, "scalapack", false, real_head, false, false, false, false, true);
+        test_wc_layout(blacs_h, "scalapack", false, real_head);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, true);
+        // SOC/spinor inputs retain complex Wc even on a single-Gamma mesh.
+        test_wc_layout(blacs_h, "scalapack", true, {}, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "scalapack", true, real_head, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "scalapack", false, {}, false, true);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, false, true);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, true, false, false, false, false, 5);
+        test_wc_layout(blacs_h, "scalapack", false, real_head, false, false, true);
+        test_wc_small_gamma_mesh_contract(blacs_h, "scalapack");
 #ifdef LIBRPA_USE_DDLA
         test_wc_layout(blacs_h, "ddla");
+        test_wc_layout(blacs_h, "ddla", false, real_head);
+        test_wc_layout(blacs_h, "ddla", false, real_head, true);
+        test_wc_layout(blacs_h, "ddla", true, {}, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "ddla", true, real_head, true, false, false, false, false, 0, 2);
+        test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, false, false, 5);
+        test_wc_small_gamma_mesh_contract(blacs_h, "ddla");
+#endif
+#ifdef LIBRPA_USE_DDLA
+        for (bool filtered : {false, true})
+        {
+            verify_gamma_wc_retained_identity(blacs_h, filtered, false, 3, 1, true);
+            verify_scalar_gamma_wc(blacs_h, false, filtered);
+        }
 #endif
         test_gamma_wc_retained_identity(blacs_h);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (argc > 1 && std::string(argv[1]) == "--headwing-gpu")
         {
             blacs_h.init_ddla_handle(ddla::DdlaBackend::GPU);
+            test_wc_layout(blacs_h, "ddla", false, real_head, false, false, true, true);
+            test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true);
+            test_wc_layout(blacs_h, "ddla", false, {}, false, true, false, true);
+            test_wc_layout(blacs_h, "ddla", false, real_head, true, false, false, true, false, 5);
+            test_wc_layout(blacs_h, "ddla", true, {}, true, false, false, true, false, 0, 2);
+            test_wc_layout(blacs_h, "ddla", true, real_head, true, false, false, true, false, 0, 2);
             test_gamma_wc_retained_identity(blacs_h, true);
-        }
-#endif
-#ifdef LIBRPA_USE_DDLA
-        bool mixed_gpu = false;
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        mixed_gpu = argc > 1 && std::string(argv[1]) == "--mixed-gpu";
-        if (mixed_gpu) blacs_h.init_ddla_handle(ddla::DdlaBackend::GPU);
-#endif
-        blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
-        // Exercise the complete GPU head/wing caller, including E formation,
-        // filtered suffix packing, borrowed-buffer rewrite and final Sc
-        // products. Keep this independent of the mixed ordinary-Gamma flag.
-        if (mixed_gpu)
-            for (int option : {3, 53})
-                for (bool filtered : {false, true})
-                    for (int block_size : {1, 2})
-                        verify_gamma_wc_retained_identity(blacs_h, filtered, false,
-                            option, block_size, false, true);
-        if (mixed_gpu)
+            for (bool filtered : {false, true})
+            {
+                verify_gamma_wc_retained_identity(blacs_h, filtered, false, 3, 1, true, true);
+                verify_scalar_gamma_wc(blacs_h, true, filtered);
+                for (int block_size : {1, 2})
+                    verify_gamma_wc_retained_identity(blacs_h, filtered, false, 53, block_size, false, true);
+            }
             for (int block_size : {1, 2})
-                verify_gamma_wc_retained_identity(blacs_h, true, true, 53,
-                    block_size, false, true, true);
-        // Compare the full production ordinary-Gamma path with an independent
-        // dense inverse, including filtering and a complex Hermitian response.
-        librpa_int::global::dev_opts.use_mixed_type_ddla = true;
-        for (bool filtered : {false, true})
-        {
-            verify_gamma_wc_retained_identity(blacs_h, filtered, false, 3,
-                                               1, true, mixed_gpu);
-            verify_scalar_mixed_wc(blacs_h, mixed_gpu, filtered);
+                verify_gamma_wc_retained_identity(blacs_h, true, true, 53, block_size, false, true, true);
         }
-        librpa_int::global::dev_opts.use_mixed_type_ddla = false;
 #endif
 #endif
     }
@@ -1449,5 +1912,5 @@ int main(int argc, char *argv[])
     librpa_int::global::finalize_global_io();
     librpa_int::global::finalize_global_mpi();
     MPI_Finalize();
-    return 0;
+    return status;
 }

@@ -28,6 +28,13 @@
 
 ### Added
 
+- Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
+  bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
+  basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,
+  and at omega = 0 from a separate build on the doubled minimax time quadrature.
+  Full-crystal symmetry writes representative q-points with Delta operators.
+  The file formats are described under Output Control in the runtime parameters
+  ([#104](https://github.com/AESM-Group/LibRPA/pull/104)).
 - Added `linear_algorithm = scalapack|ddla` alongside `eigensolver_method` for
   independent dense-operation and Coulomb-eigensolver selection. The existing
   `use_gpu_replace_scalapack` flag promotes native operations to DDLA and native
@@ -60,6 +67,8 @@
   previously stopped after the response was built.
 
 ### Changed
+
+- Restricted real FP64 Wc screening to eligible Gamma-only meshes, including scalar head-only corrections. Every q on a multi-k mesh now uses complex FP64 throughout screening.
 
 - Aligned backend adapters with the released LibDDLA public interfaces and
   upstream LibRI's staged GPU callbacks. Use native mixed GEMM without custom
@@ -96,6 +105,13 @@
 ### Fixed
 
 - Fixed the k-star weight of collinear occupations in the native symmetry-reduced analytic head/wing path, present in v0.9.0. When the mean field came from native ABACUS with spatial symmetry and `nspin = 2`, the IBZ occupations carry the k-star multiplicity, but the head and wing applied a uniform per-point weight instead. Contributions of stars larger (smaller) than the grid average were over (under) weighted. In an 8x8x8 rocksalt MgO G0W0 band calculation this shifted the gap by about 57 meV (7.1695 eV against 7.2271 eV with symmetry off; 7.2262 eV after the fix, 0.9 meV). SOC and uniform-occupation inputs (PyATB bundle, FHI-aims) are unchanged.
+- Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
+  macroscopic head values in the internal Wc interface. Before this fix,
+  the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
+  could incorrectly succeed on a non-Hermitian head-corrected dielectric.
+  On two-by-two tests of revision `7e1a5cf`, maximum Wc entry errors were
+  0.242 and 0.0298, respectively. The public GW scalar-head input is real.
+
 - Fixed mixed matrix layouts in the dense LAPACK screened-interaction path (`use_scalapack_gw_wc = false`), present in v0.5.0 through v0.9.0. The mismatch caused an assertion failure and could give incorrect complex screened interactions when assertions were disabled. The numerical error depends on the input ([#66](https://github.com/AESM-Group/LibRPA/issues/66)).
 - Ignored Git metadata (`.git` file or directory) at the root of a user-supplied source path when computing third-party tree hashes. A submodule or clone at the pinned commit now has status `pinned` and not `unpinned`. Overlay copies leave out the root `.git`, so patching works for a submodule.
 - Detected parent greenX targets automatically, avoiding duplicate targets.

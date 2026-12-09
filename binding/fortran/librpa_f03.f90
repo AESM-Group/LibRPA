@@ -260,6 +260,8 @@ module librpa_f03
       integer(c_int) :: output_wc_rf_atom_pair
       integer(c_int) :: ifreq_output_wc_start
       integer(c_int) :: ifreq_output_wc_end
+      integer(c_int) :: output_chi0_rf
+      integer(c_int) :: output_chi0_static
    end type LibrpaOptions_c
 
    !> @brief High-level Fortran wrapper for runtime options.
@@ -280,7 +282,7 @@ module librpa_f03
       integer :: parallel_routing
       !> Real-space Coulomb matrix screening threshold.
       real(dp) :: vq_threshold
-      !> Experimental: use k-point-parallel distribution of SCF eigenvectors.
+      !> Experimental: distribute SCF eigenvectors and W over the SCF k-point groups.
       logical :: use_kpara_scf_eigvec
       !> Time-frequency integration grid type; use LIBRPA_TFGRID_* constants.
       integer :: tfgrids_type
@@ -443,6 +445,10 @@ module librpa_f03
       integer :: ifreq_output_wc_start
       !> Half-open \f$W^c\f$ frequency output end index; negative means all remaining frequencies.
       integer :: ifreq_output_wc_end
+      !> Export bare \f$\chi^0(R,i\omega_{\min})\f$ in the original auxiliary basis, before screening.
+      logical :: output_chi0_rf
+      !> Export bare static \f$\chi^0(R,i\omega=0)\f$ from a separate imaginary-time response build.
+      logical :: output_chi0_static
 
       contains
          procedure :: init => librpa_init_options
@@ -1269,6 +1275,8 @@ contains
       call sync_opt(opts%output_wc_rf_atom_pair,  opts%opts_c%output_wc_rf_atom_pair,  direction)
       call sync_opt(opts%ifreq_output_wc_start,   opts%opts_c%ifreq_output_wc_start,   direction)
       call sync_opt(opts%ifreq_output_wc_end,     opts%opts_c%ifreq_output_wc_end,     direction)
+      call sync_opt(opts%output_chi0_rf, opts%opts_c%output_chi0_rf, direction)
+      call sync_opt(opts%output_chi0_static, opts%opts_c%output_chi0_static, direction)
    end subroutine
 
    !> @brief Initialize runtime options to default values.
