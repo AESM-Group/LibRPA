@@ -2065,7 +2065,7 @@ void test_headwing_wfc_restore_applies_time_reversal()
     const auto wfc_bz = librpa_int::rotate_headwing_wfc_to_kstar_member(
         ctx, member, layouts, atom_nw, {0.0, 0.0, 0.0}, wfc_ibz, nullptr);
 
-    assert_complex_close(wfc_bz(0, 0), std::conj(wfc_ibz(0, 0)) * std::complex<double>{0.25, 0.75},
+    assert_complex_close(wfc_bz(0, 0), std::conj(wfc_ibz(0, 0) * std::complex<double>{0.25, 0.75}),
                          1e-12);
 }
 

@@ -673,14 +673,10 @@ ComplexMatrix rotate_headwing_wfc_to_kstar_member(
         throw std::runtime_error("headwing WFC rotation dimension mismatch");
     }
 
-    // `rotation` is the coefficient-side matrix for the generated member.
-    // The non-TR route is C_bz = C_ibz M. This was checked directly against
-    // full-BZ PyATB WFCs for nondegenerate Si bands.
-    if (member.time_reversal)
-    {
-        return conj(wfc_ibz) * rotation;
-    }
-    return wfc_ibz * rotation;
+    // Time reversal conjugates the spatial phase as well as the coefficients.
+    auto wfc_bz = wfc_ibz * rotation;
+    if (member.time_reversal) wfc_bz = conj(wfc_bz);
+    return wfc_bz;
 }
 
 std::array<ComplexMatrix, 2> rotate_headwing_spinor_wfc_to_kstar_member(

@@ -30,7 +30,7 @@ void test_independent_windows_spin_frames_and_spectator()
     AtomicBasis basis(std::vector<std::size_t>{1, 5, 3});
     basis.set_l_shells({{0}, {2}, {1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -165,7 +165,7 @@ void test_explicit_bands_across_overlapping_energy_ranges()
     AtomicBasis basis(std::vector<std::size_t>{5});
     basis.set_l_shells({{2}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -224,6 +224,18 @@ void test_explicit_bands_across_overlapping_energy_ranges()
         }
         require(rejected, "ambiguous energy and band selection was accepted");
     }
+
+    convention.bloch_phase = -1;
+    bool rejected = false;
+    try
+    {
+        build(options);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "cRPA accepted the opposite sign for the local orbital transform");
 }
 
 void test_common_sp_frame_with_cross_shell_overlap()
@@ -232,7 +244,7 @@ void test_common_sp_frame_with_cross_shell_overlap()
     AtomicBasis basis(std::vector<std::size_t>{5});
     basis.set_l_shells({{0, 0, 1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -293,7 +305,7 @@ void test_existing_state_character_and_pdos()
     AtomicBasis basis(std::vector<std::size_t>{2, 3});
     basis.set_l_shells({{0, 0}, {1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -401,7 +413,7 @@ void test_live_projector_probabilities()
     AtomicBasis basis(std::vector<std::size_t>{4});
     basis.set_l_shells({{0, 1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;
@@ -456,7 +468,7 @@ void test_parent_transport_across_band_reordering()
     AtomicBasis basis(std::vector<std::size_t>{4});
     basis.set_l_shells({{0, 1}});
     BasisConvention convention;
-    convention.bloch_phase = -1;
+    convention.bloch_phase = 1;
     convention.bloch_ratom = 0;
     convention.order = LIBRPA_ANGULAR_ORDER_ABS_PM;
     convention.coeff_m_negative = LIBRPA_RSH_COEFF_M_1;

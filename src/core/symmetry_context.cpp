@@ -602,12 +602,14 @@ std::complex<double> build_symmetry_kspace_phase(
         static_cast<double>(return_lattice.x),
         static_cast<double>(return_lattice.y),
         static_cast<double>(return_lattice.z)};
+    // The stored operation maps the member to the IBZ. Its inverse restores
+    // coefficients, with K.L + b (K.tau_to - k.tau_from) in fractional units.
     const double bracket =
         (k_target * return_lattice_double)
-        + static_cast<double>(basis_convention.bloch_ratom)
+        - static_cast<double>(basis_convention.bloch_ratom)
               * ((k_source * atom_from_frac) - (k_target * atom_to_frac));
     const double phase_arg =
-        -TWO_PI * static_cast<double>(basis_convention.bloch_phase) * bracket;
+        TWO_PI * static_cast<double>(basis_convention.bloch_phase) * bracket;
     return {std::cos(phase_arg), std::sin(phase_arg)};
 }
 
@@ -1122,6 +1124,7 @@ SymmetryKStarMember build_symmetry_kspace_operation_member(
     member.spatial_isym = spatial_isym;
     member.time_reversal = time_reversal;
     member.k_bz = k_bz;
+    member.rotation_k_ibz = k_ibz;
     member.atom_rotations.reserve(ctx.atom_to_type.size());
     const auto &operation =
         ctx.rspace_operations.at(static_cast<std::size_t>(spatial_isym));
@@ -1183,6 +1186,7 @@ void SymmetryContext::build_kstar_member_rotations(const int lmax)
             }
             const auto &operation = rspace_operations.at(static_cast<std::size_t>(spatial_isym));
 
+            member.rotation_k_ibz = star.k_ibz;
             member.atom_rotations.clear();
             member.atom_rotations.reserve(atom_to_type.size());
             for (const auto &[atom_from, atom_type] : atom_to_type)
@@ -1963,6 +1967,12 @@ static KSpaceRotationPlan build_operator_block_kspace_rotation_plan(
     auto plan = build_kspace_rotation_plan_skeleton(
         ctx, member, atom_counts, use_time_reversal, k_bz_target, label);
 
+    // Convert input coefficients to the IBZ label used for the cached blocks
+    // before the spatial rotation and any antiunitary conjugation.
+    Vector3_Order<int> source_shift{0, 0, 0};
+    if (member.rotation_k_ibz && ctx.basis_convention.bloch_ratom != 0)
+        source_shift = build_symmetry_equivalent_kpoint_shift(k_ibz, *member.rotation_k_ibz);
+
     plan.atom_M_blocks.resize(atom_counts.size());
     for (std::size_t atom = 0; atom < atom_counts.size(); ++atom)
     {
@@ -1970,6 +1980,9 @@ static KSpaceRotationPlan build_operator_block_kspace_rotation_plan(
         const auto& layout = get_symmetry_species_layout(layouts, atom_rotation->atom_type);
         plan.atom_M_blocks[atom] =
             build_symmetry_rotation_matrix(layout, atom_rotation->bloch_rsh_rotations);
+        if (source_shift != Vector3_Order<int>{0, 0, 0})
+            plan.atom_M_blocks[atom] *= build_symmetry_reciprocal_gauge_phase(
+                source_shift, atom_rotation->atom_to, ctx.input_coord_frac, ctx.basis_convention);
     }
 
     return plan;
@@ -2011,10 +2024,9 @@ static symmetry_atom_block_matrix_map_t rotate_symmetry_kspace_operator_blocks_i
 
         throw LIBRPA_RUNTIME_ERROR("Missing atom block while rotating the q-space operator");
     };
-    // The identity member at the IBZ representative is an exact no-op as long as no
-    // target-representative gauge shift is requested. Returning the original/hermitian-completed
-    // blocks here avoids rebuilding an M matrix that should mathematically be the identity.
+    // With atom phases, even an identity operation can change the source gauge.
     if (!apply_time_reversal && member.spatial_isym == 0 && k_bz_target == nullptr
+        && ctx.basis_convention.bloch_ratom == 0
         && same_fractional_kpoint(member.k_bz, k_ibz, kSymmetryCoordTol))
     {
         symmetry_atom_block_matrix_map_t identity_blocks;
@@ -2358,9 +2370,9 @@ std::array<ComplexMatrix, 3> build_symmetry_kspace_rotation_matrix_derivatives(
         const auto to_coord_cart = multiply_row_vector(
             Vector3_Order<double>{to_coord_iter->second}, ctx.lattice_vectors);
         const std::array<double, 3> target_displacement{{
-            lattice_shift_cart.x - static_cast<double>(bloch_ratom) * to_coord_cart.x,
-            lattice_shift_cart.y - static_cast<double>(bloch_ratom) * to_coord_cart.y,
-            lattice_shift_cart.z - static_cast<double>(bloch_ratom) * to_coord_cart.z,
+            lattice_shift_cart.x + static_cast<double>(bloch_ratom) * to_coord_cart.x,
+            lattice_shift_cart.y + static_cast<double>(bloch_ratom) * to_coord_cart.y,
+            lattice_shift_cart.z + static_cast<double>(bloch_ratom) * to_coord_cart.z,
         }};
         const std::array<double, 3> from_position{{
             from_coord_cart.x, from_coord_cart.y, from_coord_cart.z,
@@ -2385,9 +2397,9 @@ std::array<ComplexMatrix, 3> build_symmetry_kspace_rotation_matrix_derivatives(
             {
                 target_term += jacobian.at(alpha).at(beta) * target_displacement.at(beta);
             }
-            const double dphase = -static_cast<double>(bloch_phase)
+            const double dphase = static_cast<double>(bloch_phase)
                 * time_reversal_sign
-                * (target_term + static_cast<double>(bloch_ratom) * from_position.at(alpha));
+                * (target_term - static_cast<double>(bloch_ratom) * from_position.at(alpha));
             const std::complex<double> derivative_factor{0.0, dphase};
             for (int row = 0; row != nrows; ++row)
             {
@@ -2621,23 +2633,7 @@ ComplexMatrix rotate_symmetry_kspace_matrix(const SymmetryContext& ctx,
                                             const Vector3_Order<double>& k_ibz,
                                             const bool use_time_reversal,
                                             const Vector3_Order<double>* k_bz_target)
-{    // -------------------------------------------------------------------------
-    // Rotate D(k_ibz) to D(k_bz) using the input-convention Bloch rotation matrix M.
-    //
-    // Important: ABACUS defines the Bloch phase with k_bz, while the
-    // internal restore_dm() path uses k_ibz when constructing M(R, k). We must
-    // therefore rebuild the internal matrix by multiplying the exported block
-    // with exp[i (k_ibz - k_bz) · O], where O is the atom-resolved return
-    // lattice. This is the AO counterpart of the already validated side
-    // phase correction.
-    //
-    // ABACUS col-major:  D^T(k_bz) = M† · D^T(k_ibz) · M
-    // Row-major:         D(k_bz)   = M^T · D(k_ibz) · M*
-    //
-    // Block formula (M_I = M[S(I), I]):
-    //   non-TRS:  D_bz[I, J] = M_I^T  · D_ibz[S(I), S(J)]  · conj(M_J)
-    //   TRS:      D_bz[I, J] = M_I†   · conj(D_ibz[S(I), S(J)]) · M_J
-    // -------------------------------------------------------------------------
+{
     const auto offsets = build_atom_offsets(atom_nw);
     const int nao_total = offsets.back();
     if (matrix_ibz.nr != nao_total || matrix_ibz.nc != nao_total)
@@ -2656,14 +2652,7 @@ ComplexMatrix rotate_symmetry_kspace_matrix(const SymmetryContext& ctx,
 
     ComplexMatrix rotated_matrix(nao_total, nao_total);
 
-    // Apply the block-level rotation formula.
-    //
-    // ABACUS col-major formula:  D^T(k_bz) = M† · D^T(k_ibz) · M
-    // Row-major equivalent:      D(k_bz)   = M^T · D(k_ibz) · M*
-    //
-    // M[S(I), I] is the internal ABACUS Bloch rotation block reconstructed from
-    // the generated shell rotation times the return-lattice phase correction.
-    //
+    // For row coefficients C_bz = C_ibz M, the density is C^T f C*.
     // Block formulas (M_I denotes M[S(I), I]):
     //   non-TRS:  D_bz[I, J] = M_I^T  · D_ibz[S(I), S(J)]  · conj(M_J)
     //   TRS:      D_bz[I, J] = M_I†   · D_ibz[S(I), S(J)]* · M_J

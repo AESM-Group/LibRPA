@@ -159,6 +159,15 @@ convention and real-space symmetry operations through `set_basis_convention` and
 `set_symmetry_operations`; the convention values must match those used by the calling
 electronic-structure code.
 
+For an orbital centered at $\boldsymbol{\tau}_i + \mathbf{R}$, the Bloch sum
+uses $\exp[i s \mathbf{k}\cdot(\mathbf{R}+b\boldsymbol{\tau}_i)]$,
+where $s$ is `bloch_phase` and $b$ is `bloch_ratom`. The FHI-aims and ABACUS
+readers use `(+1, 0)`. If your C, C++ or Fortran code copied the old
+`(-1, 0)` preset for these coefficients, change the sign in
+`set_basis_convention` and leave the coefficients unchanged. Use `-1` for a
+negative-exponential Bloch sum. The cRPA window builder supports only
+`(+1, 0)`.
+
 The C and C++ APIs additionally provide packed-complex Coulomb setters:
 
 - {librpa}`librpa_set_aux_bare_coulomb_k_atom_pair_packed` /

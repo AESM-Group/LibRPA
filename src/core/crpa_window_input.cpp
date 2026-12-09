@@ -159,11 +159,11 @@ CrpaWindowBuildResult build_crpa_window_input(
         overlap_k.size() != kfrac_list.size())
         throw LIBRPA_INVALID_ARGUMENT(
             "cRPA window construction requires matching scalar or two-component KS/basis/k data");
-    // The downstream lattice Fourier transform uses the same cell-periodic convention.
-    if (!is_basis_convention_set(convention) || convention.bloch_phase != -1 ||
+    // The pair vertex uses t(A) = T(-A) = sum_k exp(+ik.A) Phi(k) / Nk.
+    if (!is_basis_convention_set(convention) || convention.bloch_phase != 1 ||
         convention.bloch_ratom != 0)
         throw LIBRPA_INVALID_ARGUMENT(
-            "cRPA window orbitals require a specified cell-periodic basis convention");
+            "cRPA window orbitals require bloch_phase = +1 and bloch_ratom = 0");
 
     const auto parent_m = orbital_components(options.parent_orbitals);
     const auto output_m = orbital_components(options.output_orbitals);

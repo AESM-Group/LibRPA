@@ -599,21 +599,6 @@ static SymmetryContext build_two_atom_swap_kstar_context()
     return ctx;
 }
 
-static ComplexMatrix restore_test_wfc_to_member(
-    const SymmetryContext &ctx, const SymmetryKStarMember &member,
-    const std::vector<SpeciesBasisLayout> &wfc_layouts,
-    const std::map<atom_t, size_t> &atom_nw,
-    const Vector3_Order<double> &k_ibz, const ComplexMatrix &wfc_ibz)
-{
-    const auto rotation = build_symmetry_kspace_rotation_matrix(
-        ctx, wfc_layouts, member, atom_nw, k_ibz, member.time_reversal, &member.k_bz);
-    if (member.time_reversal)
-    {
-        return conj(wfc_ibz) * rotation;
-    }
-    return wfc_ibz * conj(rotation);
-}
-
 static void set_two_atom_reduced_kstar_meanfield(MeanField &mf)
 {
     mf.get_efermi() = 0.0;
@@ -630,16 +615,14 @@ static void set_two_atom_reduced_kstar_meanfield(MeanField &mf)
     wfc(1, 1) = {-0.8, -0.1};
 }
 
-static MeanField build_two_atom_full_bz_meanfield_from_kstar(
-    const SymmetryContext &ctx, const std::vector<SpeciesBasisLayout> &wfc_layouts,
-    const std::map<atom_t, size_t> &atom_nw)
+static MeanField build_two_atom_full_bz_meanfield_from_kstar(bool time_reversal)
 {
     MeanField mf_ibz(1, 1, 2, 2);
     set_two_atom_reduced_kstar_meanfield(mf_ibz);
 
     MeanField mf_full(1, 2, 2, 2);
     mf_full.get_efermi() = mf_ibz.get_efermi();
-    const auto &star = ctx.kstars.front();
+    const auto &c = mf_ibz.get_eigenvectors()[0][0][0];
     for (int ik = 0; ik != 2; ++ik)
     {
         mf_full.get_eigenvals()[0](ik, 0) = mf_ibz.get_eigenvals()[0](0, 0);
@@ -647,22 +630,28 @@ static MeanField build_two_atom_full_bz_meanfield_from_kstar(
         mf_full.get_weight()[0](ik, 0) = 1.0;
         mf_full.get_weight()[0](ik, 1) = 0.0;
         auto &wfc_full = mf_full.get_eigenvectors()[0][0][ik];
-        wfc_full = restore_test_wfc_to_member(
-            ctx, star.members[static_cast<std::size_t>(ik)], wfc_layouts, atom_nw,
-            star.k_ibz, mf_ibz.get_eigenvectors()[0][0][0]);
+        wfc_full = c;
+        if (ik == 1)
+        {
+            // The swap maps (a, b) to (i b, -a) before time reversal.
+            for (int band = 0; band < c.nr; ++band)
+            {
+                wfc_full(band, 0) = cplxdb{0.0, 1.0} * c(band, 1);
+                wfc_full(band, 1) = -c(band, 0);
+            }
+            if (time_reversal) wfc_full = conj(wfc_full);
+        }
     }
     return mf_full;
 }
 
-static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(bool masked = false, bool exclude_lowest = false)
+static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
+    bool masked = false, bool exclude_lowest = false, bool time_reversal = false)
 {
-    if (size_global < 2) return;
-
-    const auto ctx = build_two_atom_swap_kstar_context();
+    auto ctx = build_two_atom_swap_kstar_context();
+    ctx.kstars.front().members.back().time_reversal = time_reversal;
     AtomicBasis atbasis_wfc(std::vector<size_t>{1, 1});
     atbasis_wfc.set_l_shells({{0}, {0}});
-    const auto wfc_layouts = atbasis_wfc.build_species_basis_layouts(ctx.atom_to_type);
-    const std::map<atom_t, size_t> atom_nw{{0, 1}, {1, 1}};
     PeriodicBoundaryData pbc;
 
     const std::vector<Vector3_Order<double>> kfrac_ibz{{0.0, 0.0, 0.0}};
@@ -670,7 +659,7 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(bool maske
     const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
     const std::vector<double> taus{-0.25, 0.25};
 
-    MeanField mf_full = build_two_atom_full_bz_meanfield_from_kstar(ctx, wfc_layouts, atom_nw);
+    MeanField mf_full = build_two_atom_full_bz_meanfield_from_kstar(time_reversal);
     const auto expected_dmat_R0 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs.front());
     const auto expected_dmat_R1 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs.back());
     const std::vector<bool> mask{!exclude_lowest, !masked};
@@ -1269,6 +1258,7 @@ int main (int argc, char *argv[])
     test_dm_gf_kblacs_para_redistributed_full_wfc();
     test_dmat_kblacs_reduced_kstar_matches_symmetry_restore();
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier();
+    test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(false, false, true);
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(true);
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(false, true);
     test_gf_kblacs_reduced_kstar_spinor_matches_serial_restore();
