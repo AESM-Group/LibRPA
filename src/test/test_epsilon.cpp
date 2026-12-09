@@ -1764,6 +1764,34 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
         verify_gamma_wc_retained_identity(blacs_h, false, false, 3, 1, false, gpu, false, n);
 }
 
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+void test_rectangular_gpu_headwing(const int rows, const int cols)
+{
+    BlacsCtxtHandler grid(MPI_COMM_WORLD);
+    grid.init();
+    if (rows < 1 || cols < 1 || rows == cols ||
+        grid.nprocs % rows != 0 || cols != grid.nprocs / rows)
+        throw std::invalid_argument("GPU head/wing test requires a rectangular grid covering all ranks");
+    grid.set_grid(rows, cols);
+    grid.init_ddla_handle(ddla::DdlaBackend::GPU);
+
+    // Check the production projection and rank-one update against the analytic Wc,
+    // including Cholesky-to-LU retry when the scalar head is negative.
+    const std::vector<double> head{1.25, -0.5, 1.1};
+    test_wc_layout(grid, "ddla", false, head, true, false, false, true);
+    test_wc_layout(grid, "ddla", true, head, true, false, false, true, false, 0, 2);
+    verify_gamma_wc_retained_identity(grid, true, false, 5, 2, false, true,
+                                      false, 4, true, "ddla");
+
+    // Full head/wing follows an independent route, including filtered modes.
+    verify_gamma_wc_retained_identity(grid, true, false, 3, 2, false, true);
+    verify_gamma_wc_retained_identity(grid, true, true, 53, 2, false, true, true);
+    if (grid.myid == 0)
+        std::cout << "GPU rectangular head/wing checks passed on "
+                  << rows << 'x' << cols << std::endl;
+}
+#endif
+
 #endif
 
 }  // namespace
@@ -1775,6 +1803,27 @@ int main(int argc, char *argv[])
     librpa_int::global::init_global_mpi(MPI_COMM_WORLD);
     librpa_int::global::init_global_io(false, "stdout", false);
 
+    int status = 0;
+    if (argc > 1 && std::string(argv[1]) == "--headwing-gpu-grid")
+    {
+        if (argc != 4)
+        {
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "Usage: test_epsilon --headwing-gpu-grid ROWS COLS\n";
+            status = 2;
+        }
+        else
+        {
+#if defined(LIBRPA_USE_LIBRI) && (defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP))
+            test_rectangular_gpu_headwing(std::stoi(argv[2]), std::stoi(argv[3]));
+#else
+            if (global::mpi_comm_global_h.is_root())
+                std::cerr << "--headwing-gpu-grid requires LibRI and a CUDA/HIP build\n";
+            status = 2;
+#endif
+        }
+    }
+    else
     {
         BlacsCtxtHandler blacs_h(MPI_COMM_WORLD);
         blacs_h.init();
@@ -1863,5 +1912,5 @@ int main(int argc, char *argv[])
     librpa_int::global::finalize_global_io();
     librpa_int::global::finalize_global_mpi();
     MPI_Finalize();
-    return 0;
+    return status;
 }

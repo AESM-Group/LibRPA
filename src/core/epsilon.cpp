@@ -2895,12 +2895,6 @@ WcFreqQResult compute_Wc_freq_q_impl(
             if (n_nonsingular == 0)
                 throw LIBRPA_RUNTIME_ERROR(
                     "Gamma head correction requires a non-singular Coulomb eigenvector");
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-            if (use_gpu_replace_scalapack && blacs_h.nprows != blacs_h.npcols)
-                throw LIBRPA_RUNTIME_ERROR(
-                    "GPU Gamma head-only PGEMM requires a square process grid "
-                    "(blacs_h.nprows == blacs_h.npcols)");
-#endif
             if (use_real_gamma)
             {
                 global::lib_printf_root("Applying Gamma head-only correction with real FP64 matrices\n");

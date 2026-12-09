@@ -248,9 +248,8 @@ for one q point per group. Collection, redistribution and unequal q workloads
 can limit scaling. Groups without a q point in a batch are idle.
 
 GPU groups have separate DDLA handles and retain each process's GPU
-assignment. The existing GPU Gamma head-only correction requires a square
-BLACS grid inside each group. External LibDDLA installations need the same
-subcommunicator device-assignment behavior as the bundled dependency.
+assignment. External LibDDLA installations need the same subcommunicator
+device-assignment behavior as the bundled dependency.
 Existing cRPA restrictions on k-distributed eigenvectors still apply.
 
 ## Task-specific guides
