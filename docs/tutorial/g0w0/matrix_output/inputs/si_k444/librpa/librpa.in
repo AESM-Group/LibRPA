@@ -1,0 +1,25 @@
+task = g0w0
+input_preset = fhi-aims
+input_dir = ../dataset
+output_dir = librpa.d
+nfreq = 16
+tfgrids_type = minimax
+option_dielect_func = 0
+replace_w_head = t
+parallel_routing = libri
+
+# k-space matrices in the NAO basis.
+output_exx_mat_k = t
+output_gw_sigc_mat_kf = t
+
+# k-space matrices in the KS basis, and the KS diagonal of the correlation self-energy.
+output_exx_ks_mat_k = t
+output_gw_sigc_ks_mat_kf = t
+output_gw_sigc_ks_kf = t
+# Optional: restrict the KS states of the matrix output (zero-based, half-open).
+# istate_output_mat_start = 10
+# istate_output_mat_end = 18
+
+# Real-space matrices in the NAO basis: exchange and imaginary-frequency correlation blocks.
+output_exx_mat_r = t
+output_gw_sigc_mat_rf = t

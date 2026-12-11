@@ -140,5 +140,18 @@ def add_changelog_heading_ids(app, relative_path, parent_docname, content):
     content[0] = ''.join(lines)
 
 
+def number_tutorial_figures(app, builder):
+    """Start figure numbering at 1 on each HTML tutorial page."""
+    if builder.name != 'html':
+        return
+
+    for docname, numbers in builder.env.toc_fignumbers.items():
+        if docname.startswith('tutorial/') and 'figure' in numbers:
+            numbers['figure'] = {
+                figure_id: (i,) for i, figure_id in enumerate(numbers['figure'], start=1)
+            }
+
+
 def setup(app):
     app.connect('include-read', add_changelog_heading_ids)
+    app.connect('write-started', number_tutorial_figures)
