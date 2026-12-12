@@ -84,6 +84,51 @@ The build produces the following files. Installation paths are relative to `CMAK
 Fortran binding is built when `-DLIBRPA_ENABLE_FORTRAN_BIND=ON`.
 When you change the compiler or MPI installation, make sure you use a new build directory to avoid potential incompatibility issue.
 
+### Checking BLAS threading
+
+For [hybrid MPI/OpenMP runs](driver_usage.md#hybrid-mpiopenmp-parallelism-and-blas-threading),
+choose a threaded BLAS that shares LibRPA's OpenMP runtime. A sequential
+BLAS leaves each BLAS call on one core even when LibRPA's own loops run
+in parallel.
+
+On Linux, check the resolved paths in the same environment as the job.
+For a shared build, run these commands from the source directory:
+
+```bash
+ldd build/chi0_main.exe
+ldd build/src/librpa.so
+```
+
+Check for unexpected library paths, missing dependencies and multiple
+OpenMP runtimes (such as both `libgomp` and `libiomp5`). For statically
+linked libraries, inspect the link command from a verbose build
+(`cmake --build build --verbose`).
+
+**OpenBLAS.** Prefer a build with `USE_OPENMP=1`. To check the threading
+model, pass the absolute path of the OpenBLAS library reported by `ldd`
+to this probe:
+
+```bash
+python3 - /path/to/libopenblas.so <<'PYTHON'
+import ctypes
+import sys
+blas = ctypes.CDLL(sys.argv[1])
+print(blas.openblas_get_parallel())
+PYTHON
+```
+
+The [OpenBLAS query](https://www.openmathlib.org/OpenBLAS/docs/faq/) returns
+`2` for OpenMP, `1` for a non-OpenMP threaded build (typically pthreads)
+and `0` for a sequential build. It identifies the threading model of that
+file. The [runtime settings](https://www.openmathlib.org/OpenBLAS/docs/runtime_variables/)
+determine the thread limit.
+
+**Intel oneMKL.** LibRPA's [MKL finder](compile_options.md#mklroot)
+selects `mkl_gnu_thread` for GCC and `mkl_intel_thread` for Intel and LLVM
+C++ compilers. If you supply your own link line, check for the matching
+threading layer. `mkl_sequential` disables threading. If you see only
+`mkl_rt`, check the runtime selection with `MKL_VERBOSE=1` on a short run.
+
 ### CUDA build
 
 Use compatible LibDDLA headers and libraries, and LibRI headers with the
