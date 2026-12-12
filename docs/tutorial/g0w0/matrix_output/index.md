@@ -39,7 +39,7 @@ The files are written under [`output_dir`](runtime-parameter-output-dir) in Hart
 All indices are zero-based. `S`: spin. `K`: k point. `F`: frequency.
 `P`: band k-point set (band files exist only when the dataset has a band path).
 `s_BK`: bra and ket spinor indices (`s_00` without spinors). `N`: MPI rank.
-With spinor wavefunctions, the k-space NAO file names also contain `_spinor_BK` after `ispin_S`.
+With spinor wavefunctions, the k-space NAO file names also contain `_spinor_B_K` after `ispin_S`, for example `_spinor_0_1`.
 
 ## Example
 
@@ -256,7 +256,7 @@ same states are compared.
 
 We now examine the exchange matrix at Γ from the example above.
 This matrix is real and symmetric.
-As shown in Fig. 1, the two darkest cells correspond to diagonal elements of the core-state block, both with a value of −9.00 Ha.
+As shown in {numref}`fig-exx-ks-gamma`, the two darkest cells correspond to diagonal elements of the core-state block, both with a value of −9.00 Ha.
 The largest off-diagonal element, 0.724 Ha, appears at (0, 3) and (3, 0).
 
 ```{figure} exx_ks_gamma.png
