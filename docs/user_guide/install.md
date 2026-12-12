@@ -84,6 +84,54 @@ The build produces the following files. Installation paths are relative to `CMAK
 Fortran binding is built when `-DLIBRPA_ENABLE_FORTRAN_BIND=ON`.
 When you change the compiler or MPI installation, make sure you use a new build directory to avoid potential incompatibility issue.
 
+### Checking BLAS threading
+
+For [hybrid MPI/OpenMP runs](driver_usage.md#hybrid-mpiopenmp-parallelism-and-blas-threading),
+choose a threaded BLAS that shares LibRPA's OpenMP runtime. A sequential
+BLAS leaves each BLAS call on one core even when LibRPA's own loops run
+in parallel.
+
+On Linux, run `ldd` from the source directory in the job environment.
+The driver can load a shared BLAS even when LibRPA itself is static.
+
+```bash
+ldd build/chi0_main.exe
+if [ -f build/src/librpa.so ]; then  # -DBUILD_SHARED_LIBS=ON
+    ldd build/src/librpa.so
+fi
+```
+
+Check for unexpected library paths, missing dependencies and multiple
+OpenMP runtimes (such as both `libgomp` and `libiomp5`). For static BLAS,
+inspect the link command by adding `--verbose` to the initial build
+(`cmake --build build --verbose`). An up-to-date build may skip linking.
+
+**OpenBLAS.** Prefer a build with `USE_OPENMP=1`. To check the threading
+model and thread limit, run this probe with the job's thread settings
+and the absolute path reported by `ldd`.
+
+```bash
+python3 - /path/to/libopenblas.so <<'PYTHON'
+import ctypes
+import sys
+blas = ctypes.CDLL(sys.argv[1])
+print(blas.openblas_get_parallel())
+print(blas.openblas_get_num_threads())
+PYTHON
+```
+
+The [OpenBLAS query](https://www.openmathlib.org/OpenBLAS/docs/faq/) returns
+`2` for OpenMP, `1` for a non-OpenMP threaded build (typically pthreads)
+and `0` for a sequential build. The second line gives the thread limit
+for the probe's [runtime settings](https://www.openmathlib.org/OpenBLAS/docs/runtime_variables/).
+An individual BLAS call may use fewer threads.
+
+**Intel oneMKL.** LibRPA's [MKL finder](compile_options.md#mklroot)
+selects `mkl_gnu_thread` for GCC and `mkl_intel_thread` for Intel and LLVM
+C++ compilers. If you supply your own link line, check for the matching
+threading layer. `mkl_sequential` disables threading. If you see only
+`mkl_rt`, check the runtime selection with `MKL_VERBOSE=1` on a short run.
+
 ### CUDA build
 
 Use compatible LibDDLA headers and libraries, and LibRI headers with the

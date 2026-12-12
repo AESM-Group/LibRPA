@@ -200,29 +200,90 @@ auxiliary wing. These diagnostic files do not change the response calculation.
 
 ### Run the calculation
 
-After setting up the input file `librpa.in`, the LibRPA driver can be called by issuing:
+In the directory containing `librpa.in` and the input data, run
+`/path/to/LibRPA/build/chi0_main.exe` directly for a single process.
+
+Both Open MPI examples below use **OpenMP OpenBLAS**. After loading your
+modules, [check which BLAS the job uses](install.md#checking-blas-threading).
+Apply only the settings for that backend before either `mpirun` command.
+
+- **OpenMP OpenBLAS** uses `OMP_NUM_THREADS`. The examples clear any
+  inherited `OPENBLAS_DEFAULT_NUM_THREADS`. Its effect depends on the
+  OpenBLAS version and call, so check the thread limit with the probe
+  in the installation guide.
+- **pthread OpenBLAS** needs a separate thread limit. Keep the `unset`
+  line and add `export OPENBLAS_NUM_THREADS=1` as a starting point.
+  This avoids oversubscription from extra BLAS threads inside OpenMP
+  loops, but also limits BLAS calls outside those loops to one thread.
+  Prefer OpenMP OpenBLAS for hybrid runs.
+- **Threaded oneMKL** with an OpenMP threading layer gives `MKL_NUM_THREADS`
+  priority over `OMP_NUM_THREADS`. Check for inherited
+  [`MKL_DOMAIN_NUM_THREADS`](https://www.intel.com/content/www/us/en/docs/onemkl/developer-guide-linux/2023-2/mkl-domain-num-threads.html)
+  settings such as `MKL_DOMAIN_BLAS=8` that override the global count.
+  Replace the OpenBLAS line with these commands in either example.
+  Individual calls may use fewer threads.
+
+  ```bash
+  unset MKL_DOMAIN_NUM_THREADS
+  export MKL_NUM_THREADS="$OMP_NUM_THREADS"
+  ```
+
+#### Pure MPI
+
+Allocate at least four physical cores for four ranks. Limit OpenMP and BLAS
+to one thread per rank and check that Open MPI reports a different physical
+core for each rank.
 
 ```bash
-/path/to/LibRPA/build/chi0_main.exe
+export OMP_NUM_THREADS=1
+unset OPENBLAS_DEFAULT_NUM_THREADS  # OpenMP OpenBLAS
+mpirun -np 4 --map-by core --bind-to core \
+    --report-bindings /path/to/LibRPA/build/chi0_main.exe
 ```
 
-To run with multiple processes using MPI, you can simply invoke the relevant MPI driver,
-for example
+#### Hybrid MPI/OpenMP parallelism and BLAS threading
+
+This single-node Slurm script targets 16 physical cores, with four MPI
+ranks and four OpenMP threads per rank. Use `--hint=nomultithread` where
+supported to request one hardware thread per core. On systems with
+simultaneous multithreading (SMT), a Slurm CPU may represent a hardware
+thread or a physical core. Check the site's allocation policy and adjust
+the request so that each rank gets four distinct physical cores.
 
 ```bash
-mpirun -np <nprocs> /path/to/LibRPA/build/chi0_main.exe
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks=4
+#SBATCH --cpus-per-task=4
+#SBATCH --hint=nomultithread
+
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export OMP_PLACES=cores
+export OMP_PROC_BIND=close
+export OMP_MAX_ACTIVE_LEVELS=1
+unset OPENBLAS_DEFAULT_NUM_THREADS  # OpenMP OpenBLAS
+
+mpirun -np "$SLURM_NTASKS" --map-by "slot:PE=$OMP_NUM_THREADS" \
+    --bind-to core --report-bindings /path/to/LibRPA/build/chi0_main.exe
 ```
 
-where `<nprocs>` is the number of MPI processes.
-In addition, you want to run with multiple threads, you need to specify the
-environment variable `OMP_NUM_THREADS`. For example
+Check the binding report for four physical cores per rank with no overlap.
+If `SLURM_CPUS_PER_TASK` counts SMT siblings, set `OMP_NUM_THREADS` and
+Open MPI's `PE` to the number of physical cores bound to each rank.
+Increasing the thread count alone cannot widen a rank's binding.
 
-```bash
-export OMP_NUM_THREADS=4
-mpirun -np 4 /path/to/LibRPA/build/chi0_main.exe
-```
+LibRPA uses OpenMP loops and calls BLAS for dense matrix operations.
+With a shared OpenMP runtime, `OMP_MAX_ACTIVE_LEVELS=1` prevents nested
+active OpenMP teams. It cannot limit a separate pthread pool.
+The driver's `Maximal number of threads` reports the OpenMP limit.
+If a matrix operation still uses only one core per rank, check the loaded
+BLAS library and sample CPU use during that operation.
 
-This will run the LibRPA calculation using 4 MPI processes, each with 4 OpenMP threads.
+Threaded BLAS does not enable OpenMP in ELPA itself. When LibRPA builds
+ELPA from source, set [`-DLIBRPA_ELPA_OPENMP=ON`](compile_options.md#librpa-elpa-openmp)
+to enable it (default `OFF`). For an external ELPA, check whether it was
+built with OpenMP and whether its OpenMP runtime is compatible with
+LibRPA and BLAS.
 
 ### k-point parallelism for W
 
