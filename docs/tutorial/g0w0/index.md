@@ -10,4 +10,5 @@ Currently available tutorials:
 :maxdepth: 1
 
 Band structure with FHI-aims dataset <band_basic_aims/index>
+Self-energy matrix output and post-processing <matrix_output/index>
 ```

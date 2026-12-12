@@ -6,3 +6,5 @@ doxygen/librpa
 !Makefile
 # Now generated via user_guide/runtime_parameters.yml
 user_guide/runtime_parameters.md
+
+!tutorial/g0w0/matrix_output/references/*/librpa/librpa.out
