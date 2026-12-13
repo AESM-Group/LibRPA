@@ -534,6 +534,9 @@ if(LIBRPA_ENABLE_DRIVER OR LIBRPA_DDLA_TARGET)
   list(REMOVE_DUPLICATES CMAKE_INSTALL_RPATH)
 endif()
 
+if(LIBRPA_USE_FFTW)
+  include(ResolveFFTW)
+endif()
 include(ResolveGreenX)
 message(STATUS "Third-party sources: ${LIBRPA_THIRDPARTY_SUMMARY}")
 

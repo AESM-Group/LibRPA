@@ -21,7 +21,7 @@ Set them when you first configure the build directory:
 | --- | --- |
 | `CMAKE_CXX_COMPILER` | C++ compiler or MPI C++ wrapper |
 | `CMAKE_Fortran_COMPILER` | Fortran compiler or MPI Fortran wrapper, required even without the binding |
-| `CMAKE_C_COMPILER` | C compiler or MPI C wrapper for ELPA source builds |
+| `CMAKE_C_COMPILER` | C compiler or MPI C wrapper for ELPA and FFTW source builds |
 | `CMAKE_CXX_FLAGS`<br>`CMAKE_Fortran_FLAGS`<br>`CMAKE_C_FLAGS` | Flags for the corresponding language |
 | `CMAKE_PREFIX_PATH` | Additional package search prefixes; header-only dependencies have separate include-path options |
 
@@ -37,6 +37,8 @@ It also includes selected standard CMake options for reference, but does not cov
 | Option                                                      | Type              | Default    |
 |-------------------------------------------------------------|-------------------|------------|
 | [`LIBRPA_USE_FFTW`](#librpa-use-fftw)                       | bool              | `OFF`      |
+| [`FFTW_SOURCE_DIR`](#fftw-source-dir) | path | empty |
+| [`FFTW3_ROOT`](#fftw3-root) | path | empty |
 | [`LIBRPA_USE_LIBRI`](#librpa-use-libri)                     | bool              | `ON`       |
 | [`LIBRPA_USE_LIBRI_GPU`](#librpa-use-libri-gpu)             | bool              | `OFF`      |
 | [`LIBRPA_USE_CUDA`](#librpa-use-cuda)                       | bool              | `OFF`      |
@@ -86,11 +88,25 @@ It also includes selected standard CMake options for reference, but does not cov
 ### `LIBRPA_USE_FFTW`
 
 Enable batched CPU transforms of the LibRI independent-particle response
-from R to q and the screened interaction Wc from q to R. Configure with
-`-DLIBRPA_USE_FFTW=ON` and, for a nonstandard installation, set
-`-DFFTW3_ROOT=/path/to/fftw`. The build needs `fftw3.h` and the double-precision
-`fftw3` library. OpenMP parallelizes independent matrix elements, so no
-FFTW thread library is required.
+from R to q and the screened interaction Wc from q to R. FFTW is off by default.
+Choose one of the following configurations.
+
+```sh
+# Download and build the pinned release
+cmake -B build -DLIBRPA_USE_FFTW=ON
+
+# Use a prebuilt installation
+cmake -B build-installed -DLIBRPA_USE_FFTW=ON -DFFTW3_ROOT=/path/to/fftw
+
+# Build an extracted FFTW release
+cmake -B build-source -DLIBRPA_USE_FFTW=ON -DFFTW_SOURCE_DIR=/path/to/fftw-3.3.11
+```
+
+A parent target `FFTW3::fftw3` or `fftw3` takes precedence over either path.
+Otherwise, supply at most one path. An invalid path stops configuration.
+With neither path, CMake uses the managed source and the usual
+{ref}`offline archive settings <install-offline>`. OpenMP parallelizes independent
+matrix elements, so no FFTW thread library is required.
 
 The FFT path needs a complete unshifted mesh in the local transform.
 It retains the positive phase and spin weights for the response and the
@@ -100,6 +116,19 @@ off-grid transforms retain the existing algorithms. The FFT scratch arrays
 are limited to 64 MiB per active transform. If a single worker cannot fit,
 the original transform is used. The order of summation can change roundoff.
 No driver input or file format changes are required.
+
+(fftw-source-dir)=
+### `FFTW_SOURCE_DIR`
+
+Path to an unpacked release with `CMakeLists.txt`, `api/fftw3.h` and generated
+FFT codelets. Source builds require a C compiler and use double precision.
+
+(fftw3-root)=
+### `FFTW3_ROOT`
+
+Installation prefix containing `include/fftw3.h` and the double-precision
+`fftw3` library in `lib`, `lib64` or the matching multiarch library directory.
+For example, use `-DFFTW3_ROOT=/usr` with Ubuntu's `libfftw3-dev`.
 
 (librpa-use-libri)=
 ### `LIBRPA_USE_LIBRI`
