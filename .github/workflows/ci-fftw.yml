@@ -17,17 +17,17 @@ jobs:
       OMPI_MCA_rmaps_base_oversubscribe: "1"
     steps:
       - uses: actions/checkout@v4
-      - name: Install MPI, math libraries and FFTW
+      - name: Install MPI and math libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y gfortran libopenmpi-dev openmpi-bin \
-            libopenblas-openmp-dev libscalapack-openmpi-dev libfftw3-dev
+            libopenblas-openmp-dev libscalapack-openmpi-dev
       - name: Cache third-party archives
         uses: actions/cache@v4
         with:
           path: thirdparty/downloads
           key: thirdparty-${{ hashFiles('thirdparty/manifest.cmake') }}
-      - name: Build the driver and selected tests
+      - name: Build managed FFTW, the driver and selected tests
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DBLA_VENDOR=OpenBLAS -DLIBRPA_ENABLE_FORTRAN_BIND=OFF \
