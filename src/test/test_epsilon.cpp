@@ -24,6 +24,7 @@
 #include "../mpi/base_mpi.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
 
@@ -337,10 +338,13 @@ void test_wc_fourier_single_mode()
         pairs[0][1][q] = std::move(row);
         dense[0.5][q] = std::move(col);
     }
+    FFTTestLog log;
     const auto wr = FT_Wc_freq_q(comm, dense, pbc, true);
     assert(dense.empty());
     const auto atom = FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
                                  pbc.Rlist, false, "", false);
+    log.check_fft("FFTW dense Wc q->R batches: ");
+    log.check_fft("FFTW atom-pair Wc q->R blocks: ");
     for (const auto &r : pbc.Rlist)
     {
         const auto &x = wr.at(0.5).at(r);

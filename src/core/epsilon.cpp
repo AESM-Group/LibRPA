@@ -5151,6 +5151,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                                         return a.to_array() == b.to_array();
                                     }))
             {
+                // Release the old scratch before allocating the replacement.
+                fft.reset();
                 fft = std::make_unique<SpatialFFT>(SpatialFFT::Kind::q_to_r, pbc.period_array,
                                                    pbc.latvec, qs);
                 plan_qs = std::move(qs);
