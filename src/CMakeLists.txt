@@ -27,6 +27,15 @@ set_target_properties(rpa_lib PROPERTIES
 
 target_link_libraries(rpa_lib PRIVATE ${LIBRPA_GREENX_TARGET})
 
+if(LIBRPA_USE_FFTW)
+  find_path(FFTW3_INCLUDE_DIR fftw3.h HINTS ${FFTW3_ROOT} PATH_SUFFIXES include REQUIRED)
+  find_library(FFTW3_LIBRARY NAMES fftw3 HINTS ${FFTW3_ROOT} PATH_SUFFIXES lib lib64 REQUIRED)
+  target_sources(rpa_lib PRIVATE math/spatial_fft.cpp)
+  target_compile_definitions(rpa_lib PRIVATE LIBRPA_USE_FFTW)
+  target_include_directories(rpa_lib PRIVATE "${FFTW3_INCLUDE_DIR}")
+  target_link_libraries(rpa_lib PRIVATE "${FFTW3_LIBRARY}")
+endif()
+
 if(LIBRPA_ELPA_TARGET)
   # Public LibRPA headers include ELPA declarations, so consumers need the
   # selected ELPA target's include directories as part of the interface.

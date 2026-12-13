@@ -318,6 +318,45 @@ void assert_wq_rspace_maps_close(
     }
 }
 
+// One Bloch phase gives a delta at R = -1. A wrong sign moves the peak
+// to +1 and a missing normalization changes its height by a factor of three.
+void test_wc_fourier_single_mode()
+{
+    const auto pbc = make_wq_full_pbc();
+    const auto &comm = global::mpi_comm_global_h;
+    const AtomicBasis basis(std::vector<std::size_t>{2, 19});
+    std::map<double, std::map<Vector3_Order<double>, Matz>> dense;
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old pairs;
+    for (const auto &q : pbc.klist)
+    {
+        Matz row(2, 19, MAJOR::ROW), col(2, 19, MAJOR::COL);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+                row(i, j) = col(i, j) =
+                    std::complex<double>(i + 1, j - 3) * std::polar(1., -TWO_PI * q.x);
+        pairs[0][1][q] = std::move(row);
+        dense[0.5][q] = std::move(col);
+    }
+    const auto wr = FT_Wc_freq_q(comm, dense, pbc, true);
+    assert(dense.empty());
+    const auto atom = FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
+                                 pbc.Rlist, false, "", false);
+    for (const auto &r : pbc.Rlist)
+    {
+        const auto &x = wr.at(0.5).at(r);
+        const auto &y = atom.at(0).at(1).at(r);
+        assert(x.major() == MAJOR::COL && y.major() == MAJOR::ROW);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+            {
+                const auto expected = (r.x + 1) % 3 == 0 ? std::complex<double>(i + 1, j - 3)
+                                                         : std::complex<double>{};
+                assert_complex_close(x(i, j), expected, 1.e-12);
+                assert_complex_close(y(i, j), expected, 1.e-12);
+            }
+    }
+}
+
 void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
 {
     const auto pbc_full = make_wq_full_pbc();
@@ -1832,6 +1871,7 @@ int main(int argc, char *argv[])
         test_gamma_s_head_vector(blacs_h);
         test_head_only_trace_logdet_can_use_reduced_response(blacs_h);
         test_trace_logdet_accounts_for_complex_row_pivot(blacs_h);
+        test_wc_fourier_single_mode();
         test_wq_to_wr_symmetry_reduced_q_matches_full_bz();
         test_wq_to_wr_antiunitary_member_conjugates();
         test_wq_to_wr_symmetry_collective_handles_empty_local_rank();

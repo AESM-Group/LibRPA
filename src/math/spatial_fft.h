@@ -1,0 +1,44 @@
+#pragma once
+
+#include <array>
+#include <complex>
+#include <memory>
+#include <vector>
+
+#include "matrix3.h"
+#include "vector3_order.h"
+
+namespace librpa_int
+{
+// A local batch of independent matrix elements on a Born-von Karman grid.
+// One caller owns the plan and its scratch space for the duration of a transform.
+class SpatialFFT
+{
+    using Z = std::complex<double>;
+    using Cells = std::vector<Vector3_Order<int>>;
+    struct Plan;
+    std::unique_ptr<Plan> plan_;
+
+public:
+    enum class Kind
+    {
+        real_r_to_q,
+        complex_r_to_q,
+        q_to_r
+    };
+
+    SpatialFFT(Kind kind, const std::array<int, 3> &period, const Matrix3 &lat,
+               const std::vector<Vector3_Order<double>> &qs);
+    ~SpatialFFT();
+    bool available() const { return bool(plan_); }
+    std::size_t scratch_bytes() const;
+
+    // Sources and destinations follow the caller's R and q orders. A false
+    // return leaves the destination untouched for the direct transform.
+    template <class T>
+    bool r_to_q(const Cells &rs, const std::vector<const T *> &src, const std::vector<Z *> &dst,
+                std::size_t elements, double scale);
+    bool q_to_r(const Cells &rs, const std::vector<const Z *> &src, const std::vector<Z *> &dst,
+                std::size_t elements);
+};
+}  // namespace librpa_int
