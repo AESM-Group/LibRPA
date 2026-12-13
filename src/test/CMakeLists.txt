@@ -374,6 +374,10 @@ if(LIBRPA_LIBRI_HAS_HARTREE)
 endif()
 
 config_test(test_conventional_chi0 1)
+if(LIBRPA_USE_FFTW)
+  target_compile_definitions(test_conventional_chi0 PRIVATE LIBRPA_USE_FFTW)
+  target_compile_definitions(test_epsilon PRIVATE LIBRPA_USE_FFTW)
+endif()
 add_test(NAME test_conventional_chi0_mpi2 COMMAND mpirun -np 2 $<TARGET_FILE:test_conventional_chi0>)
 add_test(NAME test_conventional_chi0_mpi4 COMMAND mpirun -np 4 $<TARGET_FILE:test_conventional_chi0>)
 set_tests_properties(test_conventional_chi0 test_conventional_chi0_mpi2 test_conventional_chi0_mpi4

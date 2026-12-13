@@ -111,7 +111,13 @@ class EditedPrBuildTest(unittest.TestCase):
             }, {
                 "path": "owner/repo/.github/workflows/ci-macos.yml@merge",
                 "sha": "merge", "ref": "refs/pull/92/merge",
+            }, {
+                "path": "owner/repo/.github/workflows/ci-fftw.yml@merge",
+                "sha": "merge", "ref": "refs/pull/92/merge",
             }],
+        }
+        self.fftw_job = {
+            "name": "FFTW / Linux CPU", "status": "completed", "conclusion": "success",
         }
         self.job = {
             "name": "oneAPI / ONEAPI", "status": "completed", "conclusion": "success",
@@ -126,7 +132,7 @@ class EditedPrBuildTest(unittest.TestCase):
         } for ddla in ("OFF", "ON")]
         self.api = Mock(side_effect=lambda path, **kwargs: (
             {"workflow_runs": [self.run]} if "scheduler.yml" in path
-            else {"jobs": [self.job, *self.gpu_jobs, *self.macos_jobs]}
+            else {"jobs": [self.job, self.fftw_job, *self.gpu_jobs, *self.macos_jobs]}
         ))
         diff = patch("check_ci_changes.build_required", return_value=True)
         self.diff = diff.start()
@@ -184,7 +190,14 @@ class EditedPrBuildTest(unittest.TestCase):
     def test_macos_workflow_must_match_the_merge_revision(self):
         self.run["referenced_workflows"][2]["sha"] = "older-merge"
         self.assertTrue(self.decision())
-        self.run["referenced_workflows"].pop()
+        self.run["referenced_workflows"].pop(2)
+        self.assertTrue(self.decision())
+
+    def test_fftw_must_pass_on_the_same_merge(self):
+        self.fftw_job["conclusion"] = "skipped"
+        self.assertTrue(self.decision())
+        self.fftw_job["conclusion"] = "success"
+        self.run["referenced_workflows"][-1]["sha"] = "older-merge"
         self.assertTrue(self.decision())
 
     def test_other_head_or_current_run_does_not_skip_build(self):
@@ -228,7 +241,7 @@ class EditedPrBuildTest(unittest.TestCase):
             {"workflow_runs": [dict(self.run, id=42)] * 100},
             {"workflow_runs": [self.run]},
             {"jobs": [dict(self.job, name="other")] * 100},
-            {"jobs": [self.job, *self.gpu_jobs, *self.macos_jobs]},
+            {"jobs": [self.job, self.fftw_job, *self.gpu_jobs, *self.macos_jobs]},
         ]
         self.assertFalse(self.decision())
         self.assertIn("page=2", self.api.call_args_list[1].args[0])

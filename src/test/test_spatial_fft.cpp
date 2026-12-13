@@ -24,7 +24,8 @@ template <class T>
 void check(Cell dims, double scale)
 {
     // Non-orthogonal lattice, independently shuffled real and reciprocal grids.
-    Matrix3 lat(1, 1, 0, 1, 0, 1, 0, 1, 1);
+    const Matrix3 lat(2, 1, 0, 0, 3, 1, 1, 0, 4);
+    std::vector<Q> fractional;
     std::vector<Q> qs;
     std::vector<R> cells;
     for (int i = 0; i < dims[0]; ++i)
@@ -34,14 +35,24 @@ void check(Cell dims, double scale)
                 const int a = i - dims[0] / 2, b = j - dims[1] / 2, c = k - dims[2] / 2;
                 const double x = double(a) / dims[0], y = double(b) / dims[1],
                              z = double(c) / dims[2];
-                qs.emplace_back((x + y - z) / 2, (x + z - y) / 2, (y + z - x) / 2);
+                fractional.emplace_back(x, y, z);
                 cells.emplace_back(a, b, c);
             }
 
     std::mt19937 gen(19);
-    std::shuffle(qs.begin(), qs.end(), gen);
+    std::shuffle(fractional.begin(), fractional.end(), gen);
     std::shuffle(cells.begin(), cells.end(), gen);
+    // Solve lat * q_cart = q_frac explicitly. The reference phases below use
+    // the original fractional coordinates, independent of the matrix routines.
+    for (const auto &f : fractional)
+        qs.emplace_back((12 * f.x - 4 * f.y + f.z) / 25, (f.x + 8 * f.y - 2 * f.z) / 25,
+                        (-3 * f.x + f.y + 6 * f.z) / 25);
     const auto n = qs.size();
+    const auto angle = [&](std::size_t k, std::size_t r) {
+        const auto &f = fractional[k];
+        const auto &cell = cells[r];
+        return TWO_PI * (f.x * cell.x + f.y * cell.y + f.z * cell.z);
+    };
     constexpr int ne = 37;  // Exercise a partial final tile.
     std::vector<std::array<T, ne>> field(n);
     std::vector<std::array<Z, ne>> modes(n), back(n);
@@ -73,7 +84,7 @@ void check(Cell dims, double scale)
         std::array<Z, ne> expected{};
         for (std::size_t r = 0; r < n; ++r)
         {
-            const auto phase = std::polar(scale, TWO_PI * (qs[k] * (cells[r] * lat)));
+            const auto phase = std::polar(scale, angle(k, r));
             for (int e = 0; e < ne; ++e) expected[e] += phase * field[r][e];
         }
         for (int e = 0; e < ne; ++e) assert(std::abs(expected[e] - modes[k][e]) < 3.e-12);
@@ -81,19 +92,36 @@ void check(Cell dims, double scale)
     SpatialFFT inverse(SpatialFFT::Kind::q_to_r, dims, lat, qs);
     assert(inverse.q_to_r(cells, freq, real_space, ne));
     for (std::size_t r = 0; r < n; ++r)
-        for (int e = 0; e < ne; ++e) assert(std::abs(back[r][e] - scale * field[r][e]) < 1.e-12);
+    {
+        std::array<Z, ne> expected{};
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            const auto phase = std::polar(1. / n, -angle(k, r));
+            for (int e = 0; e < ne; ++e) expected[e] += phase * modes[k][e];
+        }
+        for (int e = 0; e < ne; ++e)
+        {
+            assert(std::abs(back[r][e] - expected[e]) < 1.e-12);
+            assert(std::abs(back[r][e] - scale * field[r][e]) < 1.e-12);
+        }
+    }
 
     const auto saved = modes;
     auto duplicate = cells;
     duplicate[0] = duplicate[1];
     assert(!forward.r_to_q(duplicate, input, result, ne, scale));
     cells.pop_back();
+    input.pop_back();
+    result.pop_back();
     assert(!forward.r_to_q(cells, input, result, ne, scale));
     assert(modes == saved);
+    const auto first_q = qs[0];
     qs[0] = qs[1];
     assert(!SpatialFFT(kind, dims, lat, qs).available());
+    qs[0] = first_q;
     qs[0].x += 1.e-5;
     assert(!SpatialFFT(kind, dims, lat, qs).available());
+    qs[0] = first_q;
     qs.pop_back();
     assert(!SpatialFFT(kind, dims, lat, qs).available());
 }
