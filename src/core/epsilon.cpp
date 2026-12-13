@@ -22,6 +22,9 @@
 #include "../math/lapack_connector.h"
 #include "../math/matrix_m.h"
 #include "../math/scalapack_connector.h"
+#ifdef LIBRPA_USE_FFTW
+#include "../math/spatial_fft.h"
+#endif
 #include "../math/utils_matrix_m_mpi.h"
 #include "../math/utils_matrix_mpi.h"
 #include "../math/vector3_order.h"
@@ -4228,23 +4231,27 @@ static void FT_Wc_freq_q_into(
     {
         throw LIBRPA_RUNTIME_ERROR("Dense Wc symmetry restore is missing symmetry inputs");
     }
-    // initialize conversion matrix.
-    // major does not have to conform the original one
-    Matz coeff_k2r(n_k_points, n_k_points, MAJOR::COL);
-    for (int ik = 0; ik < n_k_points; ik++)
-    {
-        for (int ir = 0; ir < n_k_points; ir++)
-        {
-            const auto &R = Rlist[ir];
-            const auto ang = - klist_full[ik] * (R * latvec) * TWO_PI;
-            coeff_k2r(ik, ir) = complex<double>(cos(ang), sin(ang));
-        }
-    }
-    coeff_k2r *= 1.0 / n_k_points;
-    // if (librpa_int::global::myid_global == 0) cout << coeff_k2r << endl;
+    std::size_t packing_bytes = gbytes;
+#ifdef LIBRPA_USE_FFTW
+    SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, latvec, klist_full);
+    packing_bytes -= fft.scratch_bytes();
+    std::size_t fft_batches = 0;
+#endif
+    // Construct the quadratic phase table only if a batch needs the direct sum.
+    Matz coeff_k2r;
+    const auto prepare_phase_matrix = [&]() {
+        if (coeff_k2r.size()) return;
+        coeff_k2r = Matz(n_k_points, n_k_points, MAJOR::COL);
+        for (int ik = 0; ik < n_k_points; ++ik)
+            for (int ir = 0; ir < n_k_points; ++ir)
+            {
+                const auto ang = -klist_full[ik] * (Rlist[ir] * latvec) * TWO_PI;
+                coeff_k2r(ik, ir) = complex<double>(cos(ang), sin(ang));
+            }
+        coeff_k2r *= 1.0 / n_k_points;
+    };
 
-    // Each workspace receives half of the combined one-GiB budget.
-    const auto max_elements = gbytes / (2 * sizeof(cplxdb));
+    const auto max_elements = packing_bytes / (2 * sizeof(cplxdb));
     if (as_size(n_k_points) > max_elements)
         throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
     const auto size_batch_max = std::max<std::size_t>(1, std::min(max_elements / n_k_points, size));
@@ -4339,10 +4346,31 @@ static void FT_Wc_freq_q_into(
                         }
                     }
                 }
-                // Transform
-                LapackConnector::gemm_f('N', 'N', size_this_batch, n_r_this_batch, n_k_points,
-                                        1.0, kmat.data(), size_batch_max, coeff_k2r.ptr() + n_k_points * displ_r, n_k_points,
-                                        0.0, rmat.data(), size_batch_max);
+                // Use the same packed full-BZ columns after star restoration
+                // and the same real-residual checks for either transform.
+                bool transformed = false;
+#ifdef LIBRPA_USE_FFTW
+                if (fft.available() && n_r_this_batch == as_size(n_k_points))
+                {
+                    std::vector<const cplxdb *> src;
+                    std::vector<cplxdb *> dst;
+                    for (int i = 0; i < n_k_points; ++i)
+                    {
+                        src.push_back(kmat.data() + i * size_batch_max);
+                        dst.push_back(rmat.data() + i * size_batch_max);
+                    }
+                    transformed = fft.q_to_r(Rlist, src, dst, size_this_batch);
+                    if (transformed) ++fft_batches;
+                }
+#endif
+                if (!transformed)
+                {
+                    prepare_phase_matrix();
+                    LapackConnector::gemm_f('N', 'N', size_this_batch, n_r_this_batch, n_k_points,
+                                            1.0, kmat.data(), size_batch_max,
+                                            coeff_k2r.ptr() + n_k_points * displ_r, n_k_points,
+                                            0.0, rmat.data(), size_batch_max);
+                }
                 // Add to the mapping
                 if (use_real_output)
                 {
@@ -4423,6 +4451,9 @@ static void FT_Wc_freq_q_into(
         }
     }
 
+#ifdef LIBRPA_USE_FFTW
+    ofs_myid << "FFTW dense Wc q->R batches: " << fft_batches << '\n';
+#endif
     if (comm_h.is_root())
     {
         lib_printf("Done converting Wc(q,w) -> Wc(R,w)\n");
@@ -5090,20 +5121,55 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     }
 
     vector<pair<Vector3_Order<int>, pair<atom_t, atom_t>>> iR_atpair_all;
-    // allocate space before hand
-    for (auto R : Rlist)
+#ifdef LIBRPA_USE_FFTW
+    std::unique_ptr<SpatialFFT> fft;
+    vector<Vector3_Order<double>> plan_qs;
+    std::size_t fft_pairs = 0;
+#endif
+    for (const auto &[Mu, Nu] : atpairs_unique)
     {
-        for (auto atpair_unique : atpairs_unique)
+        const int n_mu = atbasis_abf[Mu];
+        const int n_nu = atbasis_abf[Nu];
+        auto &blocks = Wc_R[Mu][Nu];
+        for (const auto &R : Rlist) blocks[R] = Matz(n_mu, n_nu, major_Wc);
+
+#ifdef LIBRPA_USE_FFTW
+        if (has_full_q && n_k_points > 1 && n_mu && n_nu && Rlist.size() == as_size(n_k_points))
         {
-            const auto Mu = atpair_unique.first;
-            const int n_mu = atbasis_abf[Mu];
-            const auto Nu = atpair_unique.second;
-            const int n_nu = atbasis_abf[Nu];
-            Wc_R[Mu][Nu][R] = matrix_m<complex<double>>(n_mu, n_nu, major_Wc);
-            iR_atpair_all.push_back({R, atpair_unique});
+            // Use the actual q keys of this pair, which may have a different
+            // order from the dense full-BZ list.
+            vector<Vector3_Order<double>> qs;
+            vector<const cplxdb *> src;
+            for (const auto &[q, block] : Wc_q.at(Mu).at(Nu))
+            {
+                if (block.nr() != n_mu || block.nc() != n_nu) break;
+                qs.push_back(q);
+                src.push_back(block.ptr());
+            }
+            if (!fft || !std::equal(qs.begin(), qs.end(), plan_qs.begin(), plan_qs.end(),
+                                    [](const auto &a, const auto &b) {
+                                        return a.to_array() == b.to_array();
+                                    }))
+            {
+                fft = std::make_unique<SpatialFFT>(SpatialFFT::Kind::q_to_r, pbc.period_array,
+                                                   pbc.latvec, qs);
+                plan_qs = std::move(qs);
+            }
+            vector<cplxdb *> dst;
+            for (const auto &R : Rlist) dst.push_back(blocks.at(R).ptr());
+            if (fft->q_to_r(Rlist, src, dst, as_size(n_mu) * n_nu))
+            {
+                ++fft_pairs;
+                continue;
+            }
         }
+#endif
+        for (const auto &R : Rlist) iR_atpair_all.push_back({R, {Mu, Nu}});
     }
 
+#ifdef LIBRPA_USE_FFTW
+    global::ofs_myid << "FFTW atom-pair Wc q->R blocks: " << fft_pairs << '\n';
+#endif
     lib_printf_coll("Task %4d: distributing %d {I, J, R} on %d threads\n",
                     comm_h.myid, iR_atpair_all.size(),
                     omp_get_max_threads());

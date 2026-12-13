@@ -36,6 +36,7 @@ It also includes selected standard CMake options for reference, but does not cov
 
 | Option                                                      | Type              | Default    |
 |-------------------------------------------------------------|-------------------|------------|
+| [`LIBRPA_USE_FFTW`](#librpa-use-fftw)                       | bool              | `OFF`      |
 | [`LIBRPA_USE_LIBRI`](#librpa-use-libri)                     | bool              | `ON`       |
 | [`LIBRPA_USE_LIBRI_GPU`](#librpa-use-libri-gpu)             | bool              | `OFF`      |
 | [`LIBRPA_USE_CUDA`](#librpa-use-cuda)                       | bool              | `OFF`      |
@@ -80,6 +81,25 @@ It also includes selected standard CMake options for reference, but does not cov
 | [`BLAS_LIBRARIES`](#blas-libraries) | library list | detected |
 
 ## Option details
+
+(librpa-use-fftw)=
+### `LIBRPA_USE_FFTW`
+
+Enable batched CPU transforms of the LibRI independent-particle response
+from R to q and the screened interaction Wc from q to R. Configure with
+`-DLIBRPA_USE_FFTW=ON` and, for a nonstandard installation, set
+`-DFFTW3_ROOT=/path/to/fftw`. The build needs `fftw3.h` and the double-precision
+`fftw3` library. OpenMP parallelizes independent matrix elements, so no
+FFTW thread library is required.
+
+The FFT path needs a complete unshifted mesh in the local transform.
+It retains the positive phase and spin weights for the response and the
+negative phase and inverse grid size for Wc. Dense Wc uses the existing
+full-grid packing after symmetry restoration. Gamma-only, incomplete and
+off-grid transforms retain the existing algorithms. The FFT scratch arrays
+are limited to 64 MiB per active transform. If a single worker cannot fit,
+the original transform is used. The order of summation can change roundoff.
+No driver input or file format changes are required.
 
 (librpa-use-libri)=
 ### `LIBRPA_USE_LIBRI`
