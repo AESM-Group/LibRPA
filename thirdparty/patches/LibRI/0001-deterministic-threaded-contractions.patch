@@ -586,16 +586,19 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  		this->Hs.clear();
 --- a/include/RI/ri/LRI-cal_loop3_CPU_fine_grained_lock.hpp
 +++ b/include/RI/ri/LRI-cal_loop3_CPU_fine_grained_lock.hpp
-@@ -13,7 +13,7 @@
+@@ -12,8 +12,10 @@
+ #include "../global/Array_Operator.h"
  #include "../global/Tensor_Multiply.h"
  
++#include <limits>
++#include <stdexcept>
  #include <omp.h>
 -#ifdef __MKL_RI
 +#if defined(__MKL_RI) || defined(LIBRI_LOCAL_MKL)
  #include <mkl_service.h>
  #endif
  
-@@ -24,7 +24,8 @@
+@@ -24,7 +26,8 @@
  void LRI<TA,Tcell,Ndim,Tdata>::cal_loop3_CPU_fine_grained_lock(
  	const std::vector<Label::ab_ab> &labels,
  	std::map<TA, std::map<TAC, Tensor<Tdata>>> &Ds_result,
@@ -605,7 +608,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  {
  	using namespace Array_Operator;
  
-@@ -34,23 +35,82 @@
+@@ -34,23 +37,93 @@
  	std::map<TA, std::map<TAC, Tensor<Tdata>>> Ds_a_transpose, Ds_b_transpose;
  	std::tie(Ds_a_transpose, Ds_b_transpose) = tools.cal_Ds_transpose(labels);
  
@@ -620,6 +623,20 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +	const int requested = this->parallel->contraction_threads;
 +	const int workers = requested>0 ? requested : omp_get_max_threads();
 +
++	// icpx 2026.2 can crash when collapsing loops containing ordered or
++	// critical regions. Flatten those pairs in row-major order instead.
++	// Filtering only removes entries. Check the bounds before entering OpenMP.
++	for(const auto label : labels)
+ 	{
+-		std::map<TA, std::map<TAC, Tensor<Tdata>>> Ds_result_thread;
+-
+-		for(const Label::ab_ab &label : labels)
++		const auto &axes = this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label));
++		if(!axes.a01.empty() && std::max(axes.b01.size(), axes.b2.size())
++			> std::numeric_limits<std::size_t>::max() / axes.a01.size())
++			throw std::overflow_error("LibRI contraction pair count overflow");
++	}
++
 +	// Multiply independent physical tasks in parallel. Commit in iteration order so
 +	// their grouping and additions are independent of thread count and timing.
 +
@@ -630,10 +647,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +	using Row = std::map<TAC,Tensor<Tdata>>;
 +	constexpr std::size_t width = 4;
 +	struct Contribution
- 	{
--		std::map<TA, std::map<TAC, Tensor<Tdata>>> Ds_result_thread;
--
--		for(const Label::ab_ab &label : labels)
++	{
 +		TAC origin{};
 +		Row values;
 +	};
@@ -699,7 +713,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  			switch(label)
  			{
  
-@@ -58,6 +118,7 @@
+@@ -58,6 +131,7 @@
  
  				case Label::ab_ab::a0b0_a1b1:
  				{
@@ -707,7 +721,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b0).Ds_ab ),
-@@ -71,57 +132,83 @@
+@@ -71,57 +145,83 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
@@ -829,7 +843,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b1).Ds_ab ),
-@@ -135,52 +222,77 @@
+@@ -135,52 +235,77 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
@@ -945,7 +959,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					} // end for Ab2
  				} break; // end case a0b1_a1b0
  
-@@ -188,6 +300,7 @@
+@@ -188,6 +313,7 @@
  
  				case Label::ab_ab::a0b0_a1b2:
  				{
@@ -953,7 +967,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b0).Ds_ab ),
-@@ -201,57 +314,82 @@
+@@ -201,57 +327,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
  
@@ -1074,7 +1088,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b1).Ds_ab ),
-@@ -265,57 +403,82 @@
+@@ -265,57 +416,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
  
@@ -1195,7 +1209,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b0).Ds_ab ),
-@@ -329,57 +492,82 @@
+@@ -329,57 +505,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
  
@@ -1316,7 +1330,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b1).Ds_ab ),
-@@ -393,52 +581,76 @@
+@@ -393,52 +594,76 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
  
@@ -1431,7 +1445,7 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					} // end for Ab01
  				} break; // end case a0b2_a1b1
  
-@@ -446,6 +658,7 @@
+@@ -446,6 +671,7 @@
  
  				case Label::ab_ab::a0b0_a2b1:
  				{
@@ -1439,16 +1453,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b0).Ds_ab );
-@@ -459,59 +672,81 @@
+@@ -459,59 +685,84 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
 +						const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
@@ -1503,13 +1513,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
 -							const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
 -							if(D_a0b0.empty())	continue;
@@ -1550,15 +1568,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab01, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab01, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b0_a2b1
  
  				case Label::ab_ab::a0b1_a2b0:
@@ -1567,16 +1586,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b1).Ds_ab );
-@@ -525,59 +760,81 @@
+@@ -525,59 +776,84 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
 +						const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
@@ -1631,13 +1646,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
 -							const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
 -							if(D_a0b1.empty())	continue;
@@ -1678,15 +1701,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab01, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab01, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b1_a2b0
  
  				case Label::ab_ab::a1b0_a2b1:
@@ -1695,16 +1719,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b0).Ds_ab );
-@@ -591,59 +848,81 @@
+@@ -591,59 +867,84 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
 +						const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
@@ -1759,13 +1779,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
 -							const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
 -							if(D_a1b0.empty())	continue;
@@ -1806,15 +1834,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab01, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab01, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b0_a2b1
  
  				case Label::ab_ab::a1b1_a2b0:
@@ -1823,16 +1852,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b1).Ds_ab );
-@@ -657,61 +936,83 @@
+@@ -657,61 +958,86 @@
  					const std::vector<TAC> &list_Ab2 =
  						list_Ab2_Db;
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
 +						const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
@@ -1887,13 +1912,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
 -							const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
 -							if(D_a1b1.empty())	continue;
@@ -1934,15 +1967,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab01, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab01, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b1_a2b0
  
  			  // Aab_Aab::a01b01_a2b2
@@ -1953,16 +1987,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b0).Ds_ab );
-@@ -725,59 +1026,79 @@
+@@ -725,59 +1051,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
 +						// D_mul = D_a * D_a2b2
@@ -2015,13 +2045,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab2 = list_Ab2[ib2];
++					const std::size_t n_b = list_Ab2.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib2 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+-						{
+-							const TAC &Ab2 = list_Ab2[ib2];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
 -							// D_mul = D_a * D_a2b2
 -							Tensor<Tdata> D_mul;
@@ -2062,15 +2100,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab2, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab2 = list_Ab2[ib2];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab2, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b0_a2b2
  
  				case Label::ab_ab::a0b1_a2b2:
@@ -2079,16 +2118,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b1).Ds_ab );
-@@ -791,59 +1112,79 @@
+@@ -791,59 +1140,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
 +						// D_mul = D_a * D_a2b2
@@ -2141,13 +2176,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab2 = list_Ab2[ib2];
++					const std::size_t n_b = list_Ab2.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib2 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+-						{
+-							const TAC &Ab2 = list_Ab2[ib2];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
 -							// D_mul = D_a * D_a2b2
 -							Tensor<Tdata> D_mul;
@@ -2188,15 +2231,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab2, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab2 = list_Ab2[ib2];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab2, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b1_a2b2
  
  				case Label::ab_ab::a1b0_a2b2:
@@ -2205,16 +2249,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b0).Ds_ab );
-@@ -857,59 +1198,79 @@
+@@ -857,59 +1229,82 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
 +						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
 +						// D_mul = D_a * D_a2b2
@@ -2267,13 +2307,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab2 = list_Ab2[ib2];
++					const std::size_t n_b = list_Ab2.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib2 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+-						{
+-							const TAC &Ab2 = list_Ab2[ib2];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
 -							// D_mul = D_a * D_a2b2
 -							Tensor<Tdata> D_mul;
@@ -2314,15 +2362,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab2, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab2 = list_Ab2[ib2];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab2, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b0_a2b2
  
  				case Label::ab_ab::a1b1_a2b2:
@@ -2331,16 +2380,12 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b1).Ds_ab );
-@@ -923,61 +1284,169 @@
+@@ -923,61 +1318,172 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
--						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
--
--						#pragma omp for schedule(dynamic) nowait
 +
 +					// The response has many independent output cells per left atom.
 +					// Compute a bounded batch of shared intermediates. Parallelize the
@@ -2481,13 +2526,21 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 +							}
 +						break;
 +					}
-+					#pragma omp for collapse(2) ordered schedule(static,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab2 = list_Ab2[ib2];
++					const std::size_t n_b = list_Ab2.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib2 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
+-						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+-						{
+-							const TAC &Ab2 = list_Ab2[ib2];
 -							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
 -							// D_mul = D_a * D_a2b2
 -							Tensor<Tdata> D_mul;
@@ -2528,15 +2581,16 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
 -												Ds_result_thread[Aa01]);
 -						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -					} // end for Aa01
-+							Row Ds_result_fixed;
-+							compute_pair(Aa01, Ab2, Ds_result_fixed);
-+							if(Ds_result_fixed.empty()) continue;
-+							#pragma omp ordered
-+							{
-+								if(!Ds_result_fixed.empty())
-+									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab2 = list_Ab2[ib2];
++						Row Ds_result_fixed;
++						compute_pair(Aa01, Ab2, Ds_result_fixed);
++						if(Ds_result_fixed.empty()) continue;
++						#pragma omp ordered
++						{
++							if(!Ds_result_fixed.empty())
++								LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b1_a2b2
  
  			  // Aab_Aab::a01b2_a2b01
@@ -2547,62 +2601,113 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b2).Ds_ab );
-@@ -991,12 +1460,12 @@
+@@ -991,57 +1497,68 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for schedule(dynamic,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
 -						#pragma omp for schedule(dynamic) nowait
-+					#pragma omp for collapse(2) schedule(dynamic,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
- 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
- 							// D_mul1 = D_b * D_a1b2
-@@ -1010,7 +1479,7 @@
- 								if(D_a1b2.empty())	continue;
- 
- 								// b0b1a1 = b0b1b2 * a1b2
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							// D_mul1 = D_b * D_a1b2
+-							Tensor<Tdata> D_mul1;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
+-								if(D_a1b2.empty())	continue;
+-
+-								// b0b1a1 = b0b1b2 * a1b2
 -								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a1b2);
-+								Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a1b2, D_tmp1);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
- 							}
- 							if(D_mul1.empty())	continue;
-@@ -1025,7 +1494,7 @@
- 								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
- 								if(D_a2b1.empty())	continue;
- 								// b1a1a0 = a2b1 * a1a0a2
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+-							}
+-							if(D_mul1.empty())	continue;
+-
+-							// D_mul2 = D_a2b1 * D_a
+-							Tensor<Tdata> D_mul2;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+-								if(D_a2b1.empty())	continue;
+-								// b1a1a0 = a2b1 * a1a0a2
 -								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
-+								Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
- 							}
- 							if(D_mul2.empty())	continue;
-@@ -1033,15 +1502,23 @@
- 							// D_result = D_mul2 * D_mul1
- 							// a0b0 = b1a1a0 * b0b1a1
- 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+-							}
+-							if(D_mul2.empty())	continue;
+-
+-							// D_result = D_mul2 * D_mul1
+-							// a0b0 = b1a1a0 * b0b1a1
+-							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
 -							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
 -												Ds_result_thread[Aa01][Ab01]);
 -							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -						} // end for Ab01
 -					} // end for Aa01
-+							if(queued)
-+							{
-+								auto &entry = slots[(k*width+ia01)*width+ib01];
-+								entry.origin.first = Aa01;
-+								entry.values.emplace(Ab01, std::move(D_mul3));
-+							}
-+							else
-+							{
-+								#pragma omp critical(libri_unique_output_insert)
-+								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
++						// D_mul1 = D_b * D_a1b2
++						Tensor<Tdata> D_mul1;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
++							if(D_a1b2.empty())	continue;
++
++							// b0b1a1 = b0b1b2 * a1b2
++							Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a1b2, D_tmp1);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
++						}
++						if(D_mul1.empty())	continue;
++
++						// D_mul2 = D_a2b1 * D_a
++						Tensor<Tdata> D_mul2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
++							if(D_a2b1.empty())	continue;
++							// b1a1a0 = a2b1 * a1a0a2
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
++						}
++						if(D_mul2.empty())	continue;
++
++						// D_result = D_mul2 * D_mul1
++						// a0b0 = b1a1a0 * b0b1a1
++						Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
++						if(queued)
++						{
++							auto &entry = slots[(k*width+ia01)*width+ib01];
++							entry.origin.first = Aa01;
++							entry.values.emplace(Ab01, std::move(D_mul3));
++						}
++						else
++						{
++							#pragma omp critical(libri_unique_output_insert)
++							LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b2_a2b1
  
  				case Label::ab_ab::a0b2_a2b0:
@@ -2611,62 +2716,113 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b2).Ds_ab );
-@@ -1055,12 +1532,12 @@
+@@ -1055,57 +1572,68 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for schedule(dynamic,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
 -						#pragma omp for schedule(dynamic) nowait
-+					#pragma omp for collapse(2) schedule(dynamic,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
- 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
- 							// D_mul1 = D_b * D_a0b2
-@@ -1074,7 +1551,7 @@
- 								if(D_a0b2.empty())	continue;
- 
- 								// a0b0b1 = a0b2 * b0b1b2
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							// D_mul1 = D_b * D_a0b2
+-							Tensor<Tdata> D_mul1;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
+-								if(D_a0b2.empty())	continue;
+-
+-								// a0b0b1 = a0b2 * b0b1b2
 -								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a0b2, D_b);
-+								Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a0b2, D_b, D_tmp1);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
- 							}
- 							if(D_mul1.empty())	continue;
-@@ -1089,7 +1566,7 @@
- 								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
- 								if(D_a2b0.empty())	continue;
- 								// a1a0b0 = a1a0a2 * a2b0
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+-							}
+-							if(D_mul1.empty())	continue;
+-
+-							// D_mul2 = D_a2b0 * D_a
+-							Tensor<Tdata> D_mul2;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+-								if(D_a2b0.empty())	continue;
+-								// a1a0b0 = a1a0a2 * a2b0
 -								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
-+								Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
- 							}
- 							if(D_mul2.empty())	continue;
-@@ -1097,15 +1574,23 @@
- 							// D_result = D_mul2 * D_mul1
- 							// b1a1 = a1a0b0 * a0b0b1
- 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+-							}
+-							if(D_mul2.empty())	continue;
+-
+-							// D_result = D_mul2 * D_mul1
+-							// b1a1 = a1a0b0 * a0b0b1
+-							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
 -							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
 -												Ds_result_thread[Aa01][Ab01]);
 -							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -						} // end for Ab01
 -					} // end for Aa01
-+							if(queued)
-+							{
-+								auto &entry = slots[(k*width+ia01)*width+ib01];
-+								entry.origin.first = Aa01;
-+								entry.values.emplace(Ab01, std::move(D_mul3));
-+							}
-+							else
-+							{
-+								#pragma omp critical(libri_unique_output_insert)
-+								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
++						// D_mul1 = D_b * D_a0b2
++						Tensor<Tdata> D_mul1;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
++							if(D_a0b2.empty())	continue;
++
++							// a0b0b1 = a0b2 * b0b1b2
++							Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a0b2, D_b, D_tmp1);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
++						}
++						if(D_mul1.empty())	continue;
++
++						// D_mul2 = D_a2b0 * D_a
++						Tensor<Tdata> D_mul2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
++							if(D_a2b0.empty())	continue;
++							// a1a0b0 = a1a0a2 * a2b0
++							Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
++						}
++						if(D_mul2.empty())	continue;
++
++						// D_result = D_mul2 * D_mul1
++						// b1a1 = a1a0b0 * a0b0b1
++						Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
++						if(queued)
++						{
++							auto &entry = slots[(k*width+ia01)*width+ib01];
++							entry.origin.first = Aa01;
++							entry.values.emplace(Ab01, std::move(D_mul3));
++						}
++						else
++						{
++							#pragma omp critical(libri_unique_output_insert)
++							LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b2_a2b0
  
  				case Label::ab_ab::a0b2_a2b1:
@@ -2675,62 +2831,113 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a0b2).Ds_ab );
-@@ -1119,12 +1604,12 @@
+@@ -1119,57 +1647,68 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for schedule(dynamic,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
 -						#pragma omp for schedule(dynamic) nowait
-+					#pragma omp for collapse(2) schedule(dynamic,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
- 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
- 							// D_mul1 = D_b * D_a0b2
-@@ -1138,7 +1623,7 @@
- 								if(D_a0b2.empty())	continue;
- 
- 								// b0b1a0 = b0b1b2 * a0b2
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							// D_mul1 = D_b * D_a0b2
+-							Tensor<Tdata> D_mul1;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
+-								if(D_a0b2.empty())	continue;
+-
+-								// b0b1a0 = b0b1b2 * a0b2
 -								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a0b2);
-+								Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a0b2, D_tmp1);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
- 							}
- 							if(D_mul1.empty())	continue;
-@@ -1153,7 +1638,7 @@
- 								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
- 								if(D_a2b1.empty())	continue;
- 								// b1a0a1 = a2b1 * a0a1a2
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+-							}
+-							if(D_mul1.empty())	continue;
+-
+-							// D_mul2 = D_a2b1 * D_a
+-							Tensor<Tdata> D_mul2;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+-								if(D_a2b1.empty())	continue;
+-								// b1a0a1 = a2b1 * a0a1a2
 -								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
-+								Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
- 							}
- 							if(D_mul2.empty())	continue;
-@@ -1161,15 +1646,23 @@
- 							// D_result = D_mul2 * D_mul1
- 							// a1b0 = b1a0a1 * b0b1a0
- 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+-							}
+-							if(D_mul2.empty())	continue;
+-
+-							// D_result = D_mul2 * D_mul1
+-							// a1b0 = b1a0a1 * b0b1a0
+-							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
 -							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
 -												Ds_result_thread[Aa01][Ab01]);
 -							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -						} // end for Ab01
 -					} // end for Aa01
-+							if(queued)
-+							{
-+								auto &entry = slots[(k*width+ia01)*width+ib01];
-+								entry.origin.first = Aa01;
-+								entry.values.emplace(Ab01, std::move(D_mul3));
-+							}
-+							else
-+							{
-+								#pragma omp critical(libri_unique_output_insert)
-+								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
++						// D_mul1 = D_b * D_a0b2
++						Tensor<Tdata> D_mul1;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
++							if(D_a0b2.empty())	continue;
++
++							// b0b1a0 = b0b1b2 * a0b2
++							Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a0b2, D_tmp1);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
++						}
++						if(D_mul1.empty())	continue;
++
++						// D_mul2 = D_a2b1 * D_a
++						Tensor<Tdata> D_mul2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
++							if(D_a2b1.empty())	continue;
++							// b1a0a1 = a2b1 * a0a1a2
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
++						}
++						if(D_mul2.empty())	continue;
++
++						// D_result = D_mul2 * D_mul1
++						// a1b0 = b1a0a1 * b0b1a0
++						Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
++						if(queued)
++						{
++							auto &entry = slots[(k*width+ia01)*width+ib01];
++							entry.origin.first = Aa01;
++							entry.values.emplace(Ab01, std::move(D_mul3));
++						}
++						else
++						{
++							#pragma omp critical(libri_unique_output_insert)
++							LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a0b2_a2b1
  
  				case Label::ab_ab::a1b2_a2b0:
@@ -2739,66 +2946,117 @@ This backport targets the pre-LRI_Gamma directory layout and data wrappers.
  					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
  						list_Aa01_Da,
  						data_wrapper(Label::ab::a1b2).Ds_ab );
-@@ -1183,12 +1676,12 @@
+@@ -1183,53 +1722,63 @@
  						list_Ab2_Db,
  						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
  
 -					for(const TA &Aa01 : list_Aa01)
 -					{
--						if(this->filter_atom->filter_for1(label,Aa01))	continue;
++					const std::size_t n_b = list_Ab01.size();
++					const std::size_t n_pairs = list_Aa01.size() * n_b;
++					#pragma omp for schedule(dynamic,1)
++					for(std::size_t pair=0; pair<n_pairs; ++pair)
++					{
++						const std::size_t ia01 = pair / n_b;
++						const std::size_t ib01 = pair % n_b;
++						const TA &Aa01 = list_Aa01[ia01];
+ 						if(this->filter_atom->filter_for1(label,Aa01))	continue;
 -						#pragma omp for schedule(dynamic) nowait
-+					#pragma omp for collapse(2) schedule(dynamic,1)
-+					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
- 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
- 						{
-+							const TA &Aa01 = list_Aa01[ia01];
-+							if(this->filter_atom->filter_for1(label,Aa01))	continue;
- 							const TAC &Ab01 = list_Ab01[ib01];
- 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
- 							// D_mul1 = D_b * D_a1b2
-@@ -1202,7 +1695,7 @@
- 								if(D_a1b2.empty())	continue;
- 
- 								// a1b0b1 = a1b2 * b0b1b2
+-						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+-						{
+-							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							// D_mul1 = D_b * D_a1b2
+-							Tensor<Tdata> D_mul1;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
+-								if(D_a1b2.empty())	continue;
+-
+-								// a1b0b1 = a1b2 * b0b1b2
 -								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a1b2, D_b);
-+								Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a1b2, D_b, D_tmp1);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
- 							}
- 							if(D_mul1.empty())	continue;
-@@ -1217,7 +1710,7 @@
- 								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
- 								if(D_a2b0.empty())	continue;
- 								// a0a1b0 = a0a1a2 * a2b0
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+-							}
+-							if(D_mul1.empty())	continue;
+-
+-							// D_mul2 = D_a2b0 * D_a
+-							Tensor<Tdata> D_mul2;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+-								if(D_a2b0.empty())	continue;
+-								// a0a1b0 = a0a1a2 * a2b0
 -								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
-+								Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
- 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
- 							}
- 							if(D_mul2.empty())	continue;
-@@ -1225,11 +1718,18 @@
- 							// D_result = D_mul2 * D_mul1
- 							// a0b1 = a0a1b0 * a1b0b1
- 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+-							}
+-							if(D_mul2.empty())	continue;
+-
+-							// D_result = D_mul2 * D_mul1
+-							// a0b1 = a0a1b0 * a1b0b1
+-							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
 -							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
 -												Ds_result_thread[Aa01][Ab01]);
 -							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
 -						} // end for Ab01
 -					} // end for Aa01
-+							if(queued)
-+							{
-+								auto &entry = slots[(k*width+ia01)*width+ib01];
-+								entry.origin.first = Aa01;
-+								entry.values.emplace(Ab01, std::move(D_mul3));
-+							}
-+							else
-+							{
-+								#pragma omp critical(libri_unique_output_insert)
-+								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
-+							}
-+						} // end for physical pair
++						const TAC &Ab01 = list_Ab01[ib01];
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
++						// D_mul1 = D_b * D_a1b2
++						Tensor<Tdata> D_mul1;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for31(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
++							if(D_a1b2.empty())	continue;
++
++							// a1b0b1 = a1b2 * b0b1b2
++							Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a1b2, D_b, D_tmp1);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
++						}
++						if(D_mul1.empty())	continue;
++
++						// D_mul2 = D_a2b0 * D_a
++						Tensor<Tdata> D_mul2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
++							if(D_a2b0.empty())	continue;
++							// a0a1b0 = a0a1a2 * a2b0
++							Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
++						}
++						if(D_mul2.empty())	continue;
++
++						// D_result = D_mul2 * D_mul1
++						// a0b1 = a0a1b0 * a1b0b1
++						Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
++						if(queued)
++						{
++							auto &entry = slots[(k*width+ia01)*width+ib01];
++							entry.origin.first = Aa01;
++							entry.values.emplace(Ab01, std::move(D_mul3));
++						}
++						else
++						{
++							#pragma omp critical(libri_unique_output_insert)
++							LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++						}
++					} // end for physical pair
  				} break; // end case a1b2_a2b0
  
  				default:
-@@ -1237,15 +1737,46 @@
+@@ -1237,15 +1786,46 @@
  			} // end switch(label)
  		} // end for label
  

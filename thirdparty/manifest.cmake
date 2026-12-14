@@ -8,7 +8,7 @@ librpa_thirdparty_declare(LibRI
   HASH_SUBDIR include
   PATCHES LibRI/0001-deterministic-threaded-contractions.patch
   PRISTINE_SHA256 a92734eb01f92f819345570e9184d71c879c8f11344d41c0262677ad3e0fb562
-  TREE_SHA256 aec40fb07259891893c335d80e3d04a3aa2b6c5ce23f8580da18a8f558a140bc
+  TREE_SHA256 d8975af6ad778ba8becf2bc22c5346b9886a75a532af2ff77f34b82cf81039cf
   LICENSE LGPL-3.0)
 
 librpa_thirdparty_declare(LibComm
