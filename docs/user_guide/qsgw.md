@@ -658,6 +658,23 @@ Restoration is explicit: a checkpoint already present in `output_dir` does
 not start a restart unless selected with `qsgw_restart_file`. The default
 `none` starts from the original input.
 
+For a fixed-basis restart, the solver diagonalizes the saved Hamiltonian
+to recover the rotation used during the continuous run. It reuses that
+rotation only when the eigenvalues agree exactly and the reconstructed
+wavefunction coefficients match the saved bytes. A different phase or
+degenerate basis triggers recovery from the saved coefficients instead.
+This check leaves the checkpoint format unchanged.
+
+To compare a continuous run with one that changes layout after the first
+update, run the following command from the source root with a fresh
+working directory.
+
+```bash
+python3 regression_tests/verification/verify_gw_reproducibility.py \
+  --binary build/chi0_main.exe --work-dir qsgw-restart-check \
+  --case qsgw-si --case qsgw-water --layout 4x1x1 --cross-restart
+```
+
 Iteration limits are global. Restoring completed iteration 1 with a maximum
 of 3 computes updates 2 and 3. The maximum must exceed the saved iteration;
 the minimum and stopping tolerance may also change. New traces begin at the

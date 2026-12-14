@@ -287,19 +287,29 @@ LibRPA and BLAS.
 
 ### k-point parallelism for W
 
-W follows the existing SCF eigenvector setting:
+The general distributed W solver follows the SCF eigenvector setting.
 
 ```ini
 use_kpara_scf_eigvec = true
 ```
 
-When enabled, W uses the same group count, rank layout and BLACS grid shape
+When enabled, the distributed solver uses the same group count, rank layout and BLACS grid shape
 as the SCF k-point context. Different groups compute different q points,
 with all frequencies of one q point kept together. When disabled, all dataset
 ranks cooperate on each W matrix. There is no separate W group-count option.
 The automatically selected SCF decomposition is printed at startup; a single
 SCF group provides no additional W task parallelism. A Γ-only calculation
-uses the full dataset grid.
+uses the full dataset grid on this path.
+
+CPU GW with the managed LibComm and LibRI headers can instead assign
+complete q points to ranks, even with replicated SCF eigenvectors.
+This keeps the operations on each matrix independent of the BLACS grid.
+The complex path requires at most 512 auxiliary functions and at most
+32 MiB for one dense frequency stack. Eligible real Γ-only calculations
+can distribute complete frequencies, with limits of 1024 auxiliary
+functions and 64 MiB per stack. These are selection criteria for
+individual buffers, not a bound on total memory. Larger matrices keep
+the distributed solver and can give different low bits across layouts.
 
 Inputs are collected from their atom-pair owners into the assigned group,
 and W is returned to the original dataset distribution for self-energy,
@@ -312,6 +322,32 @@ GPU groups have separate DDLA handles and retain each process's GPU
 assignment. External LibDDLA installations need the same subcommunicator
 device-assignment behavior as the bundled dependency.
 Existing cRPA restrictions on k-distributed eigenvectors still apply.
+
+### Checking CPU GW reproducibility
+
+The managed CPU kernels order overlapping MPI contributions by source
+rank and fold independent contractions in physical index order. Where
+the work fits the local storage limits, complete output blocks, time
+nodes, or q points can be assigned to workers. Some oneMKL operations
+use one local BLAS thread and give independent products up to the larger
+of the OpenMP and explicit oneMKL thread counts. Reserve that many CPU
+cores per rank. The prior local BLAS setting is restored on exit.
+
+From the source root, compare independent runs on the same machine using
+a single executable and a new directory for each invocation.
+
+```bash
+python3 regression_tests/verification/verify_gw_reproducibility.py \
+  --binary build/chi0_main.exe --work-dir gw-repeat \
+  --case si --both-k-modes --include-ao --layout 4x1x1 --layout 2x2x1
+```
+
+The check includes a serial reference. The three layout numbers specify
+MPI ranks, OpenMP threads and BLAS threads. Inspect the per-case hashes
+and keep the usual physical regression tests. Matching files alone cannot
+establish the accuracy of a continuation fit. External dependency targets
+need equivalent capabilities. GPU backends, other math libraries and
+different hardware can produce different results.
 
 ## Task-specific guides
 
