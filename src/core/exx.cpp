@@ -1296,8 +1296,11 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
     const auto n_spinor = this->mf.get_n_spinor();
     const bool use_complex_exx_r = n_spinor > 1 ? true : false;
     const int n_target_kpoints = static_cast<int>(kfrac_target.size());
-    const gw_repro::LocalBlas rotation_blas(gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack));
     const bool use_klocal_rotation = is_mf_eigvec_k_distributed_;
+    const auto channels = static_cast<std::size_t>(n_spins) * n_spinor * n_spinor;
+    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack,
+                                            use_klocal_rotation, pbc.Rlist.size(), channels);
+    const gw_repro::LocalBlas rotation_blas(tile);
     const bool target_is_band_path = source.rfind("band_", 0) == 0;
     const KPointBlacsParallelContext &target_kblacs_ctxt =
         target_is_band_path ? band_kblacs_ctxt : kblacs_ctxt;
@@ -1329,7 +1332,6 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
 
     // Use the existing projection and output redistribution. A whole tile
     // keeps the inner product in the same order on every process grid.
-    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack);
     if (tile)
     {
         desc_nao_nao.init(n_aos, n_aos, n_aos, n_aos, 0, 0);

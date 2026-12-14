@@ -2490,8 +2490,8 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
     // omp_init_lock(&lock_chi0_fourier_cosine);
     // int count_gf = 0;
     map<double, Chi0CollectMap<Tdata>> chi0_freq_R;
-    // Every process computes one complete time node per batch. Keep at
-    // most one result locally and feed the existing collection in time order.
+    // Each active group computes one time node per batch. Each rank keeps
+    // its local blocks until that node is collected in time order.
     Chi0CollectMap<Tdata> pending;
     decltype(this->IJRs_gf_local) all_pairs;
     if (slices.enabled())

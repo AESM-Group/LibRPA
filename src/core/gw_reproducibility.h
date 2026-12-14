@@ -56,9 +56,22 @@ inline bool own_pairs(std::size_t aos, std::size_t cells) noexcept
     return small_basis(aos) && cells <= 128 && cells <= 8388608u / aos / aos;
 }
 
-inline bool whole_tile(int aos, int bands, bool gpu)
+// Replicated eigenvectors keep all R blocks of a projection on the
+// tile owner. Bound their dense payload to 128 MiB in complex double.
+// Sigma retains all frequencies of one spinor channel, EXX all channels.
+constexpr bool fits_projection_stack(std::size_t aos, std::size_t cells,
+                                     std::size_t matrices_per_cell) noexcept
 {
-    return active() && !gpu && small_basis(aos) && small_basis(bands);
+    constexpr std::size_t elements = 128u * 1024u * 1024u / (2 * sizeof(double));
+    return aos && cells && matrices_per_cell &&
+           matrices_per_cell <= elements / aos / aos / cells;
+}
+
+inline bool whole_tile(int aos, int bands, bool gpu, bool k_local,
+                       std::size_t cells, std::size_t matrices_per_cell)
+{
+    return active() && !gpu && small_basis(aos) && small_basis(bands) &&
+           (k_local || fits_projection_stack(aos, cells, matrices_per_cell));
 }
 
 // Bound the additional dense inputs for an independent q point. Each

@@ -3914,11 +3914,32 @@ WcFreqQResult compute_Wc_freq_q(
     local_desc.init(n, n, nb, nb, 0, 0);
     validate_wc_local_matrix_size(local_desc, world);
     WcCollectionRequest collection_request;
+    std::vector<double> frequencies;
     prepare_wc_input_collectively(world, "collection request", [&]
     {
+        frequencies = chi0.tfg.get_freq_nodes();
         collection_request = make_wc_collection_request(chi0.atbasis_abf, local_desc);
     });
     const WcCollectionRequest empty_request;
+    // A missing source tile or a failed allocation must reach every rank
+    // before any of them enters the cross-context redistribution.
+    const auto redistribute = [&](auto &local, auto &output, const auto &q, double freq,
+                                  bool source, auto dummy) {
+        using Scalar = decltype(dummy);
+        std::array<int, 9> desc;
+        std::copy_n(local_desc.desc, 9, desc.begin());
+        if (!source) desc[1] = -1;
+        auto *from = &dummy;
+        auto *to = &dummy;
+        prepare_wc_input_collectively(world, "output redistribution", [&] {
+            if (source) from = local.at(freq).at(q).ptr();
+            auto &blocks = output[freq];
+            const auto inserted = blocks.emplace(q, init_local_mat<Scalar>(ad, MAJOR::COL));
+            if (!inserted.second) throw LIBRPA_RUNTIME_ERROR("Duplicate W output tile");
+            to = inserted.first->second.ptr();
+        });
+        ScalapackConnector::pgemr2d_f(n, n, from, 1, 1, desc.data(), to, 1, 1, ad.desc, blacs_h.ictxt);
+    };
     // Real Gamma has one q. Distribute whole frequencies instead, reusing
     // the scalar solver on one-rank BLACS groups. Store only local inputs.
     if (by_frequency)
@@ -3936,7 +3957,7 @@ WcFreqQResult compute_Wc_freq_q(
         if (any_separate)
             input.gamma_wc = collect_wc_coulomb<double>(
                 chi0, coulmat_wc, q, world, local_desc, works, request, true);
-        for (const auto f : chi0.tfg.get_freq_nodes())
+        for (const auto f : frequencies)
         {
             auto block = collect_gamma_chi0(chi0, f, q, world, local_desc, mine(f),
                                             mine(f) ? request : empty_request);
@@ -3958,18 +3979,10 @@ WcFreqQResult compute_Wc_freq_q(
         catch (const std::exception &e) { error = e.what(); }
         check_chi0_collective_error(world, error);
         if (world.nprocs == 1) return local;
-        for (const auto f : chi0.tfg.get_freq_nodes())
+        for (const auto f : frequencies)
         {
-            auto block = init_local_mat<double>(ad, MAJOR::COL);
-            double dummy{};
-            std::array<int, 9> source;
-            std::copy_n(local_desc.desc, 9, source.begin());
-            if (!mine(f)) source[1] = -1;
-            const auto data = mine(f) ? local.real_q.at(f).at(q).ptr() : &dummy;
-            ScalapackConnector::pgemr2d_f(n, n, data, 1, 1, source.data(), block.ptr(), 1, 1,
-                                         ad.desc, blacs_h.ictxt);
+            redistribute(local.real_q, output.real_q, q, f, mine(f), double{});
             if (mine(f)) local.real_q.erase(f);
-            output.real_q[f].emplace(q, std::move(block));
         }
         return output;
     }
@@ -3992,7 +4005,7 @@ WcFreqQResult compute_Wc_freq_q(
             auto veps = collect_wc_coulomb(chi0, coulmat_eps, qpoints[iq], world, local_desc, target, request);
             auto vwc = collect_wc_coulomb(chi0, coulmat_wc, qpoints[iq], world, local_desc, target, request, true);
             if (target) { input.coulomb_eps = std::move(veps); input.coulomb_wc = std::move(vwc); }
-            for (double freq : chi0.tfg.get_freq_nodes())
+            for (double freq : frequencies)
             {
                 if (small_complex_gamma)
                     prepare_wc_input_collectively(world, "real Gamma input", [&]
@@ -4034,18 +4047,10 @@ WcFreqQResult compute_Wc_freq_q(
         for (std::size_t item = wave; item < end; ++item)
         {
             const bool source = pool.kpoint_group_id() == static_cast<int>(item - wave);
-            std::array<int, 9> source_desc;
-            std::copy(local_desc.desc, local_desc.desc + 9, source_desc.begin());
-            if (!source) source_desc[1] = -1;
-            std::complex<double> dummy{};
-            for (double freq : chi0.tfg.get_freq_nodes())
+            for (double freq : frequencies)
             {
-                auto block = init_local_mat<std::complex<double>>(ad, MAJOR::COL);
-                const auto data = source ? local.at(freq).at(qpoints[item]).ptr() : &dummy;
-                ScalapackConnector::pgemr2d_f(n, n, data, 1, 1, source_desc.data(),
-                    block.ptr(), 1, 1, ad.desc, blacs_h.ictxt);
+                redistribute(local, result, qpoints[item], freq, source, std::complex<double>{});
                 if (source) local.at(freq).erase(qpoints[item]);
-                result[freq].emplace(qpoints[item], std::move(block));
             }
         }
         global::profiler.stop("epsilon_q_pool_redistribute");

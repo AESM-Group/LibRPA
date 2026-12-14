@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../core/epsilon.h"
+#include "../core/gw_reproducibility.h"
 #include "../io/global_io.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../utils/constants.h"
@@ -125,7 +126,7 @@ Matz reference(int iq, int f)
 int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_cpu,
            bool enabled, bool inconsistent = false, bool factor_failure = false,
            bool interleaved = false, bool oversized = false, int allocation_attempt = 0,
-           bool dense_symmetry = false, bool shell_metadata = true)
+           bool dense_symmetry = false, bool shell_metadata = true, bool fail_output = false)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({4., 0., 0., 0., 5., 0., 0., 0., 6.});
@@ -136,7 +137,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
     std::vector<int> mapping(nq);
     for (int q = 0; q != nq; ++q) mapping[q] = q;
     pbc.set_kq_mapping(mapping);
-    const int naux = oversized ? 65536 : allocation_attempt ? 17 : 3;
+    const int naux = oversized ? 65536 : fail_output ? 39 : allocation_attempt ? 17 : 3;
     const int ninput = oversized ? 3 : naux;
     AtomicBasis wfc({2}), aux({static_cast<std::size_t>(naux)});
     MeanField mf(1, nq, 2, 2);
@@ -188,19 +189,24 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
             {
                 auto &block = response[times.get_freq_nodes()[f]][q][0][0];
                 block.create(ninput, ninput);
-                const auto dense = dense_response(iq, f, ninput);
+                // Keep the enlarged fault-injection fixture positive definite
+                // in the screening solve so it reaches output redistribution.
+                const auto dense = dense_response(fail_output ? 0 : iq, f, ninput);
                 for (int j = 0; j != ninput; ++j)
                     for (int i = 0; i != ninput; ++i) block(i, j) = factor_failure && iq == 1 ? (i == j ? Z(10.) : Z{}) : dense(i, j);
             }
     }
     chi.swap_chi0_q(response);
     allocation_fault = {};
-    const bool failing_rank = kctx.kpoint_group_id() == 1 && kctx.blacs_h.myid == 0;
+    const bool failing_rank = fail_output ? grid.myid == grid.nprocs - 1 :
+                              kctx.kpoint_group_id() == 1 && kctx.blacs_h.myid == 0;
     if (allocation_attempt && failing_rank)
     {
         ArrayDesc target(kctx.blacs_h);
         target.init(naux, naux, 1, 1, 0, 0);
-        allocation_fault.bytes = static_cast<std::size_t>(target.m_loc()) * target.n_loc() * sizeof(Z);
+        const auto &layout = fail_output ? ad : target;
+        allocation_fault.bytes = static_cast<std::size_t>(layout.m_loc()) * layout.n_loc() *
+                                 (nq == 1 ? sizeof(double) : sizeof(Z));
         allocation_fault.remaining = allocation_attempt;
     }
     int allocation_stage = 0, factor_error = 0;
@@ -245,6 +251,7 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
             if (message.find("bare Coulomb materialization") != std::string::npos) allocation_stage = 1;
             if (message.find("truncated Coulomb materialization") != std::string::npos) allocation_stage = 2;
             if (message.find("chi0 materialization") != std::string::npos) allocation_stage = 3;
+            if (message.find("output redistribution") != std::string::npos) allocation_stage = 4;
             assert(allocation_stage != 0);
             global::profiler.terminate();
         }
@@ -319,6 +326,27 @@ int main(int argc, char **argv)
         BlacsCtxtHandler grid(MPI_COMM_WORLD);
         grid.init(); grid.set_square_grid();
         check_matrix_size_limit(grid);
+        if (!gpu && !cpu)
+        {
+            gw_repro::Scope scope;
+            if (gw_repro::active())
+            {
+                // The individual tile fits, but the replicated R stack does not.
+                assert(gw_repro::whole_tile(512, 512, false, false, 2, 16));
+                assert(!gw_repro::whole_tile(512, 512, false, false, 512, 16));
+                assert(!gw_repro::whole_tile(512, 512, false, false, 512, 1));
+                assert(gw_repro::whole_tile(512, 512, false, true, 512, 16));
+                if (grid.nprocs == 4)
+                    for (int nq : {1, 3})
+                    {
+                        // Rank 3 allocates the first output tile but owns no
+                        // input for it. All ranks must exit before pgemr2d.
+                        const int stage = check(grid, nq, 1, false, false, false, false,
+                                                false, false, false, 1, false, true, true);
+                        assert(stage == 4);
+                    }
+            }
+        }
 #ifdef LIBRPA_USE_DDLA
         if (gpu) grid.init_ddla_handle(ddla::DdlaBackend::GPU);
         if (cpu) grid.init_ddla_handle(ddla::DdlaBackend::CPU);

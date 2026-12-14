@@ -2464,8 +2464,10 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
     const int n_spins = mf.get_n_spins();
     const int n_spinor = mf.get_n_spinor();
     const int n_target_kpoints = static_cast<int>(kfrac_target.size());
-    const gw_repro::LocalBlas rotation_blas(gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack));
     const bool use_klocal_rotation = is_eigvec_k_distributed_;
+    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack,
+                                            use_klocal_rotation, pbc.Rlist.size(), tfg.size());
+    const gw_repro::LocalBlas rotation_blas(tile);
     const bool source_is_band_path = source.rfind("band_", 0) == 0;
     const KPointBlacsParallelContext &target_kblacs_ctxt =
         source_is_band_path ? band_kblacs_ctxt : kblacs_ctxt;
@@ -2503,7 +2505,6 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
     ArrayDesc desc_nband_nband(rotation_blacs_h);
     // Use the existing projection and output redistribution. A whole tile
     // keeps the inner product in the same order on every process grid.
-    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack);
     if (tile)
     {
         desc_nao_nao.init(n_aos, n_aos, n_aos, n_aos, 0, 0);
