@@ -1728,9 +1728,10 @@ static void chi_libri_ct_accumulate_R(
 // screened-out translations, partial q ownership and unsupported meshes.
 template <typename Tdata>
 static vector<atpair_t> fft_chi0_complete_pairs(
-    const AtomicBasis &basis, const PeriodicBoundaryData &pbc, const Chi0CollectMap<Tdata> &input,
+    const AtomicBasis &basis, const PeriodicBoundaryData &pbc, Chi0CollectMap<Tdata> &input,
     const vector<Vector3_Order<double>> &qs, const vector<atpair_t> &pairs,
-    map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &out, double scale)
+    map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &out, double scale,
+    [[maybe_unused]] bool last_use)
 {
     if (pairs.empty()) return {};
     constexpr auto kind = std::is_same_v<Tdata, double> ? SpatialFFT::Kind::real_r_to_q
@@ -1760,7 +1761,17 @@ static vector<atpair_t> fft_chi0_complete_pairs(
                 if (!block.size) block.create(basis[i], basis[j]);
                 dst.push_back(block.c);
             }
-            if (fft.r_to_q(cells, src, dst, basis[i] * basis[j], scale)) continue;
+            if (fft.r_to_q(cells, src, dst, basis[i] * basis[j], scale))
+            {
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+                // RI tensors and ComplexMatrix have different storage. Free
+                // this pair before allocating the next one, only on last use.
+                if (last_use)
+                    for (const auto &cell : cells)
+                        it->second.erase({as_int(j), cell.to_array()});
+#endif
+                continue;
+            }
         }
         direct.emplace_back(i, j);
     }
@@ -1774,16 +1785,17 @@ static void chi_libri_ft_Rq_from_freq_R(
     const double freq,
     const AtomicBasis &atbasis_abf,
     const PeriodicBoundaryData &pbc,
-    const Chi0CollectMap<Tdata> &chi0s_IJR,
+    Chi0CollectMap<Tdata> &chi0s_IJR,
     const vector<Vector3_Order<double>> &qlist,
     const vector<atpair_t> &atpairs_ABF,
-    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
+    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q,
+    [[maybe_unused]] bool last_use)
 {
     const auto &latvec = pbc.latvec;
 #ifdef LIBRPA_ENABLE_SPATIAL_FFT
     // The R-space cosine accumulation already applied the spin factor.
     const auto direct = fft_chi0_complete_pairs(atbasis_abf, pbc, chi0s_IJR, qlist,
-                                                atpairs_ABF, chi0_q[freq], 1.0);
+                                                atpairs_ABF, chi0_q[freq], 1.0, last_use);
 #else
     const auto &direct = atpairs_ABF;
 #endif
@@ -1870,7 +1882,7 @@ static void chi_libri_ft_Rq(
     const int &isp, const int &nspins, const int &it, const TFGrids &tfg,
     const AtomicBasis &atbasis_abf,
     const PeriodicBoundaryData &pbc,
-    const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<Tdata>>> &chi0s_IJR,
+    Chi0CollectMap<Tdata> &chi0s_IJR,
     const vector<Vector3_Order<double>> &qlist, const vector<atpair_t> &atpairs_ABF,
     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
 {
@@ -1879,10 +1891,13 @@ static void chi_libri_ft_Rq(
     const auto &latvec = pbc.latvec;
 #ifdef LIBRPA_ENABLE_SPATIAL_FFT
     const auto direct = fft_chi0_complete_pairs(atbasis_abf, pbc, chi0s_IJR, qlist, atpairs_ABF,
-                                                chi0_q[tau], use_soc ? 1.0 : 2.0 / nspins);
+                                                chi0_q[tau], use_soc ? 1.0 : 2.0 / nspins, true);
 #else
     const auto &direct = atpairs_ABF;
 #endif
+    // FFT pairs allocate their outputs as they go. Include zero blocks for
+    // screened pairs before the direct OpenMP loop accesses the map.
+    create_chi0_q_blocks(chi0_q, {tau}, qlist, direct, atbasis_abf);
     // a simple vector container for OpenMP parallel
     vector<pair<std::array<int, 3>, std::vector<std::array<int, 3>>>> iq_mu_nu_to_Rs;
     map<int, vector<pair<int, std::array<int, 3>>>> Mu_NuRs;
@@ -2729,15 +2744,6 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>
                     chi0_tau_q;
-                for (auto q : qlist)
-                {
-                    for (auto atpair : atpairs_ABF)
-                    {
-                        auto Mu = atpair.first;
-                        auto Nu = atpair.second;
-                        chi0_tau_q[tau][q][Mu][Nu].create(abf_Cs[Mu], abf_Cs[Nu]);
-                    }
-                }
                 profiler.start("chi0_libri_routing_ft_Rq");
                 chi_libri_ft_Rq<Tdata>(isp, mf.get_n_spins(), it, tfg, abf_Cs, pbc,
                                        chi0s_IJR, qlist,
@@ -2828,11 +2834,15 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 map<double, map<Vector3_Order<double>,
                                 atom_mapping<ComplexMatrix>::pair_t_old>> chi0_q_large;
-                create_chi0_q_blocks(
-                    chi0_q_large, freq_one, qlist_chi0, atpairs_chi0, abf_Cs);
                 chi_libri_ft_Rq_from_freq_R<Tdata>(
                     freq, abf_Cs, pbc, it_freq_R->second, qlist_chi0,
-                    atpairs_chi0, chi0_q_large);
+                    atpairs_chi0, chi0_q_large, true);
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+                it_freq_R->second.clear();
+#endif
+                // Shrink expects explicit zero blocks even for missing R pairs.
+                create_chi0_q_blocks(
+                    chi0_q_large, freq_one, qlist_chi0, atpairs_chi0, abf_Cs);
                 profiler.start("shrink_chi0_abfs", "Do shrink transformation");
                 shrink_abfs_chi0(
                     chi0_q_large[freq], sinvS, qlist_chi0, abf_Cs, atbasis_abf, blacs_ctxt_h);
@@ -2854,7 +2864,7 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                         chi0_q_partial, freq_one, qlist_owner, atpairs_chi0, atbasis_abf);
                     chi_libri_ft_Rq_from_freq_R<Tdata>(
                         freq, atbasis_abf, pbc, it_freq_R->second, qlist_owner,
-                        atpairs_chi0, chi0_q_partial);
+                        atpairs_chi0, chi0_q_partial, false);
                     reduce_chi0_q_partial_to_q_owner(
                         chi0_q_partial, qlist_owner, atpairs_chi0, atbasis_abf,
                         q_owner, q_uhap_ctxt.comm_outer_h.comm, chi0_q_work);
@@ -2864,7 +2874,7 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 chi_libri_ft_Rq_from_freq_R<Tdata>(
                     freq, atbasis_abf, pbc, it_freq_R->second, qlist_chi0,
-                    atpairs_chi0, chi0_q_work);
+                    atpairs_chi0, chi0_q_work, true);
             }
             it_freq_R = chi0_freq_R.erase(it_freq_R);
             release_free_mem();

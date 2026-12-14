@@ -1610,7 +1610,7 @@ void G0W0::build_spacetime(
                 complete_hermitian_Wc_q_blocks(Wc_q);
                 profiler.stop("construct_Wc_freq_lower_half");
 
-                auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, Wc_q, tfg, pbc,
+                auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
                                       pbc.Rlist, true, output_dir, restore_wc_symmetry);
                 if (output_wc_rf_atom_pair)
                     write_wc_rf_atom_blocks(Wc_R, pbc, output_dir, ifreq, freq);
@@ -1648,10 +1648,9 @@ void G0W0::build_spacetime(
             profiler.stop("construct_Wc_tau_lower_half");
 
             profiler.start("g0w0_build_spacetime_Rq_ft_wc", "Tranform Wc (q,t) -> (R,t)");
-            auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, Wc_q, tfg, pbc,
+            auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
                                   pbc.Rlist, false, output_dir, restore_wc_symmetry);
             profiler.stop("g0w0_build_spacetime_Rq_ft_wc");
-            Wc_q.clear();
 
             profiler.start("g0w0_build_spacetime_prep_Wc_all", "Prepare LibRI Wc object");
             for (auto &[I, J_RWc] : Wc_R)

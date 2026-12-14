@@ -178,13 +178,12 @@ CT_Wc_freq2time_q(
     const TFGrids &tfg, const int &n_kpoints, const std::vector<Vector3_Order<int>> &Rlist,
     const std::vector<Vector3_Order<double>> &qlist);
 
-/// @brief Wc(q,w) -> Wc(R,w) or Wc(q,t) -> W(R,t)
+/// @brief Wc(q,w) -> Wc(R,w) or Wc(q,t) -> W(R,t). Move the map to allow reuse of private blocks.
 atom_mapping<std::map<Vector3_Order<int>, matrix_m<std::complex<double>>>>::pair_t_old FT_Wc_q2R(
     const MpiCommHandler &comm_h,
     const AtomicBasis &atbasis_abf,
     const SymmetryContext &symmetry_context,
-    const atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old
-        &Wc_q,
+    atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old Wc_q,
     const TFGrids &tfg, const PeriodicBoundaryData &pbc, const std::vector<Vector3_Order<int>> &Rlist, const bool is_freq,
     const std::string &output_dir,
     bool use_symmetry_context = true);

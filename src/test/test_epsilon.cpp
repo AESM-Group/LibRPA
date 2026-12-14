@@ -339,12 +339,30 @@ void test_wc_fourier_single_mode()
         dense[0.5][q] = std::move(col);
     }
     FFTTestLog log;
-    const auto wr = FT_Wc_freq_q(comm, dense, pbc, true);
-    assert(dense.empty());
-    const auto atom = FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
-                                 pbc.Rlist, false, "", false);
+    const auto wr = FT_Wc_freq_q(comm, dense, pbc, false);
+    const auto shared = FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
+                                  pbc.Rlist, false, "", false);
+    for (const auto &q : pbc.klist)
+    {
+        const auto expected = std::complex<double>(1, -3) * std::polar(1., -TWO_PI * q.x);
+        assert_complex_close(pairs.at(0).at(1).at(q)(0, 0), expected, 1.e-12);
+        assert_complex_close(dense.at(0.5).at(q)(0, 0), expected, 1.e-12);
+    }
+
+    // A weak reference observes reuse without making the tile shared.
+    std::vector<std::weak_ptr<std::valarray<cplxdb>>> original;
+    for (const auto &[q, block] : pairs.at(0).at(1)) original.push_back(block.sptr());
+    const auto atom = FT_Wc_q2R(comm, basis, SymmetryContext{}, std::move(pairs), TFGrids{},
+                                 pbc, pbc.Rlist, false, "", false);
     log.check_fft("FFT dense Wc q->R batches: ");
     log.check_fft("FFT atom-pair Wc q->R blocks: ");
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+    log.require("Dense Wc separate output elements: 0\n");
+    for (std::size_t i = 0; i < original.size(); ++i)
+        assert(original[i].lock() == atom.at(0).at(1).at(pbc.Rlist[i]).sptr());
+#else
+    for (const auto &tile : original) assert(tile.expired());
+#endif
     for (const auto &r : pbc.Rlist)
     {
         const auto &x = wr.at(0.5).at(r);
@@ -357,8 +375,26 @@ void test_wc_fourier_single_mode()
                                                          : std::complex<double>{};
                 assert_complex_close(x(i, j), expected, 1.e-12);
                 assert_complex_close(y(i, j), expected, 1.e-12);
+                assert_complex_close(shared.at(0).at(1).at(r)(i, j), expected, 1.e-12);
             }
     }
+
+    // Equivalent translations outside the supported FFT range must keep
+    // the packed inputs intact for the direct GEMM.
+    auto translated = pbc;
+    for (auto &r : translated.Rlist) r.x += 6;
+    FFTTestLog fallback;
+    const auto direct = FT_Wc_freq_q(comm, dense, translated, true);
+    assert(dense.empty());
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
+    fallback.require("FFT dense Wc q->R batches: 0\n");
+    fallback.require("Dense Wc separate output elements: 114\n");
+#endif
+    for (const auto &r : translated.Rlist)
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+                assert_complex_close(direct.at(0.5).at(r)(i, j),
+                                     wr.at(0.5).at({r.x - 6, r.y, r.z})(i, j), 1.e-12);
 }
 
 void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()

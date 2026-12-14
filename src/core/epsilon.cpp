@@ -4260,7 +4260,14 @@ static void FT_Wc_freq_q_into(
     const auto n_r_batches = ceil_div(as_size(n_k_points), n_r_batch_max);
 
     std::vector<cplxdb> kmat(size ? size_batch_max * n_k_points : 0);
-    std::vector<cplxdb> rmat(size ? size_batch_max * n_r_batch_max : 0);
+    const auto r_capacity = size ? size_batch_max * n_r_batch_max : 0;
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+    // Only the packed full-zone batch is private. Keep the original q map
+    // intact for callers that retain it and allocate GEMM output on demand.
+    std::vector<cplxdb> rmat;
+#else
+    std::vector<cplxdb> rmat(r_capacity);
+#endif
 
     for (auto it_freq = Wc_freq_q.begin(); it_freq != Wc_freq_q.end();)
     {
@@ -4349,15 +4356,19 @@ static void FT_Wc_freq_q_into(
                 // Use the same packed full-BZ columns after star restoration
                 // and the same real-residual checks for either transform.
                 bool transformed = false;
+                auto *output = rmat.data();
 #ifdef LIBRPA_ENABLE_SPATIAL_FFT
                 if (fft.available() && n_r_this_batch == as_size(n_k_points))
                 {
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+                    output = kmat.data();
+#endif
                     std::vector<const cplxdb *> src;
                     std::vector<cplxdb *> dst;
                     for (int i = 0; i < n_k_points; ++i)
                     {
                         src.push_back(kmat.data() + i * size_batch_max);
-                        dst.push_back(rmat.data() + i * size_batch_max);
+                        dst.push_back(output + i * size_batch_max);
                     }
                     transformed = fft.q_to_r(Rlist, src, dst, size_this_batch);
                     if (transformed) ++fft_batches;
@@ -4365,11 +4376,13 @@ static void FT_Wc_freq_q_into(
 #endif
                 if (!transformed)
                 {
+                    rmat.resize(r_capacity);
+                    output = rmat.data();
                     prepare_phase_matrix();
                     LapackConnector::gemm_f('N', 'N', size_this_batch, n_r_this_batch, n_k_points,
                                             1.0, kmat.data(), size_batch_max,
                                             coeff_k2r.ptr() + n_k_points * displ_r, n_k_points,
-                                            0.0, rmat.data(), size_batch_max);
+                                            0.0, output, size_batch_max);
                 }
                 // Add to the mapping
                 if (use_real_output)
@@ -4389,7 +4402,7 @@ static void FT_Wc_freq_q_into(
                     #pragma omp parallel for schedule(static)
                     for (size_t ir_this = 0; ir_this < n_r_this_batch; ir_this++)
                     {
-                        const auto *source = rmat.data() + size_batch_max * ir_this;
+                        const auto *source = output + size_batch_max * ir_this;
                         auto *target = dest_ptrs[ir_this];
                         for (std::size_t i = 0; i != size_this_batch; ++i)
                         {
@@ -4435,7 +4448,7 @@ static void FT_Wc_freq_q_into(
                     {
                         auto ir = displ_r + ir_this;
                         memcpy((*Wc_freq_R_complex)[freq][Rlist[ir]].ptr() + displ_data,
-                               rmat.data() + size_batch_max * ir_this,
+                               output + size_batch_max * ir_this,
                                sizeof(cplxdb) * size_this_batch);
                     }
                 }
@@ -4453,6 +4466,7 @@ static void FT_Wc_freq_q_into(
 
 #ifdef LIBRPA_ENABLE_SPATIAL_FFT
     ofs_myid << "FFT dense Wc q->R batches: " << fft_batches << '\n';
+    ofs_myid << "Dense Wc separate output elements: " << rmat.size() << '\n';
 #endif
     if (comm_h.is_root())
     {
@@ -5052,8 +5066,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     const MpiCommHandler &comm_h,
     const AtomicBasis &atbasis_abf,
     const SymmetryContext &symmetry_context,
-    const atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old
-        &Wc_q,
+    atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old Wc_q,
     const TFGrids &, const PeriodicBoundaryData &pbc, const vector<Vector3_Order<int>> &Rlist, const bool,
     const std::string &,
     const bool use_symmetry_context)
@@ -5131,7 +5144,9 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
         const int n_mu = atbasis_abf[Mu];
         const int n_nu = atbasis_abf[Nu];
         auto &blocks = Wc_R[Mu][Nu];
-        for (const auto &R : Rlist) blocks[R] = Matz(n_mu, n_nu, major_Wc);
+        const auto allocate_blocks = [&]() {
+            for (const auto &R : Rlist) blocks[R] = Matz(n_mu, n_nu, major_Wc);
+        };
 
 #ifdef LIBRPA_ENABLE_SPATIAL_FFT
         if (has_full_q && n_k_points > 1 && n_mu && n_nu && Rlist.size() == as_size(n_k_points))
@@ -5140,7 +5155,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             // order from the dense full-BZ list.
             vector<Vector3_Order<double>> qs;
             vector<const cplxdb *> src;
-            for (const auto &[q, block] : Wc_q.at(Mu).at(Nu))
+            auto &inputs = Wc_q.at(Mu).at(Nu);
+            for (const auto &[q, block] : inputs)
             {
                 if (block.nr() != n_mu || block.nc() != n_nu) break;
                 qs.push_back(q);
@@ -5158,14 +5174,36 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                 plan_qs = std::move(qs);
             }
             vector<cplxdb *> dst;
-            for (const auto &R : Rlist) dst.push_back(blocks.at(R).ptr());
+            // An lvalue map copy or a shared tile must preserve the original.
+            // sptr() itself adds one temporary owner.
+            bool reuse = false;
+#ifdef LIBRPA_ENABLE_INPLACE_FFT
+            reuse = fft->available() && std::all_of(inputs.begin(), inputs.end(), [](const auto &entry) {
+                return entry.second.sptr().use_count() == 2;
+            });
+#endif
+            if (reuse)
+            {
+                for (auto &[q, block] : inputs) dst.push_back(block.ptr());
+            }
+            else
+            {
+                allocate_blocks();
+                for (const auto &R : Rlist) dst.push_back(blocks.at(R).ptr());
+            }
             if (fft->q_to_r(Rlist, src, dst, as_size(n_mu) * n_nu))
             {
+                if (reuse)
+                {
+                    auto it = inputs.begin();
+                    for (const auto &R : Rlist) blocks.emplace(R, std::move((it++)->second));
+                }
                 ++fft_pairs;
                 continue;
             }
         }
 #endif
+        if (blocks.empty()) allocate_blocks();
         for (const auto &R : Rlist) iR_atpair_all.push_back({R, {Mu, Nu}});
     }
 
