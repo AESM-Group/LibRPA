@@ -4,6 +4,7 @@
 #ifndef READ_DATA_H
 #define READ_DATA_H
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "../src/math/matrix.h"
 #include "../src/math/vector3_order.h"
 #include "librpa.hpp"
+#include "task.h"
 #include "reader/reader_eigenvec.h"
 #include "reader/reader_lri.h"
 #include "reader/reader_coulomb.h"
@@ -42,7 +44,7 @@ size_t read_Cs(const std::string &dir_path, double threshold,
                const std::string keyword = "Cs_data", int reader_version = 0);
 size_t read_Cs_evenly_distribute(const std::string &dir_path, double threshold, int myid,
                                  int nprocs, const std::string keyword = "Cs_data",
-                                 int reader_version = 0);
+                                 int reader_version = 0, std::array<int, 3> period = {});
 void get_natom_ncell_from_first_Cs_file(int &n_atom, int &n_cell, const std::string &dir_path);
 std::vector<size_t> read_aux_basis_from_Cs(const std::string &dir_path, const std::string &keyword);
 void read_basis_from_Cs(const std::string &dir_path);
@@ -89,7 +91,7 @@ void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_s
 int read_vxc(const string &file_path, std::vector<matrix> &vxc);
 
 // high-level reader for RI coefficients and bare Coulomb interactions
-void read_ri(const string &dir_path, librpa::ParallelRouting &routing, bool hartree);
+void read_ri(const string &dir_path, librpa::ParallelRouting &routing, driver::task_t task);
 
 void read_velocity(const string &file_path, int n_spins, int n_kpoints, int n_states,
                    velocity_matrix_t &velocity);
@@ -105,7 +107,7 @@ void read_velocity_aims(const MeanField &mf, const std::string &file_path,
 void read_headwing_input(const string &dir_path, bool need_wing,
                          const std::vector<double> *frequencies_override = nullptr);
 
-void read_ri_shrink(const string &dir_path);
+void read_ri_shrink(const string &dir_path, std::array<int, 3> period = {});
 
 size_t read_shrink_sinvS(const string &dir_path, const string &vq_fprefix,
                          std::map<Vector3_Order<double>, ComplexMatrix> &sinvS);

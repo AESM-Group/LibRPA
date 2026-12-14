@@ -27,6 +27,7 @@
 #include "../core/meanfield.h"
 #include "../core/qpe_solver.h"
 #include "../core/timefreq.h"
+#include "../core/gw_reproducibility.h"
 #include "../io/fs.h"
 #include "../io/global_io.h"
 #include "../math/complexmatrix.h"
@@ -698,6 +699,7 @@ std::vector<librpa_int::cplxdb> collect_sigc_diag_to_callers(
 
 void librpa_build_g0w0_sigma(LibrpaHandler* h, const LibrpaOptions *p_opts)
 {
+    [[maybe_unused]] const librpa_int::gw_repro::Scope ordered_copy_merge{};
     auto dataset = librpa_int::api::get_dataset_instance(h);
     // Single-shot G0W0: the response is built once, so it may be exported.
     const bool export_bare_chi0 = true;
@@ -1025,6 +1027,7 @@ void librpa_get_g0w0_qpe_kgrid(LibrpaHandler *h, const LibrpaOptions *p_opts, co
                                int i_state_high, const double *vxc, const double *vexx,
                                double *sigc_re, double *sigc_im, double *eqp)
 {
+    [[maybe_unused]] const librpa_int::gw_repro::Scope ordered_copy_merge{};
     using namespace librpa_int;
 
     auto pds = librpa_int::api::get_dataset_instance(h);
@@ -1183,6 +1186,7 @@ void librpa_get_g0w0_spectral_function_kgrid(
     const int n_omegas, const double *omegas, const double *vxc, const double *vexx,
     double *spectral_function, double *sigc)
 {
+    [[maybe_unused]] const librpa_int::gw_repro::Scope ordered_copy_merge{};
     using namespace librpa_int;
 
     auto pds = librpa_int::api::get_dataset_instance(h);
@@ -1245,6 +1249,7 @@ void librpa_get_g0w0_qpe_band_k(LibrpaHandler *h, const LibrpaOptions *p_opts, c
                                 const double *vexx_band, double *sigc_band_re,
                                 double *sigc_band_im, double *eqp_band)
 {
+    [[maybe_unused]] const librpa_int::gw_repro::Scope ordered_copy_merge{};
     using namespace librpa_int;
 
     auto pds = librpa_int::api::get_dataset_instance(h);
@@ -1413,6 +1418,7 @@ void librpa_get_g0w0_spectral_function_band_k(
     const double *vxc_band, const double *vexx_band, double *spectral_function_band,
     double *sigc_band)
 {
+    [[maybe_unused]] const librpa_int::gw_repro::Scope ordered_copy_merge{};
     using namespace librpa_int;
 
     auto pds = librpa_int::api::get_dataset_instance(h);

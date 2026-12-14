@@ -324,8 +324,10 @@ int read_vxc(const string &file_path, std::vector<matrix> &vxc)
     return 0;
 }
 
-void read_ri(const string &dir_path, librpa::ParallelRouting &routing, bool hartree)
+void read_ri(const string &dir_path, librpa::ParallelRouting &routing, driver::task_t task)
 {
+    using driver::task_t;
+    const bool hartree = task == task_t::Hartree;
     using driver::local_atpair;
     using driver::n_atoms;
     using driver::n_kpoints;
@@ -383,13 +385,19 @@ void read_ri(const string &dir_path, librpa::ParallelRouting &routing, bool hart
     else if (routing == LIBRPA_ROUTING_LIBRI)
     {
         lib_printf_root("Evenly distributed Cs and V for LibRI\n");
+        // Keep periodic images of one GW coefficient together through
+        // the first sum. Other tasks retain their original distribution.
+        std::array<int, 3> period{};
+        if (mpi_comm_global_h.nprocs > 1 &&
+            (task == task_t::QSGW || task == task_t::G0W0 || task == task_t::G0W0_band))
+            period = pds->pbc.period_array;
         profiler.start("driver_read_Cs");
         read_Cs_evenly_distribute(dir_path, driver::driver_params.cs_threshold,
                                   mpi_comm_global_h.myid, mpi_comm_global_h.nprocs,
                                   driver::driver_params.prefix_lri_coeff,
-                                  driver::driver_params.version_lri_reader);
+                                  driver::driver_params.version_lri_reader, period);
         profiler.stop("driver_read_Cs");
-        if (use_shrink_abfs) read_ri_shrink(dir_path);
+        if (use_shrink_abfs) read_ri_shrink(dir_path, period);
         // Vq distributed using the same strategy
         // There should be no duplicate for V
 
@@ -1415,7 +1423,7 @@ static int handle_sinvS_v1_file(const std::string &file_path,
     return 0;
 }
 
-void read_ri_shrink(const string &dir_path)
+void read_ri_shrink(const string &dir_path, std::array<int, 3> period)
 {
     using librpa_int::global::mpi_comm_global_h;
     using librpa_int::global::profiler;
@@ -1457,7 +1465,7 @@ void read_ri_shrink(const string &dir_path)
     read_Cs_evenly_distribute(driver_params.input_dir, driver_params.cs_threshold,
                               mpi_comm_global_h.myid, mpi_comm_global_h.nprocs,
                               driver_params.prefix_lri_coeff_shrink,
-                              driver_params.version_lri_reader);
+                              driver_params.version_lri_reader, period);
     profiler.stop("read_Cs_shrink");
 
     profiler.start("read_shrink_sinvS_fold", "Load shrink transformation");
@@ -1581,11 +1589,12 @@ size_t read_Cs(const std::string &dir_path, double threshold,
 }
 
 size_t read_Cs_evenly_distribute(const std::string &dir_path, double threshold, int myid,
-                                 int nprocs, const std::string keyword, int reader_version)
+                                 int nprocs, const std::string keyword, int reader_version,
+                                 std::array<int, 3> period)
 {
     auto ctx = driver_reader_context();
     return librpa::reader::read_Cs_evenly_distribute(ctx, dir_path, threshold, myid, nprocs,
-                                                     keyword, reader_version);
+                                                     keyword, reader_version, period);
 }
 
 void get_natom_ncell_from_first_Cs_file(int &n_atom, int &n_cell, const std::string &dir_path)

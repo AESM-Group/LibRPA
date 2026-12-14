@@ -84,5 +84,10 @@ FixedBasisDiagonalizationResult diagonalize_in_reference_basis(
 // checkpoint's phases/degenerate-block gauge, without diagonalizing again.
 SpinKMatrixMap reference_basis_rotation(const MeanField& live, const MeanField& reference);
 
+// Reproduce the entering QP rotation when the checkpoint Hamiltonian
+// reproduces the entire saved eigenframe exactly. Preserve its gauge otherwise.
+SpinKMatrixMap checkpoint_basis_rotation(const MeanField& live, const MeanField& reference,
+                                        const SpinKMatrixMap& hamiltonian);
+
 } // namespace qsgw
 } // namespace librpa_int

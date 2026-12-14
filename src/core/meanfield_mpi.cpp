@@ -1,4 +1,5 @@
 #include "meanfield_mpi.h"
+#include "gw_reproducibility.h"
 
 #include <algorithm>
 #include <array>
@@ -31,6 +32,68 @@
 
 namespace librpa_int
 {
+
+std::unique_ptr<MeanField> gw_repro::gather_small_reference(
+    const MeanField &mf, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc, bool distributed)
+{
+    if (!distributed || !active()) return {};
+    const int nk = mf.get_n_kpoints(), rows = mf.get_n_bands(), cols = mf.get_n_aos();
+    const int spins = mf.get_n_spins(), components = mf.get_n_spinor();
+    if (nk <= 0 || rows <= 0 || cols <= 0 || spins <= 0 || components <= 0 ||
+        nk > tile_elements / rows / cols / spins / components)
+        return {};
+
+    // A single reference must fit in the same 4 MiB budget as the dense
+    // projection. Move one window of up to 1 MiB at a time, even if a
+    // single k point is larger. Every complex coefficient has one writer.
+    // Bitwise OR with zero-filled holes preserves signed zeros and avoids
+    // floating-point arithmetic on disjoint tiles.
+    const int block = rows * cols;
+    const int total = nk * block;
+    const int window = std::min(total, static_cast<int>(1024 * 1024 / sizeof(cplxdb)));
+    auto copy = std::make_unique<MeanField>(mf);
+    std::vector<cplxdb> packed(window);
+    const auto &all = context.comm_global_h;
+    for (int s = 0; s < spins; ++s)
+        for (int p = 0; p < components; ++p)
+        {
+            auto &wf = copy->get_eigenvectors()[s][p];
+            for (int k = 0; k < nk; ++k) wf[k].create(rows, cols);
+            for (int first = 0; first < total; first += window)
+            {
+                const int end = std::min(total, first + window);
+                std::fill_n(packed.begin(), end - first, cplxdb{});
+                for (int k : context.kpoints_local())
+                {
+                    if ((k + 1) * block <= first || k * block >= end ||
+                        !desc.m_loc() || !desc.n_loc()) continue;
+                    const auto &x = mf.get_eigenvectors().at(s).at(p).at(k);
+                    for (int j = 0; j < desc.n_loc(); ++j)
+                    {
+                        const int offset = k * block + desc.indx_l2g_c(j) * cols;
+                        for (int i = 0; i < desc.m_loc(); ++i)
+                        {
+                            const int index = offset + desc.indx_l2g_r(i);
+                            if (first <= index && index < end)
+                                packed[index - first] = x.c[j * desc.m_loc() + i];
+                        }
+                    }
+                }
+                if (all.nprocs > 1)
+                    MPI_Allreduce(MPI_IN_PLACE, packed.data(),
+                                  static_cast<int>((end - first) * sizeof(cplxdb)),
+                                  MPI_UNSIGNED_CHAR, MPI_BOR, all.comm);
+                for (int pos = first; pos < end;)
+                {
+                    const int length = std::min(end - pos, block - pos % block);
+                    std::copy_n(packed.data() + (pos - first), length, wf[pos / block].c + pos % block);
+                    pos += length;
+                }
+            }
+        }
+    return copy;
+}
 
 SymmetryExpandedMeanField expand_symmetry_meanfield(const MeanField &source,
                                                     const AtomicBasis &basis,

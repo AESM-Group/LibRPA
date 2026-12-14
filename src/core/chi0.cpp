@@ -1,4 +1,5 @@
 #include "chi0.h"
+#include "gw_reproducibility.h"
 
 #include <omp.h>
 
@@ -41,9 +42,10 @@
 #include "utils_atomic_basis_blacs.h"
 #ifdef LIBRPA_USE_LIBRI
 #ifndef __GPU_RI
-#include <RI/parallel/Parallel_LRI_Equally_Weighted.h>
+#include "gw_libri_layout.h"
 #endif
 #include <RI/physics/RPA.h>
+#include "gw_time_slices.h"
 #endif
 #include <array>
 #include <map>
@@ -577,6 +579,7 @@ static Chi0CollectMap<Tdata> restore_symmetry_abf_rspace_tensor_map_chi0(
     const std::array<int, 3> &period,
     const std::vector<atpair_t> &target_atpairs)
 {
+    const gw_repro::LocalBlas blas(gw_repro::active() && abf_basis.nb_total <= 512);
     Chi0CollectMap<Tdata> tensors_full;
     const std::set<atpair_t> target_set(target_atpairs.begin(), target_atpairs.end());
     if (target_set.empty())
@@ -1219,6 +1222,7 @@ static void build_gf_Rt_libri_serial(
     std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<Tdata>>> &gf_libri)
 {
     global::profiler.start("build_gf_Rt_libri_serial");
+    const gw_repro::LocalBlas gf_blas(gw_repro::active() && gw_repro::small_basis(mf.get_n_aos()));
 
     const auto nkpts = mf.get_n_kpoints();
     const auto nspins = mf.get_n_spins();
@@ -1287,7 +1291,8 @@ static void build_gf_Rt_libri_serial(
         if (restore_symmetry_kstars_from_full_grid && !Rs_this.empty())
         {
             constexpr double restore_check_tol = 1e-6;
-            const std::vector<Vector3_Order<int>> R_check{Rs_this.front()};
+            const std::vector<Vector3_Order<int>> R_check{
+                gw_repro::sample_cell(pbc.Rlist, Rs_this.front())};
             const auto restored_check = restore_gf(R_check).at(tau).at(R_check.front());
             const auto direct_check =
                 mf.get_gf_cplx_imagtimes_Rs(
@@ -1311,7 +1316,7 @@ static void build_gf_Rt_libri_serial(
                 const auto &gf_cplx = gf_cplx_R.at(R);
                 omp_lock_t gf_lock;
                 omp_init_lock(&gf_lock);
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) if(IJs.size() > 8)
                 for (const auto &IJ : IJs)
                 {
                     const auto &I = IJ.first;
@@ -1367,6 +1372,29 @@ static void build_gf_Rt_libri_serial(
         scale.c[ie] = std::exp(scale.c[ie]) * wg.c[ie];
     }
 
+    // A team per R creates a second set of per-worker BLAS buffers
+    // for tiny products. Keep those on the calling thread.
+    const bool parallel_k = !gw_repro::active() || naos > 48 || nbands > 48;
+    const bool cache_k = !parallel_k && map_R_IJs.size() > 1 && naos > 0 && nbands > 0 &&
+                         nkpts <= 32768u / naos / nbands;
+    const auto operands = [&](int ik) {
+        const auto &ev1 = mf.get_eigenvectors().at(ispin).at(isoc1).at(ik);
+        const auto &ev2 = mf.get_eigenvectors().at(ispin).at(isoc2).at(ik);
+        auto scaled_wfc_conj = conj(ev2);
+        for (int ib = 0; ib != nbands; ib++)
+        {
+            double scale_ib = !band_mask.empty() && !band_mask[ib] ? 0.0 : scale(ik, ib);
+            if (!band_selection.empty()) scale_ib *= band_selection[ispin][ik][ib];
+            LapackConnector::scal(naos, scale_ib, scaled_wfc_conj.c + naos * ib, 1);
+        }
+        return std::make_pair(transpose(ev1, false), std::move(scaled_wfc_conj));
+    };
+    std::vector<std::pair<ComplexMatrix, ComplexMatrix>> prepared;
+    if (cache_k)
+    {
+        prepared.reserve(nkpts);
+        for (int ik = 0; ik < nkpts; ++ik) prepared.push_back(operands(ik));
+    }
     for (const auto &R_IJs : map_R_IJs)
     {
         ComplexMatrix gf_cplx(naos, naos, true);
@@ -1377,23 +1405,17 @@ static void build_gf_Rt_libri_serial(
         const std::array<int,3> Ra{R.x,R.y,R.z};
         // global::ofs_myid << "Chi0 Handling IJs: " << IJs << " - R " << Ra << std::endl;
 
-        // Compute the full G(R, tau) matrix
-#pragma omp parallel for schedule(dynamic)
+        // Form independent k products in parallel and sum them in k-point order.
+#pragma omp parallel for ordered schedule(static, 1) if(parallel_k)
         for (int ik = 0; ik != nkpts; ik++)
         {
             double ang = - (kfrac_list[ik] * R) * TWO_PI;
             complex<double> kphase = complex<double>(cos(ang), sin(ang));
-            const auto &ev1 = mf.get_eigenvectors().at(ispin).at(isoc1).at(ik);
-            const auto &ev2 = mf.get_eigenvectors().at(ispin).at(isoc2).at(ik);
-            auto scaled_wfc_conj = conj(ev2);
-            for (int ib = 0; ib != nbands; ib++)
-            {
-                double scale_ib = !band_mask.empty() && !band_mask[ib] ? 0.0 : scale(ik, ib);
-                if (!band_selection.empty()) scale_ib *= band_selection[ispin][ik][ib];
-                LapackConnector::scal(naos, scale_ib, scaled_wfc_conj.c + naos * ib, 1);
-            }
-            auto mat = (kphase * transpose(ev1, false) * scaled_wfc_conj);
-#pragma omp critical
+            auto multiply = [kphase](const auto &pair) {
+                return kphase * pair.first * pair.second;
+            };
+            auto mat = cache_k ? multiply(prepared[ik]) : multiply(operands(ik));
+#pragma omp ordered
             {
                 gf_cplx += mat;
             }
@@ -1403,7 +1425,7 @@ static void build_gf_Rt_libri_serial(
         // Divide the full matrix to atom-pair blocks
         omp_lock_t gf_lock;
         omp_init_lock(&gf_lock);
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) if(IJs.size() > 8)
         for (const auto &IJ : IJs)
         {
             const auto &I = IJ.first;
@@ -1756,6 +1778,7 @@ static void chi_libri_ft_Rq_from_freq_R(
     const vector<atpair_t> &atpairs_ABF,
     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
 {
+    const gw_repro::LocalBlas blas(gw_repro::active() && atbasis_abf.nb_total <= 256);
     struct FTTerm
     {
         Vector3_Order<int> R;
@@ -1972,9 +1995,20 @@ static void shrink_abfs_chi0(
     ArrayDesc desc_nabf_nabf_ll(blacs_ctxt_h);
     ArrayDesc desc_nabf_nabf_sl(blacs_ctxt_h);
     ArrayDesc desc_nabf_nabf_ss(blacs_ctxt_h);
-    desc_nabf_nabf_ll.init_square_blk_capped(all_mu, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
-    desc_nabf_nabf_sl.init_square_blk_capped(all_mu_s, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
-    desc_nabf_nabf_ss.init_square_blk_capped(all_mu_s, all_mu_s, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+    const bool local = gw_repro::active() && all_mu <= 512 && all_mu_s <= 256;
+    const gw_repro::LocalBlas blas(local);
+    if (local)
+    {
+        desc_nabf_nabf_ll.init(all_mu, all_mu, all_mu, all_mu, 0, 0);
+        desc_nabf_nabf_sl.init(all_mu_s, all_mu, all_mu, all_mu, 0, 0);
+        desc_nabf_nabf_ss.init(all_mu_s, all_mu_s, all_mu, all_mu, 0, 0);
+    }
+    else
+    {
+        desc_nabf_nabf_ll.init_square_blk_capped(all_mu, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+        desc_nabf_nabf_sl.init_square_blk_capped(all_mu_s, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+        desc_nabf_nabf_ss.init_square_blk_capped(all_mu_s, all_mu_s, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+    }
     const auto set_IJ_nabf_nabf =
         get_necessary_IJ_from_block_2D_sy('U', abf_large, desc_nabf_nabf_ll);
     const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);
@@ -2294,6 +2328,15 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
     const auto &period_array = this->pbc.period_array;
     const auto atom_nw = atbasis_wfc.get_atom_nb_map<int>();
 
+    // The replicated path applies the phase to the bra before GEMM.
+    const auto replicated = gw_repro::gather_small_reference(mf, kblacs_ctxt, desc_wfc,
+                                                             is_mf_eigvec_k_distributed_);
+    const auto &gf_mf = replicated ? *replicated : mf;
+    gw_repro::TimeSlices slices(
+        comm_h, (replicated || !is_mf_eigvec_k_distributed_) && mf.get_n_spinor() == 1 && mf.get_n_spins() == 1 &&
+            std::is_same_v<Tdata, double>,
+        atbasis_wfc.n_atoms, atbasis_wfc.nb_total, abf_Cs, pbc.Rlist.size(), tfg.size(),
+        use_chi0_rspace_symmetry);
     RI::RPA<int, int, 3, Tdata> rpa;
 #ifdef __GPU_RI
     rpa.lri.cal_mode = RI::LRI_Cal_Mode::GPU;
@@ -2303,9 +2346,9 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
     global::profiler.start("chi0_libri_routing_set_parallel");
 #ifndef __GPU_RI
     rpa.lri.parallel =
-        std::make_shared<RI::Parallel_LRI_Equally_Weighted<int, int, 3, Tdata>>(atom_nw);
+        gw_repro::atom_layout<Tdata>(atom_nw, gw_repro::own_pairs(atbasis_wfc.nb_total, pbc.Rlist.size()));
 #endif
-    rpa.set_parallel(comm_h.comm, atoms_pos, lat_array, period_array);
+    rpa.set_parallel(slices.contraction_comm(), atoms_pos, lat_array, period_array);
     global::profiler.stop("chi0_libri_routing_set_parallel");
     const auto libri_chi0_irreducible_sector =
         use_chi0_rspace_symmetry ? convert_symmetry_irreducible_sector_to_libri_chi0(
@@ -2366,10 +2409,10 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                 data_libri[I][JR] = RI::Global_Func::convert<Tdata>(C);
             }
         }
-        rpa.set_Cs(data_libri, libri_threshold_C);
+        slices.set_cs(rpa, data_libri, period_array, libri_threshold_C);
     }
     else
-        rpa.set_Cs(Cs.data_libri, libri_threshold_C);
+        slices.set_cs(rpa, Cs.data_libri, period_array, libri_threshold_C);
 
     // Cs_libri.clear();
     // librpa_int::utils::release_free_mem();
@@ -2386,7 +2429,7 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
     ArrayDesc desc_gf;
     IndexScheduler sched_gf;
     std::vector<Vector3_Order<int>> Rs_gf;
-    if (this->is_mf_eigvec_k_distributed_)
+    if (this->is_mf_eigvec_k_distributed_ && !replicated)
     {
         profiler.start("chi0_libri_routing_prepare_gf_index");
         const int n_basis_ao = mf.get_n_aos();
@@ -2447,8 +2490,18 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
     // omp_init_lock(&lock_chi0_fourier_cosine);
     // int count_gf = 0;
     map<double, Chi0CollectMap<Tdata>> chi0_freq_R;
+    // Every process computes one complete time node per batch. Keep at
+    // most one result locally and feed the existing collection in time order.
+    Chi0CollectMap<Tdata> pending;
+    decltype(this->IJRs_gf_local) all_pairs;
+    if (slices.enabled())
+        all_pairs = dispatch_vector_prod(generate_atom_pair_from_nat(atbasis_wfc.n_atoms, true),
+                                         pbc.Rlist, slices.group_rank(), slices.group_size(), true, true);
     for (size_t it = 0; it != tfg.size(); it++)
     {
+        if (slices.begin_tail(static_cast<int>(it)))
+            rpa.set_parallel(comm_h.comm, atoms_pos, lat_array, period_array);
+        const auto &gf_pairs = slices.enabled() ? all_pairs : this->IJRs_gf_local;
         const double tau = tfg.get_time_nodes()[it];
         // cout << tau << " ";
         for (auto isp = 0; isp < this->mf.get_n_spins(); isp++)
@@ -2460,76 +2513,86 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 for (auto is2 = 0; is2 < n_soc; is2++)
                 {
-                    std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<Tdata>>> gf_po_libri;
-                    std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<Tdata>>> gf_ne_libri;
-
-                    // On-the-fly build of Green's function at specific spin channel and imaginary
-                    // time
-                    if (comm_h.is_root() && global::should_output())
+                    const auto slot = static_cast<int>(it % slices.width());
+                    if (slot == 0)
                     {
-                        if (nbands_G >= 0)
-                            std::cout << "Green's Function sums over " << nbands_G
-                                      << " states." << std::endl;
+                        const auto node = tfg.get_time_nodes()[slices.local_node(it)];
+                        std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<Tdata>>> gf_po_libri;
+                        std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<Tdata>>> gf_ne_libri;
+
+                        // On-the-fly build of Green's function at specific spin channel and imaginary
+                        // time
+                        if (comm_h.is_root() && global::should_output())
+                        {
+                            if (nbands_G >= 0)
+                                std::cout << "Green's Function sums over " << nbands_G
+                                          << " states." << std::endl;
+                            else
+                                std::cout << "Green's Function sums over all states." << std::endl;
+                        }
+                        if (this->is_mf_eigvec_k_distributed_ && !replicated)
+                        {
+                            global::profiler.start("chi0_gf_pos_entry_wait", LIBRPA_VERBOSE_DEBUG);
+                            comm_h.barrier();
+                            global::profiler.stop("chi0_gf_pos_entry_wait");
+                            build_gf_Rt_libri_kblacs_para(
+                                this->mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, this->atbasis_wfc,
+                                isp, is1, is2, this->pbc, this->symmetry_context,
+                                this->use_symmetry_context, this->pbc.kfrac_list, Rs_gf, node,
+                                gf_po_libri, this->band_mask);
+                            global::profiler.start("chi0_gf_neg_entry_wait", LIBRPA_VERBOSE_DEBUG);
+                            comm_h.barrier();
+                            global::profiler.stop("chi0_gf_neg_entry_wait");
+                            build_gf_Rt_libri_kblacs_para(
+                                this->mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, this->atbasis_wfc,
+                                isp, is1, is2, this->pbc, this->symmetry_context,
+                                this->use_symmetry_context, this->pbc.kfrac_list, Rs_gf, -node,
+                                gf_ne_libri, this->band_mask);
+                        }
                         else
-                            std::cout << "Green's Function sums over all states." << std::endl;
-                    }
-                    if (this->is_mf_eigvec_k_distributed_)
-                    {
-                        global::profiler.start("chi0_gf_pos_entry_wait", LIBRPA_VERBOSE_DEBUG);
+                        {
+                            build_gf_Rt_libri_serial(
+                                gf_mf, this->band_mask, this->band_selection_, this->atbasis_wfc,
+                                isp, is1, is2, this->pbc, this->symmetry_context,
+                                this->use_symmetry_context && !this->qstar_only_symmetry,
+                                this->pbc.kfrac_list, gf_pairs, node, gf_po_libri);
+                            build_gf_Rt_libri_serial(
+                                gf_mf, this->band_mask, this->band_selection_, this->atbasis_wfc,
+                                isp, is1, is2, this->pbc, this->symmetry_context,
+                                this->use_symmetry_context && !this->qstar_only_symmetry,
+                                this->pbc.kfrac_list, gf_pairs, -node, gf_ne_libri);
+                        }
+                        // LibRI contracts both Gs in the same AO/translation ordering.
+                        // The bubble needs G_{s2,s1}(J,I,-R,-node), which is the
+                        // adjoint of G_{s1,s2}(I,J,R,-node). Supply its elementwise
+                        // conjugate here; swapping spin indices alone is insufficient.
+                        if constexpr (std::is_same<Tdata, std::complex<double>>::value)
+                            for (auto &[I, blocks] : gf_ne_libri)
+                                for (auto &[JR, tensor] : blocks)
+                                    for (auto &value : *tensor.data) value = std::conj(value);
+                        global::profiler.start("chi0_set_Gs");
+                        rpa.set_Gs_pos(gf_po_libri, libri_threshold_G);
+                        rpa.set_Gs_neg(gf_ne_libri, libri_threshold_G);
+                        global::profiler.stop("chi0_set_Gs");
+                        global::profiler.start("chi0_cal_entry_wait", LIBRPA_VERBOSE_DEBUG);
                         comm_h.barrier();
-                        global::profiler.stop("chi0_gf_pos_entry_wait");
-                        build_gf_Rt_libri_kblacs_para(
-                            this->mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, this->atbasis_wfc,
-                            isp, is1, is2, this->pbc, this->symmetry_context,
-                            this->use_symmetry_context, this->pbc.kfrac_list, Rs_gf, tau,
-                            gf_po_libri, this->band_mask);
-                        global::profiler.start("chi0_gf_neg_entry_wait", LIBRPA_VERBOSE_DEBUG);
-                        comm_h.barrier();
-                        global::profiler.stop("chi0_gf_neg_entry_wait");
-                        build_gf_Rt_libri_kblacs_para(
-                            this->mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, this->atbasis_wfc,
-                            isp, is1, is2, this->pbc, this->symmetry_context,
-                            this->use_symmetry_context, this->pbc.kfrac_list, Rs_gf, -tau,
-                            gf_ne_libri, this->band_mask);
-                    }
-                    else
-                    {
-                        build_gf_Rt_libri_serial(
-                            this->mf, this->band_mask, this->band_selection_, this->atbasis_wfc,
-                            isp, is1, is2, this->pbc, this->symmetry_context,
-                            this->use_symmetry_context && !this->qstar_only_symmetry,
-                            this->pbc.kfrac_list, this->IJRs_gf_local, tau, gf_po_libri);
-                        build_gf_Rt_libri_serial(
-                            this->mf, this->band_mask, this->band_selection_, this->atbasis_wfc,
-                            isp, is1, is2, this->pbc, this->symmetry_context,
-                            this->use_symmetry_context && !this->qstar_only_symmetry,
-                            this->pbc.kfrac_list, this->IJRs_gf_local, -tau, gf_ne_libri);
-                    }
-                    // LibRI contracts both Gs in the same AO/translation ordering.
-                    // The bubble needs G_{s2,s1}(J,I,-R,-tau), which is the
-                    // adjoint of G_{s1,s2}(I,J,R,-tau). Supply its elementwise
-                    // conjugate here; swapping spin indices alone is insufficient.
-                    if constexpr (std::is_same<Tdata, std::complex<double>>::value)
-                        for (auto &[I, blocks] : gf_ne_libri)
-                            for (auto &[JR, tensor] : blocks)
-                                for (auto &value : *tensor.data) value = std::conj(value);
-                    global::profiler.start("chi0_set_Gs");
-                    rpa.set_Gs_pos(gf_po_libri, libri_threshold_G);
-                    rpa.set_Gs_neg(gf_ne_libri, libri_threshold_G);
-                    global::profiler.stop("chi0_set_Gs");
-                    global::profiler.start("chi0_cal_entry_wait", LIBRPA_VERBOSE_DEBUG);
-                    comm_h.barrier();
-                    global::profiler.stop("chi0_cal_entry_wait");
-                    global::ofs_myid << "rpa.cal_chi0s begin,    tau = " << tau << "\n";
-                    global::profiler.start("chi0_libri_routing_cal_chi0s", "Call cal_chi0s");
-                    rpa.cal_chi0s();
-                    global::profiler.stop("chi0_libri_routing_cal_chi0s");
-                    global::ofs_myid << "rpa.cal_chi0s finished, tau = " << tau << "\n";
+                        global::profiler.stop("chi0_cal_entry_wait");
+                        global::ofs_myid << "rpa.cal_chi0s begin,    tau = " << node << "\n";
+                        global::profiler.start("chi0_libri_routing_cal_chi0s", "Call cal_chi0s");
+                        {
+                            const gw_repro::LocalBlas blas(gw_repro::active() && gw_repro::small_basis(atbasis_wfc.nb_total));
+                            if (slices.owns(it)) rpa.cal_chi0s();
+                        }
+                        global::profiler.stop("chi0_libri_routing_cal_chi0s");
+                        global::ofs_myid << "rpa.cal_chi0s finished, tau = " << node << "\n";
 
-                    global::profiler.start("chi0_libri_routing_free_gf");
-                    rpa.free_Gs_neg();
-                    rpa.free_Gs_pos();
-                    global::profiler.stop("chi0_libri_routing_free_gf");
+                        global::profiler.start("chi0_libri_routing_free_gf");
+                        rpa.free_Gs_neg();
+                        rpa.free_Gs_pos();
+                        global::profiler.stop("chi0_libri_routing_free_gf");
+                        if (slices.enabled()) pending.swap(rpa.chi0s);
+                    }
+                    if (slices.enabled() && slot == slices.local()) pending.swap(rpa.chi0s);
 
                     global::profiler.start("chi0_collect_entry_wait", LIBRPA_VERBOSE_DEBUG);
                     comm_h.barrier();
@@ -3699,9 +3762,20 @@ void Chi0::unfold_abfs_Wc_q(
     ArrayDesc desc_nabf_nabf_ll(blacs_ctxt_h);
     ArrayDesc desc_nabf_nabf_ss(blacs_ctxt_h);
     ArrayDesc desc_nabf_nabf_sl(blacs_ctxt_h);
-    desc_nabf_nabf_ll.init_square_blk_capped(all_mu, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
-    desc_nabf_nabf_ss.init_square_blk_capped(all_mu_s, all_mu_s, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
-    desc_nabf_nabf_sl.init_square_blk_capped(all_mu_s, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+    const bool local = gw_repro::active() && all_mu <= 512 && all_mu_s <= 256;
+    const gw_repro::LocalBlas blas(local);
+    if (local)
+    {
+        desc_nabf_nabf_ll.init(all_mu, all_mu, all_mu, all_mu, 0, 0);
+        desc_nabf_nabf_sl.init(all_mu_s, all_mu, all_mu, all_mu, 0, 0);
+        desc_nabf_nabf_ss.init(all_mu_s, all_mu_s, all_mu, all_mu, 0, 0);
+    }
+    else
+    {
+        desc_nabf_nabf_ll.init_square_blk_capped(all_mu, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+        desc_nabf_nabf_sl.init_square_blk_capped(all_mu_s, all_mu, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+        desc_nabf_nabf_ss.init_square_blk_capped(all_mu_s, all_mu_s, SHRINK_SCALAPACK_BLOCK_CAP, 0, 0);
+    }
     const auto set_IJ_nabf_nabf = get_necessary_IJ_from_block_2D_sy(
         'U', this->atbasis_abf, desc_nabf_nabf_ss);
     const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nabf_nabf);

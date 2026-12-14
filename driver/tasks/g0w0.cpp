@@ -1,4 +1,7 @@
 #include <librpa_enums.h>
+#ifdef LIBRPA_USE_LIBRI
+#include <Comm/Comm_Tools.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -713,6 +716,9 @@ static void write_spectral_function_binary_kdistributed(
 
 void driver::task_g0w0()
 {
+#if defined(LIBCOMM_HAS_SCOPED_COPY_MERGE_RANK_ORDER) && !defined(__GPU_RI)
+    const Comm::Comm_Tools::ScopedCopyMergeRankOrder ordered_copy_merge;
+#endif
     using std::cout;
     using std::endl;
     using std::setw;

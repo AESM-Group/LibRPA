@@ -143,6 +143,20 @@ target_compile_options(test_sternheimer_symmetry PRIVATE -UNDEBUG)
 # Numerical Coulomb collection and complete magnetic operators.
 add_test(NAME test_coulmat_mpi COMMAND mpirun -np 4 $<TARGET_FILE:test_coulmat>)
 if(LIBRPA_USE_LIBRI)
+  if(_libri_status MATCHES "^(managed|pinned|overlay)$")
+    add_executable(test_libri_ordered_contractions test_libri_ordered_contractions.cpp)
+    if(MKLROOT)
+      target_compile_definitions(test_libri_ordered_contractions PRIVATE LIBRI_LOCAL_MKL)
+    endif()
+    target_link_libraries(test_libri_ordered_contractions PRIVATE rpa_lib ${math_libs} ${parallel_libs})
+    add_test(NAME test_libri_ordered_contractions
+      COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:test_libri_ordered_contractions>
+        -DOUTDIR=${CMAKE_CURRENT_BINARY_DIR}/ordered-contractions
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/compare_libri_threads.cmake)
+    set_tests_properties(test_libri_ordered_contractions PROPERTIES PROCESSORS 4 TIMEOUT 240)
+  endif()
+  config_test(test_copy_merge_rank_order 4)
+  set_tests_properties(test_copy_merge_rank_order PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
   config_test(test_magnetic_gw_model 1)
   add_test(NAME test_magnetic_gw_model_mpi COMMAND mpirun -np 4 $<TARGET_FILE:test_magnetic_gw_model>)
 endif()

@@ -35,7 +35,7 @@ size_t read_Cs(ReaderContext &ctx, const std::string &dir_path, double threshold
 
 size_t read_Cs_evenly_distribute(ReaderContext &ctx, const std::string &dir_path, double threshold, int myid,
                                  int nprocs, const std::string keyword = "Cs_data",
-                                 int reader_version = 0);
+                                 int reader_version = 0, std::array<int,3> period = {});
 
 void get_natom_ncell_from_first_Cs_file(ReaderContext &ctx, int &n_atom, int &n_cell,
                                         const std::string &dir_path);

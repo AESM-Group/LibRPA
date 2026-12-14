@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include "meanfield.h"
@@ -10,6 +11,16 @@
 
 namespace librpa_int
 {
+
+namespace gw_repro
+{
+// Share one bounded reference in 1 MiB windows so G and D use
+// identical arithmetic for distributed and replicated k points. A null
+// pointer leaves the original layout and its BLACS operation unchanged.
+std::unique_ptr<MeanField> gather_small_reference(
+    const MeanField &mf, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc, bool distributed);
+} // namespace gw_repro
 
 struct SymmetryExpandedMeanField
 {

@@ -148,3 +148,6 @@ if(BUILD_SHARED_LIBS)
   target_link_libraries(test_gw_occupation_output PRIVATE ${math_libs} ${parallel_libs})
 endif()
 add_test(NAME test_gw_occupation_output COMMAND $<TARGET_FILE:test_gw_occupation_output>)
+
+add_executable(test_periodic_cs_owners test_periodic_cs_owners.cpp)
+add_test(NAME test_periodic_cs_owners COMMAND $<TARGET_FILE:test_periodic_cs_owners>)

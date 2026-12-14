@@ -1,4 +1,6 @@
 #include "exx.h"
+#include "gw_reproducibility.h"
+#include "gw_projection.h"
 
 #include <algorithm>
 #include <omp.h>
@@ -40,7 +42,7 @@
 #include "utils_atomic_basis_blacs.h"
 #ifdef LIBRPA_USE_LIBRI
 #ifndef __GPU_RI
-#include <RI/parallel/Parallel_LRI_Equally_Weighted.h>
+#include "gw_libri_layout.h"
 #endif
 #include <RI/physics/Exx.h>
 #include "../utils/libri_output_filter.h"
@@ -246,6 +248,7 @@ static void build_dmat_libri_kserial(
     //     print_complex_matrix("eigenvector", mat, global::ofs_myid, true);
     // }
     global::profiler.start("exx_build_dmat_libri_kserial");
+    const gw_repro::LocalBlas gf_blas(gw_repro::active() && gw_repro::small_basis(mf.get_n_aos()));
     std::map<Vector3_Order<int>, std::vector<atpair_t>> map_R_IJs;
     for (const auto &IJR: IJRs)
     {
@@ -304,7 +307,7 @@ static void build_dmat_libri_kserial(
     if (restore_symmetry_kstars_from_full_grid && !map_R_IJs.empty())
     {
         constexpr double restore_check_tol = 1e-6;
-        const auto& R_check = map_R_IJs.begin()->first;
+        const auto R_check = gw_repro::sample_cell(pbc.Rlist, map_R_IJs.begin()->first);
         const auto restored_check =
             restore_dmat_channel(R_check, &member_kfrac_targets, &full_grid_kstar_representatives);
         const auto direct_check =
@@ -632,25 +635,6 @@ void Exx::build(const LibrpaParallelRouting routing,
         atoms_pos.insert(std::pair<int, std::array<double, 3>>{i, {0, 0, 0}});
     const auto atom_nw = atbasis_wfc.get_atom_nb_map<int>();
 
-    if (use_complex_exx_r)
-    {
-#ifndef __GPU_RI
-        exx_libri_cplx.lri.parallel =
-            std::make_shared<RI::Parallel_LRI_Equally_Weighted<int, int, 3, cplxdb>>(atom_nw);
-#endif
-        exx_libri_cplx.set_parallel(comm_h.comm, atoms_pos, this->pbc.latvec_array,
-                                    this->pbc.period_array);
-    }
-    else
-    {
-#ifndef __GPU_RI
-        exx_libri.lri.parallel =
-            std::make_shared<RI::Parallel_LRI_Equally_Weighted<int, int, 3, double>>(atom_nw);
-#endif
-        exx_libri.set_parallel(comm_h.comm, atoms_pos, this->pbc.latvec_array,
-                               this->pbc.period_array);
-    }
-
     const auto &symmetry_ctx = this->symmetry_context;
     const auto wfc_layouts = atbasis_wfc.build_species_basis_layouts(symmetry_ctx.atom_to_type);
     const auto abf_layouts = atbasis_abf.build_species_basis_layouts(symmetry_ctx.atom_to_type);
@@ -669,6 +653,46 @@ void Exx::build(const LibrpaParallelRouting routing,
         && symmetry_ctx.atom_to_type.size() == static_cast<std::size_t>(n_atoms)
         && symmetry_ctx.input_coord_frac.size() == static_cast<std::size_t>(n_atoms)
         && symmetry_reduces_rspace;
+
+#ifndef __GPU_RI
+    // If symmetry retains every left atom, splitting pairs keeps intermediates
+    // reusable. Split the right axis only when whole rows disappeared.
+    std::set<int> active_rows;
+    if (use_symmetry_exx)
+        for (const auto &[pair, cells] : symmetry_ctx.irreducible_sector)
+            if (!cells.empty()) active_rows.insert(pair.first);
+    const bool split_columns = use_symmetry_exx && active_rows.size() < n_atoms;
+#endif
+
+    if (use_complex_exx_r)
+    {
+#ifndef __GPU_RI
+        exx_libri_cplx.lri.parallel =
+            gw_repro::atom_layout<cplxdb>(atom_nw, gw_repro::own_pairs(atbasis_wfc.nb_total, pbc.Rlist.size()),
+                                           split_columns);
+#endif
+        exx_libri_cplx.set_parallel(comm_h.comm, atoms_pos, this->pbc.latvec_array,
+                                    this->pbc.period_array);
+    }
+    else
+    {
+#ifndef __GPU_RI
+        exx_libri.lri.parallel =
+            gw_repro::atom_layout<double>(atom_nw, gw_repro::own_pairs(atbasis_wfc.nb_total, pbc.Rlist.size()),
+                                           split_columns);
+#endif
+        exx_libri.set_parallel(comm_h.comm, atoms_pos, this->pbc.latvec_array,
+                               this->pbc.period_array);
+#if defined(LIBRI_HAS_FIXED_EXX_BLOCKS) && defined(LIBRPA_LIBRI_HAS_FINE_GRAINED_LOCK) && !defined(__GPU_RI)
+        // Bound the full unfiltered real Hs to 512 KiB per partial.
+        // The block count is fixed by the problem, independent of MPI size.
+        const auto aos = atbasis_wfc.nb_total;
+        if (gw_repro::active() && aos > 0 && aos <= 64 &&
+            Rlist.size() >= 8 && Rlist.size() <= 65536u / aos / aos)
+            exx_libri.set_fixed_Hs_blocks(16);
+#endif
+    }
+
     const auto libri_irreducible_sector =
         use_symmetry_exx
             ? convert_symmetry_irreducible_sector_to_libri(
@@ -940,6 +964,9 @@ void Exx::build(const LibrpaParallelRouting routing,
     printf_comm_coll(comm_h, "Task %4d: V setup for EXX\n", comm_h.myid);
     // cout << V_libri << endl;
 
+    const auto replicated = gw_repro::gather_small_reference(mf, kblacs_ctxt, desc_wfc,
+                                                             is_mf_eigvec_k_distributed_);
+    const auto &density_mf = replicated ? *replicated : mf;
     // initialize density matrix
     global::profiler.start("build_real_space_exx_prepare_index");
     std::vector<atpair_t> atpair_dmat;
@@ -977,7 +1004,7 @@ void Exx::build(const LibrpaParallelRouting routing,
                 global::profiler.start("build_real_space_exx_3", "Prepare DM libRI object");
                 std::map<int, std::map<std::pair<int,std::array<int,3>>,RI::Tensor<double>>> dmat_libri;
                 std::map<int, std::map<std::pair<int,std::array<int,3>>,RI::Tensor<cplxdb>>> dmat_libri_cplx;
-                if (is_mf_eigvec_k_distributed_)
+                if (is_mf_eigvec_k_distributed_ && !replicated)
                 {
                     // build_dmat_libri_kpara(mf, comm_h, atbasis_wfc, isp, ispn_bra, ispn_ket,
                     //                        this->pbc.kfrac_list, dmat_IJRs_local, use_complex_exx_r,
@@ -991,7 +1018,7 @@ void Exx::build(const LibrpaParallelRouting routing,
                 }
                 else
                 {
-                    build_dmat_libri_kserial(mf, atbasis_wfc, isp, ispn_bra, ispn_ket,
+                    build_dmat_libri_kserial(density_mf, atbasis_wfc, isp, ispn_bra, ispn_ket,
                                              this->pbc, this->symmetry_context,
                                              this->use_symmetry_context,
                                              this->pbc.kfrac_list, dmat_IJRs_local,
@@ -1016,10 +1043,13 @@ void Exx::build(const LibrpaParallelRouting routing,
                 printf_comm_coll(comm_h, "Task %4d: DM setup for EXX\n", comm_h.myid);
 
                 global::profiler.start("build_real_space_exx_4", "Call libRI Hexx calculation");
-                if (use_complex_exx_r)
-                    exx_libri_cplx.cal_Hs();
-                else
-                    exx_libri.cal_Hs();
+                {
+                    const gw_repro::LocalBlas blas(gw_repro::active() && gw_repro::small_basis(ab_wfc.nb_total));
+                    if (use_complex_exx_r)
+                        exx_libri_cplx.cal_Hs();
+                    else
+                        exx_libri.cal_Hs();
+                }
                 global::profiler.stop("build_real_space_exx_4");
                 release_free_mem();
 
@@ -1266,6 +1296,7 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
     const auto n_spinor = this->mf.get_n_spinor();
     const bool use_complex_exx_r = n_spinor > 1 ? true : false;
     const int n_target_kpoints = static_cast<int>(kfrac_target.size());
+    const gw_repro::LocalBlas rotation_blas(gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack));
     const bool use_klocal_rotation = is_mf_eigvec_k_distributed_;
     const bool target_is_band_path = source.rfind("band_", 0) == 0;
     const KPointBlacsParallelContext &target_kblacs_ctxt =
@@ -1296,9 +1327,22 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
     ArrayDesc desc_nao_nao_fb(rotation_blacs_h);
     ArrayDesc desc_nband_nband_fb(rotation_blacs_h);
 
-    desc_nao_nao.init_1b1p(n_aos, n_aos, 0, 0);
-    desc_nband_nao.init_1b1p(n_bands, n_aos, 0, 0);
-    desc_nband_nband.init_1b1p(n_bands, n_bands, 0, 0);
+    // Use the existing projection and output redistribution. A whole tile
+    // keeps the inner product in the same order on every process grid.
+    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack);
+    if (tile)
+    {
+        desc_nao_nao.init(n_aos, n_aos, n_aos, n_aos, 0, 0);
+        desc_nband_nao.init(n_bands, n_aos, n_bands, n_aos, 0, 0);
+        desc_nband_nband.init(n_bands, n_bands, n_bands, n_bands, 0, 0);
+    }
+    else
+    {
+        desc_nao_nao.init_1b1p(n_aos, n_aos, 0, 0);
+        desc_nband_nao.init_1b1p(n_bands, n_aos, 0, 0);
+        desc_nband_nband.init_1b1p(n_bands, n_bands, 0, 0);
+    }
+
     const bool use_root_dense_projection =
         this->use_symmetry_context
         && use_symmetry_ibz_root_projection(this->symmetry_context,
@@ -1326,9 +1370,9 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
         throw LIBRPA_RUNTIME_ERROR(
             "EXX source wave functions do not use the permanent capped rectangular layout");
     const int block_nao =
-        use_klocal_rotation ? desc_wfc_target.mb() : expected_block_nao;
+        tile && use_klocal_rotation ? n_aos : expected_block_nao;
     const int block_nband =
-        use_klocal_rotation ? desc_wfc_target.nb() : expected_block_nband;
+        tile && use_klocal_rotation ? n_bands : expected_block_nband;
     ArrayDesc desc_nband_nao_opt(rotation_blacs_h), desc_nao_nao_opt(rotation_blacs_h);
     ArrayDesc desc_wfc_device(rotation_blacs_h), desc_nband_nband_opt(rotation_blacs_h);
     desc_nband_nao_opt.init(n_bands, n_aos, block_nband, block_nao, 0, 0);
@@ -1378,10 +1422,26 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
     const auto set_IJ_nao_nao_rotation = get_necessary_IJ_from_block_2D(
         this->atbasis_wfc, this->atbasis_wfc, desc_nao_nao);
 
-    if (!use_klocal_rotation && !is_rspace_redist_for_KS_)
+    // Collect R before the transform when a pair may span several ranks.
+    // The k owner now sees every R in canonical order and performs no
+    // floating-point reduction of partial Fourier sums.
+    const bool complete_R = use_klocal_rotation && gw_repro::active() &&
+        tile && n_aos > 0 && n_spinor > 0 && n_spins > 0 &&
+        pbc.Rlist.size() <= gw_repro::tile_elements / n_aos / n_aos / n_spinor / n_spinor / n_spins;
+    if ((!use_klocal_rotation || tile) && !is_rspace_redist_for_KS_)
     {
         global::profiler.start("exx_build_KS_blacs_redist");
-        const auto Iset_Jset = convert_IJset_to_Iset_Jset(set_IJ_nao_nao_rotation);
+        auto Iset_Jset = convert_IJset_to_Iset_Jset(set_IJ_nao_nao_rotation);
+        // The cached EXX blocks also feed the band path, whose k groups
+        // need not have the same roots as the original mesh.
+        if (complete_R)
+            for (int i = 0; i < this->atbasis_wfc.n_atoms; ++i)
+            {
+                Iset_Jset.first.insert(i);
+                Iset_Jset.second.insert(i);
+            }
+        else if (use_klocal_rotation)
+            gw_repro::distribute_pairs(Iset_Jset, atbasis_wfc.n_atoms, comm_h.nprocs, comm_h.myid);
 
         auto pack_real_exx_to_tensor = [&](const auto &exx_blocks)
         {
@@ -1510,44 +1570,9 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
 
     auto shift_bvk = [&](const auto &map_orig, auto &map_shift)
     {
-        auto add_mat = [](auto &R_mat_shift, const Vector3_Order<int> &R_bvk,
-                          const auto &mat, const double weight)
-        {
-            auto mat_weighted = mat.copy();
-            mat_weighted *= weight;
-            auto [it, inserted] = R_mat_shift.emplace(R_bvk, mat_weighted);
-            if (!inserted) it->second += mat_weighted;
-        };
-
-        for (const auto &[I, J_Rmat] : map_orig)
-        {
-            for (const auto &[J, R_mat] : J_Rmat)
-            {
-                const atpair_t IJ{I, J};
-                auto &R_mat_shift = map_shift[I][J];
-
-                for (const auto &[R, mat] : R_mat)
-                {
-                    const auto *R_bvks = bvk_remap.find_R_bvk(IJ, R);
-                    if (R_bvks == nullptr || R_bvks->empty())
-                    {
-                        R_mat_shift[R] = mat;
-                    }
-                    else if (R_bvks->size() == 1)
-                    {
-                        R_mat_shift[R_bvks->front()] = mat;
-                    }
-                    else
-                    {
-                        const auto weight = 1.0 / static_cast<double>(R_bvks->size());
-                        for (const auto &R_bvk: *R_bvks)
-                        {
-                            add_mat(R_mat_shift, R_bvk, mat, weight);
-                        }
-                    }
-                }
-            }
-        }
+        for (const auto &[I, row] : map_orig)
+            for (const auto &[J, cells] : row)
+                gw_repro::shift_bvk(cells, map_shift[I][J], {I, J}, bvk_remap);
     };
 
     using ExxIJKAtomKey = std::size_t;
@@ -1578,14 +1603,15 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                 // Reuse the cleared-up exx_I_JR_local object
                 auto orig = find_nested_int_map_3(exx_IJR, isp, ispn_bra, ispn_ket);
                 auto orig_cplx = find_nested_int_map_3(exx_IJR_cplx, isp, ispn_bra, ispn_ket);
-                if (!use_klocal_rotation && use_complex_exx_r)
+                const bool preshift = tile && bvk_remap.size() > 0;
+                if ((!use_klocal_rotation || preshift) && use_complex_exx_r)
                 {
                     if (orig_cplx != nullptr)
                     {
                         shift_bvk(*orig_cplx , exx_is_local_cplx);
                     }
                 }
-                else if (!use_klocal_rotation)
+                else if (!use_klocal_rotation || preshift)
                 {
                     if (orig != nullptr)
                     {
@@ -1627,7 +1653,8 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                                 const int n_J = static_cast<int>(
                                     this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
                                 for (int ik = 0; ik != n_target_kpoints; ++ik)
-                                    fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_exx});
+                                    if (!complete_R || target_kblacs_ctxt.owns_kpoint(ik))
+                                        fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_exx});
                             }
                         }
 
@@ -1647,7 +1674,7 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                                 auto exx_cplx = make_exx_ijk_complex_block(exx);
                                 exx_cplx.swap_major(MAJOR::ROW);
                                 const atpair_t IJ{task.I, task.J};
-                                const auto *R_bvks = bvk_remap.find_R_bvk(IJ, R);
+                                const auto *R_bvks = preshift ? nullptr : bvk_remap.find_R_bvk(IJ, R);
                                 if (R_bvks == nullptr || R_bvks->empty())
                                 {
                                     add_phase_weighted_exx_ijk(
@@ -1680,12 +1707,12 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                     if (use_complex_exx_r)
                     {
                         if (orig_cplx != nullptr)
-                            fourier_exx_to_ijk(*orig_cplx);
+                            fourier_exx_to_ijk(preshift ? exx_is_local_cplx : *orig_cplx);
                     }
                     else
                     {
                         if (orig != nullptr)
-                            fourier_exx_to_ijk(*orig);
+                            fourier_exx_to_ijk(preshift ? exx_is_local : *orig);
                     }
                     global::profiler.stop("exx_build_KS_fourier_world");
 
@@ -1703,6 +1730,7 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                         }
                     }
                     auto exx_I_Jik =
+                        complete_R ? std::move(exx_I_Jik_tensor) :
                         comm_map2(comm_h.comm, exx_I_Jik_tensor, exx_ijk_s0, exx_ijk_s1);
                     exx_I_Jik_tensor.clear();
                     exx_I_Jik_mat.clear();
@@ -1752,6 +1780,19 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                             wfc_bra == nullptr ? dummy.data() : wfc_bra->c;
                         const auto *wfc_ket_ptr =
                             wfc_ket == nullptr ? dummy.data() : wfc_ket->c;
+                        std::vector<cplxdb> bra_tile, ket_tile;
+                        if (tile && rotation_blacs_h.comm_h().nprocs > 1)
+                        {
+                            const auto gather = [&](const cplxdb *src, std::vector<cplxdb> &dest) {
+                                dest.resize(std::max(1, desc_wfc_device.m_loc() * desc_wfc_device.n_loc()));
+                                ScalapackConnector::pgemr2d_f(
+                                    n_aos, n_bands, src, 1, 1, desc_wfc_target.desc, dest.data(),
+                                    1, 1, desc_wfc_device.desc, rotation_blacs_h.ictxt);
+                                return dest.data();
+                            };
+                            wfc_bra_ptr = gather(wfc_bra_ptr, bra_tile);
+                            wfc_ket_ptr = ispn_bra == ispn_ket ? wfc_bra_ptr : gather(wfc_ket_ptr, ket_tile);
+                        }
                         release_free_mem();
 
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
@@ -1783,15 +1824,30 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                         }
                         else
 #endif
+                        if (tile)
+                        {
+                            if (desc_nband_nband_opt.m_loc() && desc_nband_nband_opt.n_loc())
+                            {
+                                if (use_root_dense_projection)
+                                    gw_repro::project_ibz_tile(
+                                        wfc_bra_ptr, wfc_ket_ptr, Hexx_nao_nao_opt, Hexx_nband_nband_opt,
+                                        n_aos, n_bands, true);
+                                else
+                                    gw_repro::project_full_tile(
+                                        wfc_bra_ptr, wfc_ket_ptr, Hexx_nao_nao_opt, temp_nband_nao_opt,
+                                        Hexx_nband_nband_opt, n_aos, n_bands, true);
+                            }
+                        }
+                        else
                         {
                             ScalapackConnector::pgemm_f('C', 'N', n_bands, n_aos, n_aos, 1.0,
-                                                        wfc_bra_ptr, 1, 1, desc_wfc_target.desc,
+                                                        wfc_bra_ptr, 1, 1, desc_wfc_device.desc,
                                                         Hexx_nao_nao_opt.ptr(), 1, 1, desc_nao_nao_opt.desc,
                                                         0.0,
                                                         temp_nband_nao_opt.ptr(), 1, 1, desc_nband_nao_opt.desc);
                             ScalapackConnector::pgemm_f('N', 'N', n_bands, n_bands, n_aos, -1.0,
                                                         temp_nband_nao_opt.ptr(), 1, 1, desc_nband_nao_opt.desc,
-                                                        wfc_ket_ptr, 1, 1, desc_wfc_target.desc,
+                                                        wfc_ket_ptr, 1, 1, desc_wfc_device.desc,
                                                         0.0,
                                                         Hexx_nband_nband_opt.ptr(), 1, 1, desc_nband_nband_opt.desc);
                         }
@@ -1809,17 +1865,20 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                         std::vector<double> eexx_diag_recv(n_bands);
                         target_kblacs_ctxt.comm_blacs_h.reduce(
                             eexx_diag_send.data(), eexx_diag_recv.data(), n_bands, 0, MPI_SUM);
-                        if (this->exx_KS.count(isp) == 0 || this->exx_KS.at(isp).count(ik) == 0)
+                        // Match the initial dense copy, including the sign of zero.
+                        const bool first = this->exx_KS[isp].count(ik) == 0;
+                        const bool copy_first = first && tile && use_root_dense_projection;
+                        if (first)
                         {
                             this->exx_KS[isp][ik] = Hexx_nband_nband_opt.copy();
-                            this->exx_KS[isp][ik] = C_ZERO;
+                            if (!copy_first) this->exx_KS[isp][ik] = C_ZERO;
                             if (target_kblacs_ctxt.comm_blacs_h.is_root())
                             {
                                 for (int ib = 0; ib != n_bands; ib++)
                                     this->Eexx[isp][ik][ib] = 0.0;
                             }
                         }
-                        this->exx_KS[isp][ik] += Hexx_nband_nband_opt;
+                        if (!copy_first) this->exx_KS[isp][ik] += Hexx_nband_nband_opt;
                         if (target_kblacs_ctxt.comm_blacs_h.is_root())
                         {
                             for (int ib = 0; ib != n_bands; ib++)
@@ -1836,6 +1895,8 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                     desc_nband_nband_fb.init(n_bands, n_bands, n_bands, n_bands, 0, 0);
                     auto Hexx_nband_nband_fb =
                         init_local_mat<complex<double>>(desc_nband_nband_fb, MAJOR::COL);
+
+
 
                     // Each process have all KS eigenvectors, extract local blocks
                     for (size_t ik = 0; ik < kfrac_target.size(); ik++)

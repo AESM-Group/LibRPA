@@ -1,4 +1,5 @@
 #include "timefreq.h"
+#include "gw_reproducibility.h"
 
 #include <omp.h>
 
@@ -235,6 +236,8 @@ double TFGrids::generate_minimax(double emin, double emax, double regulation)
 
     // global::ofs_myid << "Before generate_minimax" << std::endl;
     auto n = as_int(n_grids);
+    // Keep the small minimax fit stable in a GW calculation.
+    const gw_repro::LocalBlas blas(gw_repro::active());
     get_minimax_grid(n, emin, emax, time_nodes.data(), time_weights.data(), freq_nodes.data(),
                      freq_weights.data(), costrans_t2f.c, costrans_f2t.c, sintrans_t2f.c,
                      max_errors, cosft_duality_error, ierr, false, regulation);

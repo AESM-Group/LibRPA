@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -236,6 +237,13 @@ void test_fixed_reference_updates_live_wfc_from_mf0_each_iteration()
     for (int row = 0; row < 2; ++row)
         for (int column = 0; column < 2; ++column) phased_wfc(row, column) *= phases[row];
     const auto recovered = librpa_int::qsgw::reference_basis_rotation(phased_live, reference);
+    const auto replay =
+        librpa_int::qsgw::checkpoint_basis_rotation(live, reference, hamiltonian);
+    const auto fallback =
+        librpa_int::qsgw::checkpoint_basis_rotation(phased_live, reference, hamiltonian);
+    assert(std::memcmp(replay.at(0).at(0).ptr(), unitary.ptr(), 4 * sizeof(cplxdb)) == 0);
+    assert(std::memcmp(fallback.at(0).at(0).ptr(), recovered.at(0).at(0).ptr(),
+                       4 * sizeof(cplxdb)) == 0);
     for (int row = 0; row < 2; ++row)
         for (int column = 0; column < 2; ++column)
             assert_close(recovered.at(0).at(0)(row, column), unitary(row, column) * phases[column]);

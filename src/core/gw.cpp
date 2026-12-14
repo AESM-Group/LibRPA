@@ -1,4 +1,6 @@
 #include "gw.h"
+#include "gw_reproducibility.h"
+#include "gw_projection.h"
 
 // Public API headers
 #include "librpa_enums.h"
@@ -52,9 +54,10 @@
 #ifdef LIBRPA_USE_LIBRI
 #include <RI/global/Tensor.h>
 #ifndef __GPU_RI
-#include <RI/parallel/Parallel_LRI_Equally_Weighted.h>
+#include "gw_libri_layout.h"
 #endif
 #include <RI/physics/GW.h>
+#include "gw_time_slices.h"
 #include "../utils/libri_output_filter.h"
 using RI::Tensor;
 using RI::Communicate_Tensors_Map_Judge::comm_map2;
@@ -111,24 +114,6 @@ static void add_phase_weighted_sigc_ijk(const Vector3_Order<int> &R_bvk,
     auto sigc_weighted = sigc.copy();
     sigc_weighted *= phase;
     sigc_ijk += sigc_weighted;
-}
-
-static void add_weighted_sigc_R(std::map<Vector3_Order<int>, Matz> &R_sigc_shift,
-                                const Vector3_Order<int> &R_bvk,
-                                const Matz &sigc,
-                                const double weight)
-{
-    auto sigc_weighted = sigc.copy();
-    sigc_weighted *= weight;
-    const auto it = R_sigc_shift.find(R_bvk);
-    if (it == R_sigc_shift.end())
-    {
-        R_sigc_shift.emplace(R_bvk, std::move(sigc_weighted));
-    }
-    else
-    {
-        it->second += sigc_weighted;
-    }
 }
 
 static std::vector<int> collect_target_iks(
@@ -1182,6 +1167,7 @@ static void build_gf_libri_kserial(
     std::map<double, std::map<int, std::map<std::pair<int,std::array<int,3>>,RI::Tensor<Tdata>>>> &tau_gf_libri)
 {
     global::profiler.start("g0w0_build_gf_libri_kserial");
+    const gw_repro::LocalBlas gf_blas(gw_repro::active() && gw_repro::small_basis(mf.get_n_aos()));
     std::set<Vector3_Order<int>> Rs_local;
     for (const auto &IJR: IJRs)
     {
@@ -1240,7 +1226,8 @@ static void build_gf_libri_kserial(
     {
         constexpr double restore_check_tol = 1e-6;
         const std::vector<double> tau_check{taus.front()};
-        const std::vector<Vector3_Order<int>> R_check{Rs_vec.front()};
+        const std::vector<Vector3_Order<int>> R_check{
+            gw_repro::sample_cell(pbc.Rlist, Rs_vec.front())};
         const auto restored_check =
             restore_gf(tau_check, R_check).at(tau_check.front()).at(R_check.front());
         const auto direct_check =
@@ -1708,7 +1695,11 @@ void G0W0::build_spacetime(
     {
         // Transform from frequency/reciprocal to time/real-space
         profiler.start("g0w0_build_spacetime_ct_ft_wc", "Transform Wc (q,w) -> (R,t)");
-        const bool use_real_dense_wc = global::dev_opts.use_real_dense_gw_wc
+        // The scalar contraction consumes only the real part. Cosine weights
+        // are real, so keep the complex Fourier transform, then store just
+        // its real part for the subsequent time transform and redistribution.
+        const bool compact = gw_repro::active() && ad_Wc.m() <= 512 && pbc.Rlist.size() <= 128;
+        const bool use_real_dense_wc = (global::dev_opts.use_real_dense_gw_wc || compact)
                                        && !use_complex_tensor && !output_wc_rf;
         if (Wc_gamma_freq_R == nullptr && global::dev_opts.use_real_dense_gw_wc && !use_real_dense_wc)
         {
@@ -1720,7 +1711,7 @@ void G0W0::build_spacetime(
         profiler.start("g0w0_build_spacetime_ct_ft_real_work", "Perform transformation");
         if (Wc_gamma_freq_R != nullptr || use_real_dense_wc)
         {
-            if (Wc_gamma_freq_R == nullptr)
+            if (Wc_gamma_freq_R == nullptr && global::dev_opts.use_real_dense_gw_wc)
                 lib_printf_root("Using developer real-storage dense Wc CT/FT path\n");
             auto Wc_tau_R_blacs = Wc_gamma_freq_R != nullptr
                 ? CT_Wc_gamma_real(*Wc_gamma_freq_R, pbc, tfg, output_wc_rf,
@@ -1754,6 +1745,15 @@ void G0W0::build_spacetime(
             profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc"),
             profiler.get_cpu_time_last("g0w0_build_spacetime_ct_ft_wc"));
 
+    const int nfreq = tfg.get_n_grids();
+    const auto replicated = gw_repro::gather_small_reference(mf, kblacs_ctxt, desc_wfc,
+                                                             is_eigvec_k_distributed_);
+    const auto &gf_mf = replicated ? *replicated : mf;
+    gw_repro::TimeSlices slices(
+        comm_h, (replicated || !is_eigvec_k_distributed_) && !output_sigc_mat_rt && !use_complex_tensor &&
+            mf.get_n_spinor() == 1 && mf.get_n_spins() == 1,
+        natom, atbasis_wfc.nb_total, atbasis_abf, pbc.Rlist.size(), nfreq,
+        this->use_symmetry_context);
     RI::GW<int, int, 3, double> gw_libri;
     RI::GW<int, int, 3, cplxdb> gw_libri_cplx;
 #ifdef __GPU_RI
@@ -1775,9 +1775,9 @@ void G0W0::build_spacetime(
     {
 #ifndef __GPU_RI
         gw_libri_cplx.lri.parallel =
-            std::make_shared<RI::Parallel_LRI_Equally_Weighted<int, int, 3, cplxdb>>(atom_nw);
+            gw_repro::atom_layout<cplxdb>(atom_nw, gw_repro::own_pairs(atbasis_wfc.nb_total, pbc.Rlist.size()));
 #endif
-        gw_libri_cplx.set_parallel(comm_h.comm, atoms_pos, pbc.latvec_array, pbc.period_array);
+        gw_libri_cplx.set_parallel(slices.contraction_comm(), atoms_pos, pbc.latvec_array, pbc.period_array);
         ztensor_map data_libri;
         for (const auto &I_JR_C : LRI_Cs.data_libri)
         {
@@ -1791,16 +1791,16 @@ void G0W0::build_spacetime(
                 data_libri[I][JR] = RI::Global_Func::convert<cplxdb>(C);
             }
         }
-        gw_libri_cplx.set_Cs(data_libri, this->libri_threshold_C);
+        slices.set_cs(gw_libri_cplx, data_libri, pbc.period_array, this->libri_threshold_C);
     }
     else
     {
 #ifndef __GPU_RI
         gw_libri.lri.parallel =
-            std::make_shared<RI::Parallel_LRI_Equally_Weighted<int, int, 3, double>>(atom_nw);
+            gw_repro::atom_layout<double>(atom_nw, gw_repro::own_pairs(atbasis_wfc.nb_total, pbc.Rlist.size()));
 #endif
-        gw_libri.set_parallel(comm_h.comm, atoms_pos, pbc.latvec_array, pbc.period_array);
-        gw_libri.set_Cs(LRI_Cs.data_libri, this->libri_threshold_C);
+        gw_libri.set_parallel(slices.contraction_comm(), atoms_pos, pbc.latvec_array, pbc.period_array);
+        slices.set_cs(gw_libri, LRI_Cs.data_libri, pbc.period_array, this->libri_threshold_C);
     }
 
     const auto &symmetry_ctx = this->symmetry_context;
@@ -1874,13 +1874,15 @@ void G0W0::build_spacetime(
 
     const auto tot_atpair_ordered = generate_atom_pair_from_nat(natom, true);
     const auto &Rlist = this->pbc.Rlist;
-    auto IJR_local_gf = dispatch_vector_prod(tot_atpair_ordered, Rlist, ad_Wc.myid(), ad_Wc.nprocs(), true, false);
+    auto IJR_local_gf = dispatch_vector_prod(tot_atpair_ordered, Rlist,
+        slices.enabled() ? slices.group_rank() : ad_Wc.myid(),
+        slices.enabled() ? slices.group_size() : ad_Wc.nprocs(), true, false);
     ofs_myid << "#IJR_local_gf: " << IJR_local_gf.size() << std::endl;
 
     ArrayDesc desc_gf;
     IndexScheduler sched_gf;
     std::vector<Vector3_Order<int>> Rs_gf;
-    if (this->is_eigvec_k_distributed_)
+    if (this->is_eigvec_k_distributed_ && !replicated)
     {
         profiler.start("g0w0_build_spacetime_prepare_gf_index");
         const int n_basis_ao = mf.get_n_aos();
@@ -1896,12 +1898,19 @@ void G0W0::build_spacetime(
         profiler.stop("g0w0_build_spacetime_prepare_gf_index");
     }
 
-    const int nfreq = tfg.get_n_grids();
 
-    for (auto itau = 0; itau != nfreq; itau++)
+    const auto times = tfg.get_time_nodes();
+    for (int first = 0; first < nfreq; first += slices.width())
     {
-        // global::lib_printf("task %d itau %d start\n", mpi_comm_global_h.myid, itau);
-        const auto tau = tfg.get_time_nodes()[itau];
+        slices.share_signs(first, times);
+        if (slices.begin_tail(first))
+        {
+            gw_libri.set_parallel(comm_h.comm, atoms_pos, pbc.latvec_array, pbc.period_array);
+            IJR_local_gf = dispatch_vector_prod(tot_atpair_ordered, Rlist, ad_Wc.myid(),
+                                                ad_Wc.nprocs(), true, false);
+        }
+        const int itau = slices.local_node(first);
+        const auto tau = times[itau];
         // global::lib_printf("task %d Wc_tau_R.count(tau) %zu\n", mpi_comm_global_h.myid, Wc_tau_R.count(tau));
         profiler.start("g0w0_setup_wc_entry_wait", LIBRPA_VERBOSE_DEBUG);
         comm_h.barrier();
@@ -1909,7 +1918,10 @@ void G0W0::build_spacetime(
         profiler.start("g0w0_build_spacetime_3", "Setup LibRI Wc");
         profiler.start("g0w0_setup_wc_set_Ws", LIBRPA_VERBOSE_DEBUG);
         size_t n_obj_wc_libri = 0;
-        if (use_complex_tensor)
+        if (slices.enabled())
+            n_obj_wc_libri = slices.set_w(gw_libri, tau_Wc_libri, times,
+                                          first, this->libri_threshold_Wc);
+        else if (use_complex_tensor)
         {
             auto it = tau_Wc_libri_cplx.find(tau);
             const auto &Wc_libri = (it == tau_Wc_libri_cplx.end())? ztensor_map{} : it->second;
@@ -1968,7 +1980,7 @@ void G0W0::build_spacetime(
 
             // Symmetrize Sigma_c(R, +/-tau), transform to (R, i omega) and
             // accumulate into sigc_is_f_IJ_R for one (bra, ket) channel.
-            auto flush_sigc_channel = [&](int ispinor_bra, int ispinor_ket,
+            auto flush_sigc_channel = [&](int node, int ispinor_bra, int ispinor_ket,
                                           const auto &sigc_posi_tau_in,
                                           const auto &sigc_nega_tau_in,
                                           auto block_scale_factor,
@@ -1985,7 +1997,7 @@ void G0W0::build_spacetime(
                     {
                        ss << "_spinor_" << ispinor_bra << "_" << ispinor_ket;
                     }
-                    ss << "_itau_" << std::setfill('0') << std::setw(5) << itau
+                    ss << "_itau_" << std::setfill('0') << std::setw(5) << node
                        << "_myid_" << std::setfill('0') << std::setw(5) << global::myid_global << ".dat";
                     ofs_sigmac_r.open(ss.str(), std::ios::out | std::ios::binary);
                     ofs_sigmac_r.write((char *) &n_IJR_myid, sizeof(size_t)); // placeholder
@@ -2048,8 +2060,8 @@ void G0W0::build_spacetime(
                             for (size_t iomega = 0; iomega != tfg.get_n_grids(); ++iomega)
                             {
                                 const auto omega = tfg.get_freq_nodes()[iomega];
-                                const auto t2f_sin = tfg.get_sintrans_t2f()(iomega, itau);
-                                const auto t2f_cos = tfg.get_costrans_t2f()(iomega, itau);
+                                const auto t2f_sin = tfg.get_sintrans_t2f()(iomega, node);
+                                const auto t2f_cos = tfg.get_costrans_t2f()(iomega, node);
 
                                 Matz sigc_temp(n_I, n_J, MAJOR::ROW);
 
@@ -2113,7 +2125,7 @@ void G0W0::build_spacetime(
                     const std::vector<double> taus{tau, -tau};
                     if (use_complex_tensor)
                     {
-                        if (this->is_eigvec_k_distributed_)
+                        if (this->is_eigvec_k_distributed_ && !replicated)
                         {
                             build_gf_libri_kblacs_para(
                                 mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, atbasis_wfc,
@@ -2123,7 +2135,7 @@ void G0W0::build_spacetime(
                         }
                         else
                         {
-                            build_gf_libri_kserial(mf, atbasis_wfc, ispin, ispinor_bra, ispinor_ket, this->pbc,
+                            build_gf_libri_kserial(gf_mf, atbasis_wfc, ispin, ispinor_bra, ispinor_ket, this->pbc,
                                                 this->symmetry_context,
                                                 this->use_symmetry_context,
                                                 this->pbc.kfrac_list,
@@ -2132,14 +2144,14 @@ void G0W0::build_spacetime(
                     }
                     else
                     {
-                        if (this->is_eigvec_k_distributed_)
+                        if (this->is_eigvec_k_distributed_ && !replicated)
                             build_gf_libri_kblacs_para(
                                 mf, kblacs_ctxt, desc_wfc, desc_gf, sched_gf, atbasis_wfc,
                                 ispin, ispinor_bra, ispinor_ket, this->pbc,
                                 this->symmetry_context, this->use_symmetry_context,
                                 this->pbc.kfrac_list, taus, Rs_gf, tau_gf_libri);
                         else
-                            build_gf_libri_kserial(mf, atbasis_wfc, ispin, ispinor_bra, ispinor_ket, this->pbc,
+                            build_gf_libri_kserial(gf_mf, atbasis_wfc, ispin, ispinor_bra, ispinor_ket, this->pbc,
                                                 this->symmetry_context,
                                                 this->use_symmetry_context,
                                                 this->pbc.kfrac_list,
@@ -2167,8 +2179,11 @@ void G0W0::build_spacetime(
                                 profiler.get_cpu_time_last("g0w0_build_spacetime_4"));
                     }
 
+                    // Build both Green functions above so the k-star check
+                    // uses the same positive-time sample on every layout.
                     for (auto t: taus)
                     {
+                        if (slices.one_sign() && (t < 0) != slices.negative()) continue;
                         size_t n_obj_gf_libri = 0;
                         double wtime_g0w0_cal_sigc = omp_get_wtime();
                         if (use_complex_tensor)
@@ -2184,7 +2199,10 @@ void G0W0::build_spacetime(
                             comm_h.barrier();
                             global::profiler.stop("g0w0_cal_sigc_entry_wait");
                             global::profiler.start("g0w0_build_spacetime_5", "Call libRI cal_Sigc");
-                            gw_libri_cplx.cal_Sigmas();
+                            {
+                                const gw_repro::LocalBlas blas(gw_repro::active() && gw_repro::small_basis(atbasis_wfc.nb_total));
+                                gw_libri_cplx.cal_Sigmas();
+                            }
                             if (restore_input_sigc_output && !defer_spinor_sigc_restore)
                             {
                                 gw_libri_cplx.Sigmas =
@@ -2276,23 +2294,26 @@ void G0W0::build_spacetime(
                             //         }
                             //     }
                             // }
-	                            global::profiler.start("g0w0_set_Gs", LIBRPA_VERBOSE_DEBUG);
-	                            gw_libri.set_Gs(gf_libri, this->libri_threshold_G);
-	                            global::profiler.stop("g0w0_set_Gs");
-	                            global::profiler.start("g0w0_cal_sigc_entry_wait",
-	                                                   LIBRPA_VERBOSE_DEBUG);
-	                            comm_h.barrier();
-	                            global::profiler.stop("g0w0_cal_sigc_entry_wait");
-	                            global::profiler.start("g0w0_build_spacetime_5", "Call libRI cal_Sigc");
-	                            gw_libri.cal_Sigmas();
-	                            if (restore_input_sigc_output)
-	                            {
-	                                gw_libri.Sigmas =
-	                                    restore_symmetry_ao_rspace_tensor_map_gw(
-	                                        gw_libri.Sigmas, symmetry_ctx,
-	                                        symmetry_sector_stars, this->atbasis_wfc);
-	                            }
-	                            global::profiler.stop("g0w0_build_spacetime_5");
+                            global::profiler.start("g0w0_set_Gs", LIBRPA_VERBOSE_DEBUG);
+                            gw_libri.set_Gs(gf_libri, this->libri_threshold_G);
+                            global::profiler.stop("g0w0_set_Gs");
+                            global::profiler.start("g0w0_cal_sigc_entry_wait",
+                                                   LIBRPA_VERBOSE_DEBUG);
+                            comm_h.barrier();
+                            global::profiler.stop("g0w0_cal_sigc_entry_wait");
+                            global::profiler.start("g0w0_build_spacetime_5", "Call libRI cal_Sigc");
+                            {
+                                const gw_repro::LocalBlas blas(gw_repro::active() && gw_repro::small_basis(atbasis_wfc.nb_total));
+                                if (slices.owns(first)) gw_libri.cal_Sigmas();
+                            }
+                            if (restore_input_sigc_output && slices.owns(first))
+                            {
+                                gw_libri.Sigmas =
+                                    restore_symmetry_ao_rspace_tensor_map_gw(
+                                        gw_libri.Sigmas, symmetry_ctx,
+                                        symmetry_sector_stars, this->atbasis_wfc);
+                            }
+                            global::profiler.stop("g0w0_build_spacetime_5");
                             global::profiler.start("g0w0_build_spacetime_5_clean", LIBRPA_VERBOSE_DEBUG);
                             gw_libri.free_Gs();
                             release_free_mem();
@@ -2344,7 +2365,7 @@ void G0W0::build_spacetime(
                     {
                         if (use_complex_tensor)
                         {
-                            flush_sigc_channel(ispinor_bra, ispinor_ket,
+                            flush_sigc_channel(itau, ispinor_bra, ispinor_ket,
                                                sigc_posi_tau_cplx, sigc_nega_tau_cplx,
                                                cplxdb(0.5, 0.0), sigc_t2f_value_cplx,
                                                sizeof(cplxdb));
@@ -2353,9 +2374,11 @@ void G0W0::build_spacetime(
                         }
                         else
                         {
-                            flush_sigc_channel(ispinor_bra, ispinor_ket,
-                                               sigc_posi_tau, sigc_nega_tau,
-                                               0.5, sigc_t2f_value_real, sizeof(double));
+                            slices.visit(first, sigc_posi_tau, sigc_nega_tau,
+                                [&](int node, const auto &positive, const auto &negative) {
+                                    flush_sigc_channel(node, ispinor_bra, ispinor_ket, positive, negative,
+                                                       0.5, sigc_t2f_value_real, sizeof(double));
+                                });
                             sigc_posi_tau.clear();
                             sigc_nega_tau.clear();
                         }
@@ -2385,7 +2408,7 @@ void G0W0::build_spacetime(
                     {
                         const auto channel =
                             static_cast<std::size_t>(ispinor_bra * 2 + ispinor_ket);
-                        flush_sigc_channel(ispinor_bra, ispinor_ket,
+                        flush_sigc_channel(itau, ispinor_bra, ispinor_ket,
                                            sigc_posi_tau_full_channels[channel],
                                            sigc_nega_tau_full_channels[channel],
                                            cplxdb(0.5, 0.0), sigc_t2f_value_cplx,
@@ -2397,7 +2420,7 @@ void G0W0::build_spacetime(
             }
         }
         global::profiler.start("g0w0_build_spacetime_free_Ws");
-        gw_libri.free_Ws();
+        if (slices.owns(first)) gw_libri.free_Ws();
         global::profiler.stop("g0w0_build_spacetime_free_Ws");
         // Release freed memory to OS, to resolve memory fragments in LibRI
         release_free_mem();
@@ -2441,6 +2464,7 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
     const int n_spins = mf.get_n_spins();
     const int n_spinor = mf.get_n_spinor();
     const int n_target_kpoints = static_cast<int>(kfrac_target.size());
+    const gw_repro::LocalBlas rotation_blas(gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack));
     const bool use_klocal_rotation = is_eigvec_k_distributed_;
     const bool source_is_band_path = source.rfind("band_", 0) == 0;
     const KPointBlacsParallelContext &target_kblacs_ctxt =
@@ -2475,11 +2499,23 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
     throw LIBRPA_RUNTIME_ERROR("G0W0 needs compilation with LibRI");
 #else
     ArrayDesc desc_nband_nao(rotation_blacs_h);
-    desc_nband_nao.init_1b1p(n_bands, n_aos, 0, 0);
     ArrayDesc desc_nao_nao(rotation_blacs_h);
-    desc_nao_nao.init_1b1p(n_aos, n_aos, 0, 0);
     ArrayDesc desc_nband_nband(rotation_blacs_h);
-    desc_nband_nband.init_1b1p(n_bands, n_bands, 0, 0);
+    // Use the existing projection and output redistribution. A whole tile
+    // keeps the inner product in the same order on every process grid.
+    const bool tile = gw_repro::whole_tile(n_aos, n_bands, use_gpu_replace_scalapack);
+    if (tile)
+    {
+        desc_nao_nao.init(n_aos, n_aos, n_aos, n_aos, 0, 0);
+        desc_nband_nao.init(n_bands, n_aos, n_bands, n_aos, 0, 0);
+        desc_nband_nband.init(n_bands, n_bands, n_bands, n_bands, 0, 0);
+    }
+    else
+    {
+        desc_nao_nao.init_1b1p(n_aos, n_aos, 0, 0);
+        desc_nband_nao.init_1b1p(n_bands, n_aos, 0, 0);
+        desc_nband_nband.init_1b1p(n_bands, n_bands, 0, 0);
+    }
 
     const int expected_block_nao =
         get_capped_blacs_block_size(n_aos, wfc_gemm_block_size_opt, rotation_blacs_h);
@@ -2491,9 +2527,9 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
         throw LIBRPA_RUNTIME_ERROR(
             "SigC source wave functions do not use the permanent capped rectangular layout");
     const int block_nao =
-        use_klocal_rotation ? desc_wfc_target.mb() : expected_block_nao;
+        tile && use_klocal_rotation ? n_aos : expected_block_nao;
     const int block_nband =
-        use_klocal_rotation ? desc_wfc_target.nb() : expected_block_nband;
+        tile && use_klocal_rotation ? n_bands : expected_block_nband;
     ArrayDesc desc_nband_nao_opt(rotation_blacs_h), desc_nao_nao_opt(rotation_blacs_h);
     ArrayDesc desc_wfc_device(rotation_blacs_h), desc_nband_nband_opt(rotation_blacs_h);
     desc_nband_nao_opt.init(n_bands, n_aos, block_nband, block_nao, 0, 0);
@@ -2556,86 +2592,59 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
     const auto set_IJ_nao_nao_rotation = get_necessary_IJ_from_block_2D(
         this->atbasis_wfc, this->atbasis_wfc, desc_nao_nao);
 
-    const SigcRspaceMap *sigc_rotation_source = &sigc_is_f_IJ_R;
-    SigcRspaceMap sigc_is_f_IJ_R_redist;
-    if (!use_klocal_rotation)
-    {
+    // A k-local owner can project a small R set directly. For wider
+    // matrices, give each (I,J) to a single rank and redistribute its
+    // *completed* Fourier values. Both routes retain one frequency only.
+    const bool complete_R = use_klocal_rotation && tile && !pbc.Rlist.empty() &&
+        pbc.Rlist.size() <= gw_repro::tile_elements / n_aos / n_aos;
+    auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nao_nao_rotation);
+    if (use_klocal_rotation && tile && !complete_R)
+        gw_repro::distribute_pairs(s0_s1, atbasis_wfc.n_atoms, comm_h.nprocs, comm_h.myid);
+
+    using SigcFreqBlocks = ap_p_map<std::map<Vector3_Order<int>, Matz>>;
+    const auto collect_frequency = [&](int isp, int bra, int ket, double freq) {
         global::profiler.start("g0w0_build_sigc_KS_rspace_redist");
-        const auto s0_s1 = get_s0_s1_for_comm_map2_first(set_IJ_nao_nao_rotation);
-        const auto &sigc_redist_source = sigc_is_f_IJ_R;
-        for (int isp = 0; isp < n_spins; isp++)
+        const auto sigc_orig = find_nested_int_map_3(sigc_is_f_IJ_R, isp, bra, ket);
+        std::map<int, std::map<std::pair<int, std::array<int, 3>>, Tensor<cplxdb>>> sigc_I_JR_local;
+        if (sigc_orig != nullptr)
         {
-            for (int ispn_bra = 0; ispn_bra < n_spinor; ispn_bra++)
+            auto it_sp_f = sigc_orig->find(freq);
+            if (it_sp_f != sigc_orig->cend())
             {
-                for (int ispn_ket = 0; ispn_ket < n_spinor; ispn_ket++)
+                for (const auto &IJ_R_sigc: it_sp_f->second)
                 {
-                    const auto sigc_orig =
-                        find_nested_int_map_3(sigc_redist_source, isp, ispn_bra, ispn_ket);
-                    for (const auto& freq: this->tfg.get_freq_nodes())
+                    const auto IJ = IJ_R_sigc.first;
+                    const int I = IJ.first;
+                    const int J = IJ.second;
+                    const auto &n_I = this->atbasis_wfc.get_atom_nb(I);
+                    const auto &n_J = this->atbasis_wfc.get_atom_nb(J);
+                    for (const auto &[R, sigc]: IJ_R_sigc.second)
                     {
-                        std::map<int, std::map<std::pair<int, std::array<int, 3>>, Tensor<cplxdb>>> sigc_I_JR_local;
-                        if (sigc_orig != nullptr)
-                        {
-                            auto it_sp_f = sigc_orig->find(freq);
-                            if (it_sp_f != sigc_orig->cend())
-                            {
-                                for (const auto &IJ_R_sigc: it_sp_f->second)
-                                {
-                                    const auto IJ = IJ_R_sigc.first;
-                                    const int I = IJ.first;
-                                    const int J = IJ.second;
-                                    const auto &n_I = this->atbasis_wfc.get_atom_nb(I);
-                                    const auto &n_J = this->atbasis_wfc.get_atom_nb(J);
-                                    for (const auto &[R, sigc]: IJ_R_sigc.second)
-                                    {
-                                        const std::array<int, 3> Ra{R.x, R.y, R.z};
-                                        sigc_I_JR_local[I][{J, Ra}] = Tensor<complex<double>>({n_I, n_J}, sigc.sptr());
-                                    }
-                                }
-                            }
-                        }
-                        // for certain spin and frequency
-                        auto sigc_I_JR = comm_map2_first(comm_h.comm, sigc_I_JR_local, s0_s1.first, s0_s1.second);
-                        // NOTE: sigc_I_JR may be empty for some process. This is a corner case 
-                        //       of very small basis and large MPI tasks. However, it must be stored
-                        //       to preserve the [spin][spinor][spinor][freq] key structure,
-                        //       otherwise it will lead to map error in the subsequent rotation.
-                        sigc_I_JR_local.clear();
-                        ap_p_map<std::map<Vector3_Order<int>, Matz>> sigc_new;
-                        for (const auto &[I, JRmat]: sigc_I_JR)
-                        {
-                            const int n_I = this->atbasis_wfc.get_atom_nb(I);
-                            for (const auto &[JR, mat]: JRmat)
-                            {
-                                const atom_t J = JR.first;
-                                atpair_t IJ{I, J};
-                                const int n_J = this->atbasis_wfc.get_atom_nb(J);
-                                const auto &Ra = JR.second;
-                                const Vector3_Order<int> R{Ra[0], Ra[1], Ra[2]};
-                                sigc_new[IJ][R] = Matz{n_I, n_J, mat.data, MAJOR::ROW};
-                            }
-                        }
-                        auto sigc_dest =
-                            find_nested_int_map_3(sigc_is_f_IJ_R_redist, isp, ispn_bra, ispn_ket);
-                        if (sigc_dest == nullptr)
-                            sigc_is_f_IJ_R_redist[isp][ispn_bra][ispn_ket][freq] = std::move(sigc_new);
-                        else
-                        {
-                            auto it_sp_f = sigc_dest->find(freq);
-                            if (it_sp_f == sigc_dest->cend())
-                                sigc_dest->emplace(freq, std::move(sigc_new));
-                            else
-                                it_sp_f->second.swap(sigc_new);
-                        }
-                        sigc_I_JR.clear();
+                        const std::array<int, 3> Ra{R.x, R.y, R.z};
+                        sigc_I_JR_local[I][{J, Ra}] = Tensor<complex<double>>({n_I, n_J}, sigc.sptr());
                     }
                 }
             }
         }
-
-        sigc_rotation_source = &sigc_is_f_IJ_R_redist;
+        auto sigc_I_JR = comm_map2_first(comm_h.comm, sigc_I_JR_local, s0_s1.first, s0_s1.second);
+        sigc_I_JR_local.clear();
+        SigcFreqBlocks sigc_new;
+        for (const auto &[I, JRmat]: sigc_I_JR)
+        {
+            const int n_I = this->atbasis_wfc.get_atom_nb(I);
+            for (const auto &[JR, mat]: JRmat)
+            {
+                const atom_t J = JR.first;
+                atpair_t IJ{I, J};
+                const int n_J = this->atbasis_wfc.get_atom_nb(J);
+                const auto &Ra = JR.second;
+                const Vector3_Order<int> R{Ra[0], Ra[1], Ra[2]};
+                sigc_new[IJ][R] = Matz{n_I, n_J, mat.data, MAJOR::ROW};
+            }
+        }
         global::profiler.stop("g0w0_build_sigc_KS_rspace_redist");
-    }
+        return sigc_new;
+    };
 
     sigc_is_ik_f_KS.clear(); sigc_diag_is_ik_f_KS.clear();
     auto store_sigc_local = [this](int isp, int ik, double freq, const Matz &sigc)
@@ -2700,83 +2709,90 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                     {
                         std::map<SigcIJKAtomKey, std::map<SigcIJKKey, Matz>> sigc_I_Jik_mat;
                         global::profiler.start("g0w0_build_sigc_KS_fourier_world");
-                        const auto sigc_orig =
-                            find_nested_int_map_3(sigc_is_f_IJ_R, isp, ispn_bra, ispn_ket);
-                        if (sigc_orig != nullptr)
-                        {
-                            auto it_sp_f = sigc_orig->find(freq);
-                            if (it_sp_f != sigc_orig->cend())
+                        const auto transform = [&](const SigcFreqBlocks &input) {
+                            using RSigcMap = typename SigcFreqBlocks::mapped_type;
+                            struct FourierSigcTask
                             {
-                                using SigcFreqBlocks = std::decay_t<decltype(it_sp_f->second)>;
-                                using RSigcMap = typename SigcFreqBlocks::mapped_type;
-                                struct FourierSigcTask
-                                {
-                                    SigcIJKAtomKey I;
-                                    SigcIJKAtomKey J;
-                                    int ik;
-                                    int n_I;
-                                    int n_J;
-                                    const RSigcMap *R_sigc;
-                                };
+                                SigcIJKAtomKey I;
+                                SigcIJKAtomKey J;
+                                int ik;
+                                int n_I;
+                                int n_J;
+                                const RSigcMap *R_sigc;
+                            };
 
-                                std::vector<FourierSigcTask> fourier_tasks;
-                                for (const auto &[IJ, R_sigc]: it_sp_f->second)
-                                {
-                                    if (R_sigc.empty()) continue;
-                                    const SigcIJKAtomKey I = IJ.first;
-                                    const SigcIJKAtomKey J = IJ.second;
-                                    const int n_I = static_cast<int>(
-                                        this->atbasis_wfc.get_atom_nb(static_cast<int>(I)));
-                                    const int n_J = static_cast<int>(
-                                        this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
-                                    for (int ik = 0; ik != n_target_kpoints; ++ik)
+                            std::vector<FourierSigcTask> fourier_tasks;
+                            const bool preshift = tile && bvk_remap.size() > 0;
+                            SigcFreqBlocks shifted;
+                            if (preshift)
+                                for (const auto &[IJ, cells] : input)
+                                    gw_repro::shift_bvk(cells, shifted[IJ], IJ, bvk_remap);
+                            const auto &blocks = preshift ? shifted : input;
+                            for (const auto &[IJ, R_sigc]: blocks)
+                            {
+                                if (R_sigc.empty()) continue;
+                                const SigcIJKAtomKey I = IJ.first;
+                                const SigcIJKAtomKey J = IJ.second;
+                                const int n_I = static_cast<int>(
+                                    this->atbasis_wfc.get_atom_nb(static_cast<int>(I)));
+                                const int n_J = static_cast<int>(
+                                    this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
+                                for (int ik = 0; ik != n_target_kpoints; ++ik)
+                                    if (!complete_R || rotation_kblacs_ctxt->owns_kpoint(ik))
                                         fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_sigc});
-                                }
-
-                                std::vector<Matz> fourier_results(fourier_tasks.size());
-                                const auto n_fourier_tasks =
-                                    static_cast<std::ptrdiff_t>(fourier_tasks.size());
-                                #pragma omp parallel for schedule(dynamic)
-                                for (std::ptrdiff_t itask = 0; itask < n_fourier_tasks; ++itask)
-                                {
-                                    const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];
-                                    const auto kfrac_ik = kfrac_target[task.ik];
-                                    Matz sigc_ijk(task.n_I, task.n_J, MAJOR::ROW);
-                                    sigc_ijk.zero_out();
-
-                                    for (const auto &[R, sigc]: *task.R_sigc)
-                                    {
-                                        const atpair_t IJ{task.I, task.J};
-                                        const auto *R_bvks = bvk_remap.find_R_bvk(IJ, R);
-                                        if (R_bvks == nullptr || R_bvks->empty())
-                                        {
-                                            add_phase_weighted_sigc_ijk(
-                                                R, kfrac_ik, 1.0, sigc, sigc_ijk);
-                                        }
-                                        else if (R_bvks->size() == 1)
-                                        {
-                                            add_phase_weighted_sigc_ijk(
-                                                R_bvks->front(), kfrac_ik, 1.0, sigc,
-                                                sigc_ijk);
-                                        }
-                                        else
-                                        {
-                                            const auto weight = 1.0 / static_cast<double>(R_bvks->size());
-                                            for (const auto &R_bvk: *R_bvks)
-                                                add_phase_weighted_sigc_ijk(
-                                                    R_bvk, kfrac_ik, weight, sigc, sigc_ijk);
-                                        }
-                                    }
-                                    fourier_results[static_cast<std::size_t>(itask)] = std::move(sigc_ijk);
-                                }
-
-                                for (std::size_t itask = 0; itask != fourier_tasks.size(); ++itask)
-                                {
-                                    const auto &task = fourier_tasks[itask];
-                                    sigc_I_Jik_mat[task.I][{task.J, task.ik}] =
-                                        std::move(fourier_results[itask]);
-                                }
                             }
+
+                            std::vector<Matz> fourier_results(fourier_tasks.size());
+                            const auto n_fourier_tasks =
+                                static_cast<std::ptrdiff_t>(fourier_tasks.size());
+                            #pragma omp parallel for schedule(dynamic)
+                            for (std::ptrdiff_t itask = 0; itask < n_fourier_tasks; ++itask)
+                            {
+                                const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];
+                                const auto kfrac_ik = kfrac_target[task.ik];
+                                Matz sigc_ijk(task.n_I, task.n_J, MAJOR::ROW);
+                                sigc_ijk.zero_out();
+
+                                for (const auto &[R, sigc]: *task.R_sigc)
+                                {
+                                    const atpair_t IJ{task.I, task.J};
+                                    const auto *R_bvks = preshift ? nullptr : bvk_remap.find_R_bvk(IJ, R);
+                                    if (R_bvks == nullptr || R_bvks->empty())
+                                    {
+                                        add_phase_weighted_sigc_ijk(
+                                            R, kfrac_ik, 1.0, sigc, sigc_ijk);
+                                    }
+                                    else if (R_bvks->size() == 1)
+                                    {
+                                        add_phase_weighted_sigc_ijk(
+                                            R_bvks->front(), kfrac_ik, 1.0, sigc,
+                                            sigc_ijk);
+                                    }
+                                    else
+                                    {
+                                        const auto weight = 1.0 / static_cast<double>(R_bvks->size());
+                                        for (const auto &R_bvk: *R_bvks)
+                                            add_phase_weighted_sigc_ijk(
+                                                R_bvk, kfrac_ik, weight, sigc, sigc_ijk);
+                                    }
+                                }
+                                fourier_results[static_cast<std::size_t>(itask)] = std::move(sigc_ijk);
+                            }
+
+                            for (std::size_t itask = 0; itask != fourier_tasks.size(); ++itask)
+                            {
+                                const auto &task = fourier_tasks[itask];
+                                sigc_I_Jik_mat[task.I][{task.J, task.ik}] =
+                                    std::move(fourier_results[itask]);
+                            }
+                        };
+                        if (tile)
+                            transform(collect_frequency(isp, ispn_bra, ispn_ket, freq));
+                        else if (const auto original =
+                                     find_nested_int_map_3(sigc_is_f_IJ_R, isp, ispn_bra, ispn_ket))
+                        {
+                            const auto found = original->find(freq);
+                            if (found != original->end()) transform(found->second);
                         }
                         global::profiler.stop("g0w0_build_sigc_KS_fourier_world");
 
@@ -2794,7 +2810,8 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                             }
                         }
                         auto sigc_I_Jik =
-                            comm_map2(comm_h.comm, sigc_I_Jik_tensor, sigc_ijk_s0, sigc_ijk_s1);
+                            complete_R ? std::move(sigc_I_Jik_tensor) :
+                        comm_map2(comm_h.comm, sigc_I_Jik_tensor, sigc_ijk_s0, sigc_ijk_s1);
                         sigc_I_Jik_tensor.clear();
                         sigc_I_Jik_mat.clear();
                         std::map<int, std::map<int, std::map<int, Matz>>> sigc_ijk_local;
@@ -2856,6 +2873,19 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                 wfc_bra == nullptr ? dummy.data() : wfc_bra->c;
                             const auto *wfc_ket_ptr =
                                 wfc_ket == nullptr ? dummy.data() : wfc_ket->c;
+                            std::vector<cplxdb> bra_tile, ket_tile;
+                            if (tile && rotation_blacs_h.comm_h().nprocs > 1)
+                            {
+                                const auto gather = [&](const cplxdb *src, std::vector<cplxdb> &dest) {
+                                    dest.resize(std::max(1, desc_wfc_device.m_loc() * desc_wfc_device.n_loc()));
+                                    ScalapackConnector::pgemr2d_f(
+                                        n_aos, n_bands, src, 1, 1, desc_wfc_target.desc, dest.data(),
+                                        1, 1, desc_wfc_device.desc, rotation_blacs_h.ictxt);
+                                    return dest.data();
+                                };
+                                wfc_bra_ptr = gather(wfc_bra_ptr, bra_tile);
+                                wfc_ket_ptr = ispn_bra == ispn_ket ? wfc_bra_ptr : gather(wfc_ket_ptr, ket_tile);
+                            }
                             release_free_mem();
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
                             if (use_gpu_replace_scalapack)
@@ -2886,15 +2916,30 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                             }
                             else
 #endif
+                            if (tile)
+                            {
+                                if (desc_nband_nband_opt.m_loc() && desc_nband_nband_opt.n_loc())
+                                {
+                                    if (use_root_dense_projection)
+                                        gw_repro::project_ibz_tile(
+                                            wfc_bra_ptr, wfc_ket_ptr, sigc_nao_nao_opt, sigc_nband_nband_opt,
+                                            n_aos, n_bands, false);
+                                    else
+                                        gw_repro::project_full_tile(
+                                            wfc_bra_ptr, wfc_ket_ptr, sigc_nao_nao_opt, temp_nband_nao_opt,
+                                            sigc_nband_nband_opt, n_aos, n_bands, false);
+                                }
+                            }
+                            else
                             {
                                 ScalapackConnector::pgemm_f('C', 'N', n_bands, n_aos, n_aos, 1.0,
-                                                            wfc_bra_ptr, 1, 1, desc_wfc_target.desc,
+                                                            wfc_bra_ptr, 1, 1, desc_wfc_device.desc,
                                                             sigc_nao_nao_opt.ptr(), 1, 1, desc_nao_nao_opt.desc,
                                                             0.0,
                                                             temp_nband_nao_opt.ptr(), 1, 1, desc_nband_nao_opt.desc);
                                 ScalapackConnector::pgemm_f('N', 'N', n_bands, n_bands, n_aos, 1.0,
                                                             temp_nband_nao_opt.ptr(), 1, 1, desc_nband_nao_opt.desc,
-                                                            wfc_ket_ptr, 1, 1, desc_wfc_target.desc,
+                                                            wfc_ket_ptr, 1, 1, desc_wfc_device.desc,
                                                             0.0,
                                                             sigc_nband_nband_opt.ptr(), 1, 1, desc_nband_nband_opt.desc);
                             }
@@ -2939,45 +2984,26 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                     global::profiler.start("g0w0_build_sigc_KS_find_bvk");
                     for (const auto& freq: this->tfg.get_freq_nodes())
                     {
-                        const auto &sigc_IJ_R =
-                            sigc_rotation_source->at(isp).at(ispn_bra).at(ispn_ket).at(freq);
+                        const auto sigc_IJ_R = collect_frequency(isp, ispn_bra, ispn_ket, freq);
                         sigc_isp_local[freq] = {};
 
                         // Convert each <I,<J, R>> pair to the configured BvK counterpart
                         // to speed up later Fourier transform while keeping band interpolation accurate.
                         // A missing remap entry means that R is already the desired counterpart.
-                        // NOTE: from local redistribution, sigc_rotation_source has all [spin][freq] keys,
-                        // but each value (atom-pair map) can be empty.
+                        // On a rank with no local tiles the map is empty.
                         for (const auto &[IJ, R_sigc]: sigc_IJ_R)
                         {
                             const auto &I = IJ.first;
                             const auto &J = IJ.second;
                             auto &R_sigc_shift = sigc_isp_local[freq][I][J];
-                            for (auto &[R, sigc]: R_sigc)
-                            {
-                                const auto *R_bvks = bvk_remap.find_R_bvk(IJ, R);
-                                if (R_bvks == nullptr || R_bvks->empty())
-                                {
-                                    R_sigc_shift[R] = sigc;
-                                }
-                                else if (R_bvks->size() == 1)
-                                {
-                                    R_sigc_shift[R_bvks->front()] = sigc;
-                                }
-                                else
-                                {
-                                    const auto weight = 1.0 / static_cast<double>(R_bvks->size());
-                                    for (const auto &R_bvk: *R_bvks)
-                                    {
-                                        add_weighted_sigc_R(R_sigc_shift, R_bvk, sigc, weight);
-                                    }
-                                }
-                            }
+                            gw_repro::shift_bvk(R_sigc, R_sigc_shift, IJ, bvk_remap);
                         }
                     }
                     global::profiler.stop("g0w0_build_sigc_KS_find_bvk");
 
                     global::profiler.start("g0w0_build_sigc_KS_rotate_kserial");
+
+
                     desc_nband_nband_fb.init(n_bands, n_bands, n_bands, n_bands, 0, 0);
                     auto sigc_nband_nband_fb = init_local_mat<complex<double>>(desc_nband_nband_fb, MAJOR::COL);
                     for (const auto& freq: this->tfg.get_freq_nodes())

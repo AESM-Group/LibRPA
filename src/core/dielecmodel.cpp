@@ -1,4 +1,5 @@
 #include "dielecmodel.h"
+#include "gw_reproducibility.h"
 
 #include <algorithm>
 #include <array>
@@ -478,6 +479,18 @@ void accumulate_wing_mu_for_pair(const std::vector<double> &omega,
             }
         }
     }
+}
+
+// The diagnostic Gram matrix is computed on root. With row ownership,
+// transfer the disjoint rows first, including the sign of each zero.
+static void collect_wing_rows(const MpiCommHandler &comm, std::vector<cplxdb> &rows)
+{
+    if (comm.nprocs == 1) return;
+    const auto bytes = static_cast<int>(rows.size() * sizeof(cplxdb));
+    if (comm.is_root())
+        MPI_Reduce(MPI_IN_PLACE, rows.data(), bytes, MPI_UNSIGNED_CHAR, MPI_BOR, 0, comm.comm);
+    else
+        MPI_Reduce(rows.data(), nullptr, bytes, MPI_UNSIGNED_CHAR, MPI_BOR, 0, comm.comm);
 }
 
 static void print_wing_mu_k_contribution_gram(
@@ -1769,6 +1782,7 @@ double diele_func::retained_band_pair_weight(int spin, int k, int n, int m) cons
 // intraband term is not considered
 void diele_func::cal_head()
 {
+    const gw_repro::LocalBlas head_blas(gw_repro::active() && n_states <= 128 && n_basis <= 128);
     using global::profiler;
 
     if (!excluded_band_pairs_.empty() && (use_symmetry || use_2d_dielectric))
@@ -1847,7 +1861,17 @@ void diele_func::cal_head_full_bz()
     // wg is indexed as wg(ik, ib) so that k-dependent occupations are honored.
     std::complex<double> tmp;
     const bool use_kblacs = use_matching_kpoint_blacs(nk, kblacs_ctxt_);
-    const auto kpoints = headwing_local_kpoint_roots(nk, kblacs_ctxt_);
+    // For replicated velocities assign complete frequencies, so that the
+    // existing Allreduce has one nonzero source per frequency. Give rank 0
+    // the first frequency even when there are more ranks than nodes.
+    const bool by_frequency = use_kblacs && gw_repro::active();
+    const auto kpoints = headwing_local_kpoint_roots(nk, by_frequency ? nullptr : kblacs_ctxt_);
+    const std::size_t groups = by_frequency ? comm_h.nprocs : 1;
+    const std::size_t me = by_frequency ? comm_h.myid : 0;
+    const auto block = omega.size() / groups;
+    const auto extra = omega.size() % groups;
+    const auto first = me * block + std::min(me, extra);
+    const auto last = first + block + (me < extra);
     std::vector<std::array<std::complex<double>, 9>> head_k_iomega0(as_size(nk));
     for (auto &head_k : head_k_iomega0) head_k.fill({0.0, 0.0});
 
@@ -1880,7 +1904,7 @@ void diele_func::cal_head_full_bz()
                             {
                                 for (int beta = 0; beta != 3; beta++)
                                 {
-                                    for (size_t iomega = 0; iomega != this->omega.size(); iomega++)
+                                    for (size_t iomega = first; iomega != last; iomega++)
                                     {
                                         double omega_ev = this->omega[iomega];  // * HA2EV;
                                         tmp = 2.0 * factor * retained *
@@ -1936,6 +1960,9 @@ void diele_func::cal_head_symmetric()
     const std::size_t n_kpoints_bz = ctx.count_kstar_members();
     const double bz_weight_scale = static_cast<double>(nk) / static_cast<double>(n_kpoints_bz);
     const bool use_kblacs = use_matching_kpoint_blacs(nk, kblacs_ctxt_);
+    const bool by_frequency = gw_repro::active() && n_states <= 128;
+    const auto first = by_frequency ? comm_h.myid : 0;
+    const auto stride = by_frequency ? comm_h.nprocs : 1;
 
     // Debug self-verification accumulator: independently accumulate the head
     // using the same per-BZ-k weight on the rotated velocities, then compare.
@@ -1957,12 +1984,12 @@ void diele_func::cal_head_symmetric()
             if (star.members.empty())
                 throw std::runtime_error("cal_head_symmetric: empty k-star");
 
-            if (use_kblacs)
+            if (!by_frequency && use_kblacs)
             {
                 if (!kblacs_ctxt_->owns_kpoint(ik_ibz) || kblacs_ctxt_->comm_blacs_h.myid != 0)
                     continue;
             }
-            else
+            else if (!by_frequency)
             {
                 const auto *C_ibz_ptr = meanfield_df.find_wfc(ispin, 0, ik_ibz);
                 const int owner_rank = find_mpi_owner_rank(C_ibz_ptr != nullptr, comm_h.comm);
@@ -2015,7 +2042,7 @@ void diele_func::cal_head_symmetric()
                         {
                             for (int beta = 0; beta != 3; ++beta)
                             {
-                                for (size_t iomega = 0; iomega != this->omega.size(); iomega++)
+                                for (size_t iomega = first; iomega < this->omega.size(); iomega += stride)
                                 {
                                     const double omega_ev = this->omega[iomega];
                                     const std::complex<double> tmp =
@@ -2223,6 +2250,7 @@ SternheimerRpaHeadwingInput diele_func::get_sternheimer_rpa_headwing_input(
 void diele_func::cal_wing(const Cs_LRI &Cs_data, double coulomb_eigen_threshold,
                           const atpair_k_cplx_mat_t &Vq)
 {
+    const gw_repro::LocalBlas wing_blas(gw_repro::active() && n_states <= 128 && n_basis <= 128);
 #ifndef LIBRPA_USE_LIBRI
     throw LIBRPA_RUNTIME_ERROR(
         "Analytic optical wing requires LibRI tensor communication; build with "
@@ -2295,14 +2323,40 @@ void diele_func::cal_wing_full_bz(const Cs_LRI &Cs_data, double coulomb_eigen_th
             "k-local head/wing requires an initialized SCF k-BLACS context and "
             "wave-function descriptor");
     }
-    const BlacsCtxtHandler &wing_blacs_h = use_kblacs ? kblacs_ctxt_->blacs_h : blacs_h;
-    const auto kpoints_local = headwing_local_kpoints(nk, use_kblacs ? kblacs_ctxt_ : nullptr);
+    // Small CPU wings: assign an entire auxiliary row to one rank. Visit
+    // every k point and occupied/empty band pair in the original order.
+    const bool small = gw_repro::active() &&
+        n_basis <= 128 && n_states <= 128 && n_abf <= 256 &&
+        static_cast<std::size_t>(n_basis) * n_basis * n_abf * nk <= 8388608u;
+    const auto reference = (small && use_kblacs)
+        ? gw_repro::gather_small_reference(meanfield_df, *kblacs_ctxt_, *desc_wfc_kblacs_, true) : nullptr;
+    const bool by_row = small && (!use_kblacs || reference);
+    std::unique_ptr<BlacsCtxtHandler> single;
+    if (by_row)
+    {
+        single = std::make_unique<BlacsCtxtHandler>(MPI_COMM_SELF);
+        single->init();
+        single->set_grid(1, 1);
+    }
+    const BlacsCtxtHandler &wing_blacs_h = by_row ? *single :
+        (use_kblacs ? kblacs_ctxt_->blacs_h : blacs_h);
+    const auto kpoints_local = headwing_local_kpoints(nk, use_kblacs && !by_row ? kblacs_ctxt_ : nullptr);
+    const int first = by_row ? n_abf * comm_h.myid / comm_h.nprocs : 0;
+    const int last = by_row ? n_abf * (comm_h.myid + 1) / comm_h.nprocs : n_abf;
+    const gw_repro::LocalBlas blas(by_row);
 
     ArrayDesc desc_nao_nao(wing_blacs_h);
     desc_nao_nao.init_1b1p(n_basis, n_basis, 0, 0);
     std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<double>>> Cs_IJ;
     HeadwingCsIJKMap Cs_IJ_k;
-    if (use_kblacs)
+    if (by_row)
+    {
+        std::set<int> left, right;
+        for (int mu = first; mu < last; ++mu) left.insert(atomic_basis_abf_.get_i_atom(mu));
+        for (int j = 0; j < atomic_basis_wfc_.n_atoms; ++j) right.insert(j);
+        Cs_IJ = comm_map2_first(comm_h.comm, Cs_data.data_libri, left, right);
+    }
+    else if (use_kblacs)
     {
         profiler.start("headwing_transform_Cs2mnk_kblacs_para");
         const auto targets = build_headwing_full_bz_fourier_targets(kfrac_band);
@@ -2319,14 +2373,23 @@ void diele_func::cal_wing_full_bz(const Cs_LRI &Cs_data, double coulomb_eigen_th
     }
 
     // #pragma omp parallel for schedule(dynamic) collapse(2)
-    for (int mu = 0; mu < n_abf; ++mu)
+    for (int mu = first; mu < last; ++mu)
     {
         for (const int ik : kpoints_local)
         {
             for (int isp = 0; isp != n_spin; isp++)
             {
-                auto desc_C_mnk =
-                    use_kblacs
+                std::vector<std::vector<const ComplexMatrix *>> wfc;
+                if (reference)
+                {
+                    wfc.resize(n_spin);
+                    for (int p = 0; p < meanfield_df.get_n_spinor(); ++p)
+                        wfc[isp].push_back(reference->find_wfc(isp, p, ik));
+                }
+                auto desc_C_mnk = by_row
+                    ? transform_Cs2mnk_kblacs(ik, mu, Cs_IJ, wing_blacs_h, kfrac_band[ik],
+                                              reference ? &wfc : nullptr, isp)
+                    : use_kblacs
                         ? transform_Cs2mnk_kblacs(ik, ik, mu, Cs_IJ_k, wing_blacs_h, nullptr,
                                                   isp)
                         : transform_Cs2mnk(ik, mu, Cs_IJ, isp);
@@ -2388,6 +2451,7 @@ void diele_func::cal_wing_full_bz(const Cs_LRI &Cs_data, double coulomb_eigen_th
         }
     }
 
+    if (by_row) collect_wing_rows(comm_h, local_wing_mu_k_iomega0);
     if (comm_h.is_root())
     {
         for (int ik = 0; ik != nk; ++ik)
@@ -2398,7 +2462,7 @@ void diele_func::cal_wing_full_bz(const Cs_LRI &Cs_data, double coulomb_eigen_th
                                               {begin, end}, n_abf);
         }
     }
-    if (use_kblacs)
+    if (use_kblacs && !by_row)
     {
         Cs_IJ_k.clear();
         profiler.stop("headwing_transform_Cs2mnk_kblacs_para");
@@ -2442,7 +2506,19 @@ void diele_func::cal_wing_symmetric(const Cs_LRI &Cs_data, double coulomb_eigen_
     std::vector<std::complex<double>> local_wing_mu;
     local_wing_mu.resize(this->omega.size() * 3 * n_abf, 0.0);
 
-    const bool use_kblacs = use_kpara_eigvec_;
+    const bool by_row = gw_repro::active() && n_basis <= 128 && n_states <= 128 &&
+        n_abf <= 256 && static_cast<std::size_t>(n_basis) * n_basis * n_abf *
+            pbc_.get_n_cells_bvk() <= 8388608u && (!use_kpara_eigvec_ || has_direct_full_bz_headwing_inputs());
+    const bool use_kblacs = use_kpara_eigvec_ && !by_row;
+    const int first = by_row ? n_abf * comm_h.myid / comm_h.nprocs : 0;
+    const int last = by_row ? n_abf * (comm_h.myid + 1) / comm_h.nprocs : n_abf;
+    std::unique_ptr<BlacsCtxtHandler> single;
+    if (by_row)
+    {
+        single = std::make_unique<BlacsCtxtHandler>(MPI_COMM_SELF);
+        single->init();
+        single->set_grid(1, 1);
+    }
     if (use_kblacs &&
         (!use_matching_kpoint_blacs(nk, kblacs_ctxt_) || desc_wfc_kblacs_ == nullptr ||
          !desc_wfc_kblacs_->is_initialized()))
@@ -2451,7 +2527,8 @@ void diele_func::cal_wing_symmetric(const Cs_LRI &Cs_data, double coulomb_eigen_
             "k-local symmetric head/wing requires an initialized SCF k-BLACS context and "
             "wave-function descriptor");
     }
-    const BlacsCtxtHandler &wing_blacs_h = use_kblacs ? kblacs_ctxt_->blacs_h : blacs_h;
+    const BlacsCtxtHandler &wing_blacs_h = by_row ? *single :
+        (use_kblacs ? kblacs_ctxt_->blacs_h : blacs_h);
     const auto kpoints_local = headwing_local_kpoints(nk, use_kblacs ? kblacs_ctxt_ : nullptr);
 
     if (symmetry_context_ == nullptr)
@@ -2610,7 +2687,7 @@ void diele_func::cal_wing_symmetric(const Cs_LRI &Cs_data, double coulomb_eigen_
                 }
             }
 
-            for (int mu = 0; mu != n_abf; ++mu)
+            for (int mu = first; mu != last; ++mu)
             {
                 auto *wing_mu_for_mu = local_wing_mu.data() + as_size(mu) * this->omega.size() * 3;
                 auto *member_wing_mu_iomega0_for_mu =
@@ -2678,6 +2755,7 @@ void diele_func::cal_wing_symmetric(const Cs_LRI &Cs_data, double coulomb_eigen_
                     }
                 }
             }
+            if (by_row) collect_wing_rows(comm_h, member_wing_mu_iomega0);
             if (comm_h.is_root())
                 print_wing_mu_k_contribution_gram("sym_restored", ik_ibz, k_bz,
                                                   member_wing_mu_iomega0, n_abf, &member);

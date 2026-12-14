@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "reader_context.h"
+#include "periodic_cs_owners.h"
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/io/stl_io_helper.h"
@@ -535,8 +536,12 @@ int owner_rank_from_cumulative_begin(const std::uint64_t cumulative_begin,
 std::vector<CsBinaryV1ReadTask> select_Cs_binary_v1_tasks_for_rank(
     const std::vector<CsBinaryV1ReadTask> &tasks,
     const int myid,
-    const int nprocs)
+    const int nprocs,
+    const std::array<int,3>& period)
 {
+    std::vector<CsReadBlock> periodic_blocks;
+    const bool group_by_cell = period[0] > 0 && period[1] > 0 && period[2] > 0;
+    if (group_by_cell) periodic_blocks.reserve(tasks.size());
     std::uint64_t total_bytes = 0;
     for (const auto &task: tasks)
     {
@@ -546,14 +551,21 @@ std::vector<CsBinaryV1ReadTask> select_Cs_binary_v1_tasks_for_rank(
             throw std::runtime_error("Cs reader v1 total scheduled bytes are out of range");
         }
         total_bytes += nbytes;
+        if (group_by_cell)
+        {
+            const auto& b = task.block;
+            periodic_blocks.push_back({{b.ia1,b.ia2,b.R[0],b.R[1],b.R[2]}, nbytes});
+        }
     }
-
+    const auto owners = periodic_Cs_owners(periodic_blocks, period, nprocs);
     std::vector<CsBinaryV1ReadTask> selected;
     std::uint64_t cumulative_begin = 0;
-    for (const auto &task: tasks)
+    for (std::size_t id = 0; id < tasks.size(); ++id)
     {
+        const auto& task = tasks[id];
         const auto nbytes = checked_task_nbytes(task.nbytes, task.file_path);
-        if (owner_rank_from_cumulative_begin(cumulative_begin, total_bytes, nprocs) == myid)
+        const int owner = owners.empty() ? owner_rank_from_cumulative_begin(cumulative_begin, total_bytes, nprocs) : owners[id];
+        if (owner == myid)
         {
             selected.push_back(task);
         }
@@ -1136,7 +1148,8 @@ size_t read_Cs(ReaderContext &ctx, const string &dir_path, double threshold,
     return cs_discard;
 }
 
-std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold)
+std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold,
+                                       std::vector<CsReadBlock>* blocks)
 {
     using namespace std;
     using namespace librpa_int;
@@ -1180,7 +1193,13 @@ std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold
         // librpa_int::global::ofs_myid << id << " " << ia1 << " " << ia2 << " (" << ic_1 << ","
         //                              << ic_2 << "," << ic_3 << ") " << maxval << " keep? "
         //                              << (maxval >= threshold) << endl;
-        if (maxval >= threshold) Cs_ids_keep.push_back(id);
+        if (maxval >= threshold)
+        {
+            Cs_ids_keep.push_back(id);
+            if (blocks)
+                blocks->push_back({{stoi(ia1_s), stoi(ia2_s), stoi(ic_1), stoi(ic_2), stoi(ic_3)},
+                                   std::uint64_t(n_i) * n_j * n_mu * sizeof(double)});
+        }
         id++;
     }
     librpa_int::global::ofs_myid << file_path << ": " << Cs_ids_keep << endl;
@@ -1188,7 +1207,8 @@ std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold
     return Cs_ids_keep;
 }
 
-std::vector<size_t> handle_Cs_file_binary_dry(const string &file_path, double threshold)
+std::vector<size_t> handle_Cs_file_binary_dry(const string &file_path, double threshold,
+                                              std::vector<CsReadBlock>* blocks)
 {
     librpa_int::require_readable_file(file_path);
     if (has_Cs_binary_v1_layout(file_path))
@@ -1241,6 +1261,9 @@ std::vector<size_t> handle_Cs_file_binary_dry(const string &file_path, double th
         if (maxval >= threshold)
         {
             Cs_ids_keep.push_back(i_file);
+            if (blocks)
+                blocks->push_back({{dims[0], dims[1], dims[2], dims[3], dims[4]},
+                                   std::uint64_t(n_i) * n_j * n_mu * sizeof(double)});
 #ifdef LIBRPA_DEBUG
             // LIBRPA::envs::ofs_myid << i_file << " (" << ic1 << "," << ic2 << "," << ic3 << ")
             // "
@@ -1446,7 +1469,7 @@ static size_t handle_Cs_file_binary_by_ids(ReaderContext &ctx, const string &fil
 }
 
 size_t read_Cs_evenly_distribute(ReaderContext &ctx, const string &dir_path, double threshold, int myid, int nprocs,
-                                 const string keyword, int reader_version)
+                                 const string keyword, int reader_version, std::array<int,3> period)
 {
     using namespace std;
     using namespace librpa_int;
@@ -1476,7 +1499,7 @@ size_t read_Cs_evenly_distribute(ReaderContext &ctx, const string &dir_path, dou
         const auto &basis_wfc = ctx.state.nbs_wfc;
         const auto &basis_aux = target_aux_basis_sizes_for_keyword(ctx, keyword);
         const auto tasks = make_Cs_binary_v1_read_tasks(files, threshold, basis_wfc, basis_aux);
-        const auto tasks_this_proc = select_Cs_binary_v1_tasks_for_rank(tasks, myid, nprocs);
+        const auto tasks_this_proc = select_Cs_binary_v1_tasks_for_rank(tasks, myid, nprocs, period);
         cs_discard = tasks.size() - tasks_this_proc.size();
         ofs_myid << "Cs reader v1 scheduled " << tasks_this_proc.size()
                  << " of " << tasks.size() << " kept block(s) across "
@@ -1499,6 +1522,8 @@ size_t read_Cs_evenly_distribute(ReaderContext &ctx, const string &dir_path, dou
     auto files = discover_Cs_files_for_keyword(ctx, dir_path, keyword);
     unordered_map<string, std::vector<size_t>> files_Cs_ids;
     unordered_map<string, std::vector<size_t>> files_Cs_ids_this_proc;
+    const bool group_by_cell = period[0] > 0 && period[1] > 0 && period[2] > 0;
+    std::vector<std::vector<CsReadBlock>> blocks_by_file(group_by_cell ? files.size() : 0);
     bool binary;
     bool binary_checked = false;
 
@@ -1536,19 +1561,24 @@ size_t read_Cs_evenly_distribute(ReaderContext &ctx, const string &dir_path, dou
         const auto &fn = files[i_fn_myid];
         ofs_myid << "Reading " << fn << " binary ? " << boolalpha << binary << endl;
         std::vector<size_t> ids_keep_this_file;
+        auto* blocks = group_by_cell ? &blocks_by_file[i_fn_myid] : nullptr;
         if (binary)
         {
-            ids_keep_this_file = handle_Cs_file_binary_dry(fn, threshold);
+            ids_keep_this_file = handle_Cs_file_binary_dry(fn, threshold, blocks);
         }
         else
         {
-            ids_keep_this_file = handle_Cs_file_dry(fn, threshold);
+            ids_keep_this_file = handle_Cs_file_dry(fn, threshold, blocks);
         }
         files_Cs_ids[fn] = ids_keep_this_file;
     }
 
     // Filter out the Cs to be actually read in each process
-    int id_total = 0;
+    std::vector<CsReadBlock> kept_blocks;
+    for (const auto& file : blocks_by_file)
+        kept_blocks.insert(kept_blocks.end(), file.begin(), file.end());
+    const auto owners = periodic_Cs_owners(kept_blocks, period, nprocs);
+    std::size_t id_total = 0;
     for (int i_fn = 0; i_fn < nfiles; i_fn++)
     {
         const auto &fn = files[i_fn];
@@ -1556,7 +1586,8 @@ size_t read_Cs_evenly_distribute(ReaderContext &ctx, const string &dir_path, dou
         const int n_ids = ids_this_file.size();
         for (int id = 0; id != n_ids; id++)
         {
-            if (id_total % nprocs == myid) files_Cs_ids_this_proc[fn].push_back(ids_this_file[id]);
+            const int owner = owners.empty() ? int(id_total % nprocs) : owners.at(id_total);
+            if (owner == myid) files_Cs_ids_this_proc[fn].push_back(ids_this_file[id]);
             id_total++;
         }
     }

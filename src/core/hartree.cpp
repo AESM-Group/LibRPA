@@ -1,4 +1,6 @@
 #include "hartree.h"
+#include "gw_reproducibility.h"
+#include <omp.h>
 
 #include <algorithm>
 #include <array>
@@ -203,7 +205,12 @@ std::map<int, Matz> compute_hartree_ao_k(
     // The upstream I/J/k schedule applies V before globally reducing charge.
     // Keep all atom pairs and split only k, so its reduction of V*M is exact.
     // Only nonempty k groups participate, avoiding upstream empty-charge .at().
-    const int active_ranks = std::min(nk, comm_h.nprocs);
+    // LibRI applies V to partial k sums on each rank. For tiny charge
+    // tensors the ordered local sum also avoids a distributed reduction
+    // of independently rounded products. Cap C(k) at 1 MiB.
+    const bool local_charge = gw_repro::active() && nk > 0 && nao > 0 &&
+        basis_aux.nb_total <= 65536u / nk / nao / nao;
+    const int active_ranks = local_charge ? 1 : std::min(nk, comm_h.nprocs);
     MPI_Comm active_comm = MPI_COMM_NULL;
     MPI_Comm_split(comm_h.comm, comm_h.myid < active_ranks ? 0 : MPI_UNDEFINED, comm_h.myid,
                    &active_comm);
@@ -273,7 +280,16 @@ std::map<int, Matz> compute_hartree_ao_k(
             [&]
             {
                 if (!prepared) return;
-                const auto blocks = prepared->cal_hartree(density);
+                const auto blocks = [&] {
+                    if (!local_charge) return prepared->cal_hartree(density);
+                    const gw_repro::LocalBlas blas(true);
+                    struct Restore {
+                        int threads = omp_get_max_threads();
+                        ~Restore() { omp_set_num_threads(threads); }
+                    } reset;
+                    omp_set_num_threads(1);
+                    return prepared->cal_hartree(density);
+                }();
                 for (const auto& i : blocks)
                     for (const auto& j : i.second)
                         for (const auto& k : j.second)

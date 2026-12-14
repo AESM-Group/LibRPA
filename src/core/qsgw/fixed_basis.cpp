@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -833,6 +834,40 @@ SpinKMatrixMap reference_basis_rotation(const MeanField& live, const MeanField& 
             if (maximum_unitarity_residual(transform) > 1e-8)
                 throw std::runtime_error("QSGW saved eigenframe rotation is not unitary");
             result[spin][kpoint] = transpose(transform, false);
+        }
+    return result;
+}
+
+SpinKMatrixMap checkpoint_basis_rotation(const MeanField& live, const MeanField& reference,
+                                        const SpinKMatrixMap& hamiltonian)
+{
+    require_same_meanfield_shape(live, reference);
+    require_valid_wfc(reference, "reference");
+    require_valid_wfc(live, "live");
+    require_valid_hamiltonian(hamiltonian, reference);
+
+    // The continuous path uses U directly. Inferring it from C_live via
+    // a right inverse of C_ref loses low bits, amplified by continuation.
+    // Replay only at the restart boundary, without changing the checkpoint
+    // format or the restored state. Even a different phase or degenerate
+    // frame must fall back to recovery from the actual saved coefficients.
+    SpinKMatrixMap result;
+    for (int spin = 0; spin < reference.get_n_spins(); ++spin)
+        for (int k = 0; k < reference.get_n_kpoints(); ++k)
+        {
+            std::vector<double> energies;
+            Matz u;
+            diagonalize_hermitian(hamiltonian.at(spin).at(k), energies, u);
+            const auto ref = collect_reference_wfc_rows(reference, spin, k, u.major());
+            const auto saved = collect_reference_wfc_rows(live, spin, k, u.major());
+            const auto rows = transpose(u, false) * ref;
+            const auto bytes = static_cast<std::size_t>(saved.nr()) * saved.nc() * sizeof(cplxdb);
+            if (std::memcmp(rows.ptr(), saved.ptr(), bytes) != 0)
+                return reference_basis_rotation(live, reference);
+            for (int band = 0; band < reference.get_n_bands(); ++band)
+                if (energies[band] != live.get_eigenvals().at(spin)(k, band))
+                    return reference_basis_rotation(live, reference);
+            result[spin].emplace(k, std::move(u));
         }
     return result;
 }

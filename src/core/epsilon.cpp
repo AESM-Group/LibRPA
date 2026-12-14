@@ -1,4 +1,5 @@
 #include "epsilon.h"
+#include "gw_reproducibility.h"
 #include <math.h>
 #include <omp.h>
 
@@ -8,6 +9,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -2240,6 +2242,8 @@ struct WcPreparedInputs
     const WcCollectionRequest &request;
     Matz coulomb_eps, coulomb_wc;
     std::map<double, Matz> chi0;
+    Matd gamma_eps, gamma_wc;
+    std::map<double, Matd> gamma;
 };
 
 // The callback must be rank-local: all dataset ranks agree before any rank
@@ -2270,14 +2274,15 @@ void prepare_wc_input_collectively(const MpiCommHandler &comm, const char *stage
 #ifdef LIBRPA_USE_LIBRI
 // Source ownership is on source_comm; only ranks in the selected q group
 // request blocks. No full response-map replication is needed between groups.
-Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
+template<class T = std::complex<double>>
+matrix_m<T> collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
     const Vector3_Order<double> &q, const MpiCommHandler &source_comm,
     const ArrayDesc &target_desc, bool target, const WcCollectionRequest &request,
     bool truncated = false)
 {
     if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
     std::map<int, std::map<std::pair<int, std::array<double, 3>>,
-                           RI::Tensor<std::complex<double>>>> tensors;
+                           RI::Tensor<T>>> tensors;
     const std::array<double, 3> qa{q.x, q.y, q.z};
     prepare_wc_input_collectively(source_comm, "Coulomb collection request", [&]
     {
@@ -2297,8 +2302,16 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
                         << ". Check use_shrink_abfs/use_shrink_chi and Coulomb prefixes.";
                     throw LIBRPA_RUNTIME_ERROR(msg.str());
                 }
-                auto data = std::make_shared<std::valarray<std::complex<double>>>(v->c, v->size);
-                tensors[mu.first][{nu.first, qa}] = RI::Tensor<std::complex<double>>({nr, nc}, data);
+                std::shared_ptr<std::valarray<T>> data;
+                if constexpr (std::is_same_v<T, double>)
+                {
+                    data = std::make_shared<std::valarray<double>>(v->size);
+                    for (std::size_t i = 0; i < v->size; ++i)
+                        (*data)[i] = v->c[i].real();
+                }
+                else
+                    data = std::make_shared<std::valarray<T>>(v->c, v->size);
+                tensors[mu.first][{nu.first, qa}] = RI::Tensor<T>({nr, nc}, data);
             }
     });
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_1");
@@ -2306,23 +2319,68 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
     const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
         source_comm.comm, tensors, request.atoms.first, request.atoms.second);
     if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_2");
-    Matz result;
+    matrix_m<T> result;
     prepare_wc_input_collectively(source_comm,
         truncated ? "truncated Coulomb materialization" : "bare Coulomb materialization", [&]
     {
         if (!target) return;
         if (truncated) global::profiler.start("epsilon_prepare_coulwc_sqrt_3", "Collect 2D-block from IJ");
-        result = init_local_mat<std::complex<double>>(target_desc, MAJOR::COL);
+        result = init_local_mat<T>(target_desc, MAJOR::COL);
         collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(result, target_desc,
-            chi0.atbasis_abf, qa, true, C_ONE, blocks, MAJOR::ROW);
+            chi0.atbasis_abf, qa, true, T(1), blocks, MAJOR::ROW);
         if (truncated) global::profiler.stop("epsilon_prepare_coulwc_sqrt_3");
+    });
+    return result;
+}
+
+// The single-Gamma path already stores a real response. Keep this
+// representation through redistribution, including the sparse-zero case.
+Matd collect_gamma_chi0(Chi0 &chi0, double f, const Vector3_Order<double> &q,
+    const MpiCommHandler &world, const ArrayDesc &desc, bool target,
+    const WcCollectionRequest &request)
+{
+    using Tensor = RI::Tensor<double>;
+    std::map<int, std::map<std::pair<int, std::array<double, 3>>, Tensor>> tensors;
+    const std::array<double, 3> qa{q.x, q.y, q.z};
+    prepare_wc_input_collectively(world, "Gamma response", [&]
+    {
+        const auto &real = chi0.get_real_gamma_chi0();
+        const auto &complex_q = chi0.get_chi0_q();
+        if (real.count(f))
+        {
+            for (const auto &[i, row] : real.at(f))
+                for (const auto &[j, block] : row)
+                    tensors[i][{j, qa}] = Tensor({chi0.atbasis_abf[i], chi0.atbasis_abf[j]}, block.sptr());
+        }
+        else if (complex_q.count(f) && complex_q.at(f).count(q))
+        {
+            for (const auto &[i, row] : complex_q.at(f).at(q))
+                for (const auto &[j, block] : row)
+                {
+                    Tensor x({chi0.atbasis_abf[i], chi0.atbasis_abf[j]});
+                    for (std::size_t k = 0; k < block.size; ++k) x.ptr()[k] = block.c[k].real();
+                    tensors[i][{j, qa}] = std::move(x);
+                }
+        }
+        else return;
+        chi0.free_chi0_q(f, q);
+    });
+    const auto blocks = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
+        world.comm, tensors, request.atoms.first, request.atoms.second);
+    Matd result;
+    prepare_wc_input_collectively(world, "Gamma materialization", [&]
+    {
+        if (!target) return;
+        result = init_local_mat<double>(desc, MAJOR::COL);
+        collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(
+            result, desc, chi0.atbasis_abf, qa, true, 1.0, blocks, MAJOR::ROW);
     });
     return result;
 }
 
 Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &q,
     const MpiCommHandler &source_comm, const ArrayDesc &target_desc, bool target,
-    const WcCollectionRequest &request)
+    const WcCollectionRequest &request, bool match_serial)
 {
     std::map<atom_t, size_t> atom_nabf;
     std::vector<SpeciesBasisLayout> layouts;
@@ -2361,8 +2419,12 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
                     {
                         const auto [I, row] = chi0.atbasis_abf.get_local_index(target_desc.indx_l2g_r(i));
                         const auto &block = response.at(std::min(I, J)).at(std::max(I, J));
-                        result(i, j) = I == J ? 0.5 * (block(row, col) + std::conj(block(col, row))) :
-                            I < J ? block(row, col) : std::conj(block(col, row));
+                        // Serial sparse assembly copies the entire diagonal atom block.
+                        // Averaging it here alone changes its last bits.
+                        if (I == J && !match_serial)
+                            result(i, j) = 0.5 * (block(row, col) + std::conj(block(col, row)));
+                        else
+                            result(i, j) = I <= J ? block(row, col) : std::conj(block(col, row));
                     }
                 }
             }
@@ -2400,6 +2462,52 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
     }
     if (local) chi0.free_chi0_q(frequency, q);
     return result;
+}
+
+// Ordinary real Gamma, no head update. Each worker has an entire
+// independent dielectric matrix. Splitting rows or right-hand sides
+// changes the BLAS kernels even if no dot product crosses a tile.
+// Keep the exact same LP64 calls and shapes as the one-rank CPU solver.
+// No MPI, logging, map insertion, or allocation in the parallel region.
+void solve_gamma_frequencies(int n, int workers, const double *s, const double *sc,
+                             double *scratch, std::map<double, Matd> &inputs)
+{
+    const std::size_t size = std::size_t(n) * n;
+    std::vector<double *> matrices;
+    for (auto &[freq, block] : inputs) matrices.push_back(block.ptr());
+    std::vector<int> status(matrices.size(), 0);
+    // The first worker borrows the unused Coulomb eigenvector workspace.
+    std::vector<double> extra((workers - 1) * size);
+#pragma omp parallel num_threads(workers)
+    {
+        const gw_repro::LocalBlas blas(true);
+        int id = 0;
+#ifdef _OPENMP
+        id = omp_get_thread_num();
+#endif
+        auto *work = id == 0 ? scratch : extra.data() + (id - 1) * size;
+#pragma omp for schedule(static)
+        for (std::size_t i = 0; i < matrices.size(); ++i)
+        {
+            auto *a = matrices[i];
+            auto &info = status[i];
+            // epsilon = I - S * chi0 * S.
+            LapackConnector::gemm_f('N', 'N', n, n, n, 1., s, n, a, n, 0., work, n);
+            LapackConnector::gemm_f('N', 'N', n, n, n, -1., work, n, s, n, 0., a, n);
+            for (int j = 0; j < n; ++j) a[j * (n + 1)] += 1.;
+            // Wc = Sc * (solve(epsilon, Sc) - Sc).
+            std::copy_n(sc, size, work);
+            LapackConnector::potrf_f('L', n, a, n, info);
+            if (info) continue;
+            LapackConnector::potrs_f('L', n, n, a, n, work, n, info);
+            if (info) continue;
+            LapackConnector::axpy(static_cast<int>(size), -1., sc, 1, work, 1);
+            LapackConnector::gemm_f('N', 'N', n, n, n, 1., sc, n, work, n, 0., a, n);
+        }
+    }
+    for (int info : status)
+        if (info) throw LIBRPA_RUNTIME_ERROR("Gamma dielectric Cholesky failed with info=" +
+                                             std::to_string(info));
 }
 #endif
 
@@ -2504,6 +2612,12 @@ WcFreqQResult compute_Wc_freq_q_impl(
     std::unique_ptr<ddla::vector<complex<double>>> device_complex_chi;
     std::array<std::unique_ptr<ddla::vector<double>>, 4> device_real_tiles;
 #endif
+    // A single-rank CPU pool already owns each prepared matrix in the
+    // solver's column-major layout. Transfer ownership instead of copying
+    // through a second BLACS tile. The rest of the solve is unchanged.
+    const bool owned = gw_repro::active() && prepared && !use_gpu_replace_scalapack &&
+                       linear_algorithm != "ddla" && eigensolver_method != "ddla" &&
+                       ad.nprocs() == 1 && qpts.size() == 1;
     const auto prepare_workspace = [&](bool external_factor) {
         complex_tiles = {};
         real_tiles = {};
@@ -2512,7 +2626,22 @@ WcFreqQResult compute_Wc_freq_q_impl(
         device_real_tiles = {};
         const auto handle = work_desc.ddla_handle();
 #endif
-        if (use_real_gamma)
+        if (owned && use_real_gamma)
+        {
+            real_work = init_local_mat<double>(work_desc, MAJOR::COL);
+            real_s = std::move(prepared->gamma_eps);
+            if (external_factor) real_sc = std::move(prepared->gamma_wc);
+        }
+        else if (owned)
+        {
+            coul_block = std::move(prepared->coulomb_eps);
+            if (external_factor) coulwc_block = std::move(prepared->coulomb_wc);
+            // chi0_block also serves as head/wing scratch before the first frequency.
+            chi0_block = init_local_mat<cplxdb>(work_desc, MAJOR::COL);
+            coul_eigen_block = init_local_mat<cplxdb>(work_desc, MAJOR::COL);
+            coul_chi0_block = init_local_mat<cplxdb>(work_desc, MAJOR::COL);
+        }
+        else if (use_real_gamma)
         {
             real_transfer = init_local_mat<double>(desc_nabf_nabf, MAJOR::COL);
             const std::size_t count = external_factor ? real_tiles.size() : real_tiles.size() - 1;
@@ -2619,11 +2748,11 @@ WcFreqQResult compute_Wc_freq_q_impl(
         auto *coul_block_ptr = use_real_gamma ? nullptr : coul_block.ptr();
         auto *coul_chi0_block_ptr = use_real_gamma ? nullptr : coul_chi0_block.ptr();
         auto *coulwc_block_ptr = use_real_gamma || strict_2d_complete_wc_gamma ? nullptr : coulwc_block.ptr();
-        auto *real_chi_ptr = use_real_gamma ? real_chi.ptr() : nullptr;
+        auto *real_chi_ptr = use_real_gamma && !owned ? real_chi.ptr() : nullptr;
         auto *real_work_ptr = use_real_gamma ? real_work.ptr() : nullptr;
         auto *real_s_ptr = use_real_gamma ? real_s.ptr() : nullptr;
         auto *real_sc_ptr = use_real_gamma ? real_sc.ptr() : nullptr;
-        const auto real_count = real_chi.size();
+        const auto real_count = real_work.size();
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
         if (device_complex_chi)
             chi0_block_ptr = device_complex_chi->data();
@@ -2692,8 +2821,11 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 dielectric_backup = dielectric_backup_host.data();
             }
         }
-        coul_block.zero_out();
-        if (external_factor) coulwc_block.zero_out();
+        if (!owned)
+        {
+            coul_block.zero_out();
+            if (external_factor) coulwc_block.zero_out();
+        }
         // lib_printf("coul_block\n%s", str(coul_block).c_str());
 
         // q-array for LibRI object
@@ -2728,14 +2860,17 @@ WcFreqQResult compute_Wc_freq_q_impl(
         const auto gather_coulomb = [&](const auto &coulomb, const char *stage, auto value,
                                         auto &transfer, auto &block, bool truncated) {
             using T = decltype(value);
-            if constexpr (std::is_same_v<T, std::complex<double>>)
-                if (prepared)
-                {
+            if (owned) return;
+            if (prepared)
+            {
+                if constexpr (std::is_same_v<T, double>)
+                    transfer = std::move(truncated ? prepared->gamma_wc : prepared->gamma_eps);
+                else
                     transfer = std::move(truncated ? prepared->coulomb_wc : prepared->coulomb_eps);
-                    ScalapackConnector::pgemr2d_f(n_abf, n_abf, transfer.ptr(), 1, 1,
-                        desc_nabf_nabf.desc, block.ptr(), 1, 1, work_desc.desc, blacs_h.ictxt);
-                    return;
-                }
+                ScalapackConnector::pgemr2d_f(n_abf, n_abf, transfer.ptr(), 1, 1,
+                    desc_nabf_nabf.desc, block.ptr(), 1, 1, work_desc.desc, blacs_h.ictxt);
+                return;
+            }
             std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>> tensors;
             if (truncated) profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
             for (const auto &[I, rights] : coulomb)
@@ -3111,8 +3246,35 @@ WcFreqQResult compute_Wc_freq_q_impl(
             global::profiler.stop("epsilon_gamma_head_rank1_update_pgemm");
             global::profiler.stop("epsilon_gamma_head_rank1_update");
         };
+        if (owned && use_real_gamma && !gamma_head_only && !debug && n_abf >= 256 &&
+            work_desc.lld() == n_abf && prepared->gamma.size() > 1)
+        {
+            // At most 8 MiB of extra scratch irrespective of requested threads.
+            const int cap = 1 + (8u * 1024u * 1024u / sizeof(double)) / n_abf / n_abf;
+            const int workers = std::min({cap, gw_repro::LocalBlas::product_threads(),
+                                          as_int(prepared->gamma.size())});
+            if (workers > 1)
+            {
+                profiler.start("epsilon_wc_work_q_omega");
+                try
+                {
+                    solve_gamma_frequencies(n_abf, workers, real_s_ptr, real_sc_ptr,
+                                            real_work_ptr, prepared->gamma);
+                }
+                catch (...)
+                {
+                    profiler.stop("epsilon_wc_work_q_omega");
+                    throw;
+                }
+                profiler.stop("epsilon_wc_work_q_omega");
+                for (auto &[freq, block] : prepared->gamma)
+                    Wc_freq_q.real_q[freq][q] = std::move(block);
+                continue;
+            }
+        }
         for (const auto &freq : chi0.tfg.get_freq_nodes())
         {
+            if (prepared && use_real_gamma && !prepared->gamma.count(freq)) continue;
             const auto ifreq = chi0.tfg.get_freq_index(freq);
             global::profiler.start("epsilon_wc_work_q_omega");
             global::profiler.start("epsilon_prepare_chi0_2d", "Prepare Chi0 2D block");
@@ -3128,7 +3290,23 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 restored_chi0 = symmetrize_symmetry_chi0_ibz_blocks_if_needed(
                     comm_h, chi0.symmetry_context, abf_layouts, local_chi0, q, chi0.pbc, atom_nabf, local_symmetry_pairs);
             const auto &chi0_wq = restore_chi0 ? restored_chi0 : local_chi0;
-            if (prepared)
+            if (owned && use_real_gamma)
+            {
+                real_chi = std::move(prepared->gamma.at(freq));
+                real_chi_ptr = real_chi.ptr();
+            }
+            else if (owned)
+            {
+                chi0_block = std::move(prepared->chi0.at(freq));
+                chi0_block_ptr = chi0_block.ptr();
+            }
+            else if (prepared && use_real_gamma)
+            {
+                auto matrix = std::move(prepared->gamma.at(freq));
+                ScalapackConnector::pgemr2d_f(n_abf, n_abf, matrix.ptr(), 1, 1,
+                    desc_nabf_nabf.desc, real_chi.ptr(), 1, 1, work_desc.desc, blacs_h.ictxt);
+            }
+            else if (prepared)
             {
                 temp_block = std::move(prepared->chi0.at(freq));
                 ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1,
@@ -3604,14 +3782,22 @@ WcFreqQResult compute_Wc_freq_q_impl(
             if (use_real_gamma)
             {
                 auto &output = Wc_freq_q.real_q[freq][q];
-                output = init_local_mat<double>(ad, MAJOR::COL);
-                save_tile(real_chi, real_chi_ptr, output);
+                if (owned) output = std::move(real_chi);
+                else
+                {
+                    output = init_local_mat<double>(ad, MAJOR::COL);
+                    save_tile(real_chi, real_chi_ptr, output);
+                }
             }
             else
             {
                 auto &output = Wc_freq_q.complex_q[freq][q];
-                output = init_local_mat<std::complex<double>>(ad, MAJOR::COL);
-                save_tile(chi0_block, chi0_block_ptr, output);
+                if (owned) output = std::move(chi0_block);
+                else
+                {
+                    output = init_local_mat<std::complex<double>>(ad, MAJOR::COL);
+                    save_tile(chi0_block, chi0_block_ptr, output);
+                }
             }
             profiler.stop("epsilon_wc_work_q_omega");
 
@@ -3660,7 +3846,22 @@ WcFreqQResult compute_Wc_freq_q(
     const auto &world = blacs_h.comm_h();
     const auto &scf = chi0.kblacs_ctxt;
     const int enabled = chi0.is_mf_eigvec_k_distributed();
-    const int n_q_groups = enabled ? scf.process_shape().nprocs_kpoint : 1;
+    const bool cpu = !use_gpu_replace_scalapack && linear_algorithm != "ddla" &&
+                     eigensolver_method != "ddla";
+    const bool scalar_gamma = cpu && gw_repro::small_gamma(ad.m(), chi0.tfg.size()) &&
+        chi0.active_qpoints().size() == 1 && is_gamma_point(chi0.active_qpoints().front()) &&
+        chi0.pbc.get_n_cells_bvk() == 1 && chi0.pbc.kfrac_list.size() == 1 &&
+        is_gamma_point(chi0.pbc.kfrac_list.front()) && !chi0.use_symmetry_context &&
+        chi0.mf.get_n_spinor() == 1 && (epsmac_LF_imagfreq.empty() ||
+        (option_dielect_func != 3 && option_dielect_func != 53));
+    const bool small = gw_repro::small_screening(ad.m(), chi0.tfg.size());
+    const gw_repro::LocalBlas blas(cpu && (small || scalar_gamma));
+    const bool by_frequency = scalar_gamma && (world.nprocs > 1 ||
+        (ad.m() >= 256 && !debug && epsmac_LF_imagfreq.empty() &&
+         gw_repro::LocalBlas::product_threads() > 1));
+    const bool per_q = by_frequency || (world.nprocs > 1 && cpu && small &&
+                                         !chi0.active_qpoints().empty());
+    const int n_q_groups = per_q ? world.nprocs : (enabled ? scf.process_shape().nprocs_kpoint : 1);
     const int settings[2] = {enabled, n_q_groups};
     int minimum[2], maximum[2];
     world.allreduce(settings, minimum, 2, MPI_MIN);
@@ -3681,7 +3882,11 @@ WcFreqQResult compute_Wc_freq_q(
     const bool gamma_only = qpoints.size() == 1 && is_gamma_point(qpoints.front()) &&
         chi0.pbc.get_n_cells_bvk() == 1 && chi0.pbc.kfrac_list.size() == 1 &&
         is_gamma_point(chi0.pbc.kfrac_list.front());
-    if (n_q_groups == 1 || qpoints.empty() || gamma_only)
+    const bool small_complex_gamma = per_q && gamma_only && chi0.use_symmetry_context &&
+        !chi0.qstar_only_symmetry && can_symmetrize_symmetry_chi0_ibz_blocks(
+            chi0.symmetry_context, chi0.atbasis_abf.build_species_basis_layouts(chi0.symmetry_context.atom_to_type),
+            build_atom_nabf_map(chi0.atbasis_abf), chi0.pbc);
+    if (!by_frequency && (n_q_groups == 1 || qpoints.empty() || (gamma_only && !small_complex_gamma)))
         return compute_Wc_freq_q_impl(chi0, coulmat_eps, coulmat_wc, sqrt_coulomb_threshold,
             replace_w_head, option_dielect_func, epsmac_LF_imagfreq, df_headwing,
             blacs_h, ad, debug, output_dir, use_gpu_replace_scalapack,
@@ -3691,10 +3896,12 @@ WcFreqQResult compute_Wc_freq_q(
 #else
     // Use the existing SCF group decomposition, including its rank order.
     // Separate W handles keep numerical resource ownership local to this call.
-    KPointBlacsParallelContext pool(scf.process_shape(), world.comm,
-        std::max<int>(n_q_groups, qpoints.size()), scf.blacs_h.layout, scf.rank_layout());
+    KPointBlacsParallelContext pool(
+        per_q ? KPointBlacsProcessShape(world.nprocs, 1) : scf.process_shape(), world.comm,
+        std::max<int>(n_q_groups, qpoints.size()), per_q ? CTXT_LAYOUT::R : scf.blacs_h.layout,
+        per_q ? KPointBlacsRankLayout::CONTIGUOUS_BLACS : scf.rank_layout());
     auto &grid = pool.blacs_h;
-    if (grid.nprows != scf.blacs_h.nprows || grid.npcols != scf.blacs_h.npcols)
+    if (!per_q && (grid.nprows != scf.blacs_h.nprows || grid.npcols != scf.blacs_h.npcols))
         grid.set_grid(scf.blacs_h.nprows, scf.blacs_h.npcols, scf.blacs_h.layout);
 #ifdef LIBRPA_USE_DDLA
     if (use_gpu_replace_scalapack) grid.init_ddla_handle(ddla::DdlaBackend::GPU);
@@ -3703,7 +3910,7 @@ WcFreqQResult compute_Wc_freq_q(
 #endif
     ArrayDesc local_desc(grid);
     const int n = ad.m();
-    const int nb = get_capped_blacs_block_size(n, std::min(128, ad.nb()), grid);
+    const int nb = per_q ? n : get_capped_blacs_block_size(n, std::min(128, ad.nb()), grid);
     local_desc.init(n, n, nb, nb, 0, 0);
     validate_wc_local_matrix_size(local_desc, world);
     WcCollectionRequest collection_request;
@@ -3712,6 +3919,61 @@ WcFreqQResult compute_Wc_freq_q(
         collection_request = make_wc_collection_request(chi0.atbasis_abf, local_desc);
     });
     const WcCollectionRequest empty_request;
+    // Real Gamma has one q. Distribute whole frequencies instead, reusing
+    // the scalar solver on one-rank BLACS groups. Store only local inputs.
+    if (by_frequency)
+    {
+        const auto &q = qpoints.front();
+        const auto owner = [&](double f) { return chi0.tfg.get_freq_index(f) % world.nprocs; };
+        const auto mine = [&](double f) { return owner(f) == pool.kpoint_group_id(); };
+        WcPreparedInputs input{collection_request};
+        const bool works = pool.kpoint_group_id() < chi0.tfg.get_n_grids();
+        const auto &request = works ? collection_request : empty_request;
+        input.gamma_eps = collect_wc_coulomb<double>(
+            chi0, coulmat_eps, q, world, local_desc, works, request);
+        int separate = &coulmat_eps != &coulmat_wc, any_separate = 0;
+        world.allreduce(&separate, &any_separate, 1, MPI_MAX);
+        if (any_separate)
+            input.gamma_wc = collect_wc_coulomb<double>(
+                chi0, coulmat_wc, q, world, local_desc, works, request, true);
+        for (const auto f : chi0.tfg.get_freq_nodes())
+        {
+            auto block = collect_gamma_chi0(chi0, f, q, world, local_desc, mine(f),
+                                            mine(f) ? request : empty_request);
+            prepare_wc_input_collectively(world, "Gamma retention", [&]
+            {
+                if (mine(f)) input.gamma.emplace(f, std::move(block));
+            });
+        }
+        WcFreqQResult local, output;
+        std::string error;
+        try
+        {
+            if (!input.gamma.empty())
+                local = compute_Wc_freq_q_impl(chi0, coulmat_eps, coulmat_wc, sqrt_coulomb_threshold,
+                    replace_w_head, option_dielect_func, epsmac_LF_imagfreq, df_headwing,
+                    grid, local_desc, debug, output_dir, use_gpu_replace_scalapack,
+                    eigensolver_method, linear_algorithm, qpoints, &input);
+        }
+        catch (const std::exception &e) { error = e.what(); }
+        check_chi0_collective_error(world, error);
+        if (world.nprocs == 1) return local;
+        for (const auto f : chi0.tfg.get_freq_nodes())
+        {
+            auto block = init_local_mat<double>(ad, MAJOR::COL);
+            double dummy{};
+            std::array<int, 9> source;
+            std::copy_n(local_desc.desc, 9, source.begin());
+            if (!mine(f)) source[1] = -1;
+            const auto data = mine(f) ? local.real_q.at(f).at(q).ptr() : &dummy;
+            ScalapackConnector::pgemr2d_f(n, n, data, 1, 1, source.data(), block.ptr(), 1, 1,
+                                         ad.desc, blacs_h.ictxt);
+            if (mine(f)) local.real_q.erase(f);
+            output.real_q[f].emplace(q, std::move(block));
+        }
+        return output;
+    }
+
     global::lib_printf_root("W q parallelism: %d groups, %d MPI ranks per group, %d x %d BLACS grid\n",
         n_q_groups, world.nprocs / n_q_groups, grid.nprows, grid.npcols);
     WcMatrices result;
@@ -3732,7 +3994,12 @@ WcFreqQResult compute_Wc_freq_q(
             if (target) { input.coulomb_eps = std::move(veps); input.coulomb_wc = std::move(vwc); }
             for (double freq : chi0.tfg.get_freq_nodes())
             {
-                auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target, request);
+                if (small_complex_gamma)
+                    prepare_wc_input_collectively(world, "real Gamma input", [&]
+                    {
+                        chi0.promote_real_gamma_chi0(freq);
+                    });
+                auto response = collect_wc_chi0(chi0, freq, qpoints[iq], world, local_desc, target, request, per_q);
                 prepare_wc_input_collectively(world, "chi0 retention", [&]
                 {
                     if (target) input.chi0.emplace(freq, std::move(response));
@@ -3973,8 +4240,67 @@ std::map<Vector3_Order<double>, Matz> restore_symmetry_dense_wq_map(
         throw LIBRPA_RUNTIME_ERROR("Dense Wc symmetry restore ABF layout mismatch");
     }
 
+    // A BLACS partition through a spherical shell changes the association
+    // of both products U^H W U and U W U^H. Redistribute only the current
+    // representative and its current image, leaving the storage distributed.
+    const int n = ad_Wc.m();
+    const bool one_block = gw_repro::active() && ad_Wc.nprocs() > 1 && n <= 256;
+    ArrayDesc full;
+    if (one_block)
+    {
+        full = ArrayDesc(ad_Wc.ictxt());
+        full.init(n, n, n, n, 0, 0);
+    }
+    const auto &rotation_desc = one_block ? full : ad_Wc;
+    const auto redistribute = [&](const Matz &in, const ArrayDesc &src, const ArrayDesc &dest) {
+        auto out = init_local_mat<cplxdb>(dest, MAJOR::COL);
+        ScalapackConnector::pgemr2d_f(n, n, in.ptr(), 1, 1, src.desc,
+                                      out.ptr(), 1, 1, dest.desc, ad_Wc.ictxt());
+        return out;
+    };
+    // For independent stars, assign complete rotations to different
+    // ranks. Keep at most 8 MiB of queued dense inputs and images per rank.
+    // Larger batches retain the streaming one-image path above.
+    using Point = Vector3_Order<double>;
+    const auto &reps = qpoint_view.representatives;
+    std::map<Point, ArrayDesc> owners;
+    std::map<Point, Matz> inputs;
+    std::map<Point, std::pair<Point, Matz>> images;
+    std::unique_ptr<BlacsCtxtHandler> single;
+    ArrayDesc local;
+    if (one_block && reps.size() > 1)
+    {
+        std::vector<std::size_t> load(ad_Wc.nprocs(), 0), order(reps.size());
+        std::iota(order.begin(), order.end(), 0);
+        const auto count = [&](std::size_t iq) { return qpoint_view.members.at(reps[iq]).size(); };
+        std::stable_sort(order.begin(), order.end(),
+                         [&](auto a, auto b) { return count(a) > count(b); });
+        for (auto iq : order)
+        {
+            auto lightest = std::min_element(load.begin(), load.end());
+            const int p = static_cast<int>(lightest - load.begin());
+            *lightest += count(iq);
+            auto &dest = owners.emplace(reps[iq], ArrayDesc(ad_Wc.ictxt())).first->second;
+            dest.init(n, n, n, n, p / ad_Wc.npcols(), p % ad_Wc.npcols());
+        }
+        if (n > 0 && *std::max_element(load.begin(), load.end()) <= 524288u / n / n)
+        {
+            single = std::make_unique<BlacsCtxtHandler>(MPI_COMM_SELF);
+            single->init();
+            single->set_grid(1, 1);
+            local.reset_handler(*single);
+            local.init(n, n, n, n, 0, 0);
+            for (const auto &q : reps)
+            {
+                auto it = find_matching_symmetry_qpoint(Wq_rep_map, q);
+                if (it == Wq_rep_map.end())
+                    throw LIBRPA_RUNTIME_ERROR("Dense Wc symmetry restore is missing a representative q");
+                inputs[q] = redistribute(it->second, ad_Wc, owners.at(q));
+            }
+        }
+    }
     std::map<Vector3_Order<double>, Matz> Wq_full_map;
-    for (const auto& q_rep : qpoint_view.representatives)
+    for (const auto& q_rep : reps)
     {
         const auto Wq_iter = find_matching_symmetry_qpoint(Wq_rep_map, q_rep);
         if (Wq_iter == Wq_rep_map.end())
@@ -4007,8 +4333,17 @@ std::map<Vector3_Order<double>, Matz> restore_symmetry_dense_wq_map(
         const auto source_transform = build_symmetry_kspace_operator_transform_matrix(
             symmetry_context, abf_layouts, source_member, atom_nabf, star.k_ibz,
             source_member.time_reversal, &q_rep_frac);
-        const auto Wq_star_source = restore_symmetry_blacs_wq_to_star_source(
-            Wq_iter->second, ad_Wc, source_transform, source_member.time_reversal);
+        const bool owned = !single || owners.at(q_rep).is_src();
+        Matz Wq_star_source;
+        if (owned)
+        {
+            Matz representative;
+            if (single) representative = std::move(inputs.at(q_rep));
+            else if (one_block) representative = redistribute(Wq_iter->second, ad_Wc, full);
+            Wq_star_source = restore_symmetry_blacs_wq_to_star_source(
+                one_block ? representative : Wq_iter->second, single ? local : rotation_desc,
+                source_transform, source_member.time_reversal);
+        }
 
         for (std::size_t imember = 0; imember != members.size(); ++imember)
         {
@@ -4040,11 +4375,24 @@ std::map<Vector3_Order<double>, Matz> restore_symmetry_dense_wq_map(
             const auto transform = build_symmetry_kspace_operator_transform_matrix(
                 symmetry_context, abf_layouts, member, atom_nabf, star.k_ibz,
                 member.time_reversal, &q_member_frac);
-            Wq_full_map[q_member_internal] =
-                rotate_symmetry_blacs_wq(Wq_star_source, ad_Wc, transform,
-                                         member.time_reversal);
+            if (single)
+            {
+                auto image = owned ? rotate_symmetry_blacs_wq(Wq_star_source, local, transform,
+                                                               member.time_reversal)
+                                   : init_local_mat<cplxdb>(owners.at(q_rep), MAJOR::COL);
+                images.emplace(q_member_internal, std::make_pair(q_rep, std::move(image)));
+            }
+            else
+            {
+                auto image = rotate_symmetry_blacs_wq(Wq_star_source, rotation_desc, transform,
+                                                       member.time_reversal);
+                Wq_full_map[q_member_internal] = one_block ? redistribute(image, full, ad_Wc)
+                                                         : std::move(image);
+            }
         }
     }
+    for (const auto &[q, item] : images)
+        Wq_full_map[q] = redistribute(item.second, owners.at(item.first), ad_Wc);
     return Wq_full_map;
 }
 
@@ -4120,6 +4468,10 @@ static void FT_Wc_freq_q_into(
     using librpa_int::global::ofs_myid;
     using librpa_int::global::lib_printf;
 
+    // Match the aligned-row range below. Splitting this complex GEMM
+    // in MKL can change even a row with the same input and leading dimension.
+    const bool stable_rows = ad_Wc && gw_repro::active() && ad_Wc->m() <= 512;
+    const gw_repro::LocalBlas blas(stable_rows);
     const bool use_real_output = Wc_freq_R_real != nullptr;
     if ((Wc_freq_R_complex == nullptr) == (Wc_freq_R_real == nullptr))
         throw LIBRPA_RUNTIME_ERROR("Dense Wc Fourier transform needs exactly one destination");
@@ -4247,7 +4599,16 @@ static void FT_Wc_freq_q_into(
     const auto max_elements = gbytes / (2 * sizeof(cplxdb));
     if (as_size(n_k_points) > max_elements)
         throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
-    const auto size_batch_max = std::max<std::size_t>(1, std::min(max_elements / n_k_points, size));
+    const auto limit = max_elements / n_k_points;
+    const auto unpadded = std::max<std::size_t>(1, std::min(limit, size));
+    // Use whole complex GEMM panels on every BLACS tile. A multiple of
+    // 32 alone can leave a two-row remainder in a six-row kernel (e.g.
+    // 4256 rows in the three-rank spinor case). The padding is discarded.
+    constexpr std::size_t alignment = 96;
+    const bool align_rows = stable_rows && limit >= alignment && size > 0;
+    const auto size_batch_max = align_rows
+        ? std::min(ceil_div(unpadded, alignment), limit / alignment) * alignment
+        : unpadded;
     const auto n_data_batches = ceil_div(size, size_batch_max);
     const auto n_r_batch_max = std::min(max_elements / size_batch_max, as_size(n_k_points));
     const auto n_r_batches = ceil_div(as_size(n_k_points), n_r_batch_max);
@@ -4340,7 +4701,8 @@ static void FT_Wc_freq_q_into(
                     }
                 }
                 // Transform
-                LapackConnector::gemm_f('N', 'N', size_this_batch, n_r_this_batch, n_k_points,
+                const auto gemm_rows = align_rows ? size_batch_max : size_this_batch;
+                LapackConnector::gemm_f('N', 'N', gemm_rows, n_r_this_batch, n_k_points,
                                         1.0, kmat.data(), size_batch_max, coeff_k2r.ptr() + n_k_points * displ_r, n_k_points,
                                         0.0, rmat.data(), size_batch_max);
                 // Add to the mapping
@@ -5067,6 +5429,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
         else
             lib_printf_root(
                 "GW symmetry accumulates full `W(R)` directly from IBZ q-stars\n");
+        const gw_repro::LocalBlas blas(gw_repro::active() && atbasis_abf.nb_total <= 512);
         Wc_R = accumulate_symmetry_full_wr_from_ibz_q(comm_h, symmetry_context, abf_layouts, Wc_q,
                                                       pbc, Rlist, atom_nabf);
         comm_h.barrier();
