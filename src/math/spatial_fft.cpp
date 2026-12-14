@@ -99,11 +99,11 @@ struct SpatialFFT::Plan
         return handle != nullptr;
     }
 
-    template <class T>
-    bool run(const Cells &rs, const std::vector<const T *> &src, const std::vector<Z *> &dst,
+    template <class Source, class Destination>
+    bool run(const Cells &rs, const std::vector<Source> &src, const std::vector<Destination> &dst,
              std::size_t elements, double scale)
     {
-        constexpr bool real = std::is_same_v<T, double>;
+        constexpr bool real = std::is_same_v<Source, const double *>;
         const bool q_to_r = kind == Kind::q_to_r;
         if (rs.size() != q_index.size() || src.size() != rs.size() || dst.size() != rs.size())
             return false;
@@ -135,6 +135,20 @@ struct SpatialFFT::Plan
                 auto *target = in + (real ? 1 : 2) * from[a] * width;
                 if constexpr (real)
                     std::copy_n(src[a] + e, len, target);
+                else if constexpr (std::is_same_v<Source, QSource>)
+                {
+                    const auto &q = src[a];
+                    if (!q.data)
+                        std::fill_n(target, 2 * len, 0.);
+                    else if (q.conjugate)
+                        for (int k = 0; k < len; ++k)
+                        {
+                            target[2 * k] = q.data[e + k].real();
+                            target[2 * k + 1] = -q.data[e + k].imag();
+                        }
+                    else
+                        std::copy_n(reinterpret_cast<const double *>(q.data + e), 2 * len, target);
+                }
                 else
                     std::copy_n(reinterpret_cast<const double *>(src[a] + e), 2 * len, target);
             }
@@ -146,8 +160,11 @@ struct SpatialFFT::Plan
             {
                 const auto *values = out + to[b] * width;
                 const double imag = real && conjugate[b] ? -scale : scale;
-                for (int k = 0; k < len; ++k)
-                    dst[b][e + k] = Z(scale * values[k][0], imag * values[k][1]);
+                if constexpr (std::is_same_v<Destination, double *>)
+                    for (int k = 0; k < len; ++k) dst[b][e + k] = scale * values[k][0];
+                else
+                    for (int k = 0; k < len; ++k)
+                        dst[b][e + k] = Z(scale * values[k][0], imag * values[k][1]);
             }
         }
         return true;
@@ -184,6 +201,13 @@ template bool SpatialFFT::r_to_q(const Cells &, const std::vector<const double *
                                  const std::vector<Z *> &, std::size_t, double);
 template bool SpatialFFT::r_to_q(const Cells &, const std::vector<const Z *> &,
                                  const std::vector<Z *> &, std::size_t, double);
+
+bool SpatialFFT::q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
+                             const std::vector<double *> &dst, std::size_t elements)
+{
+    return plan_ && plan_->kind == Kind::q_to_r &&
+           plan_->run(rs, src, dst, elements, 1. / plan_->n);
+}
 
 bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<const Z *> &src,
                         const std::vector<Z *> &dst, std::size_t elements)

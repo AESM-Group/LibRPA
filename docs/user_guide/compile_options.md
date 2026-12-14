@@ -88,7 +88,9 @@ It also includes selected standard CMake options for reference, but does not cov
 ### `LIBRPA_USE_FFTW`
 
 Enable batched CPU transforms of the LibRI independent-particle response
-from R to q and the screened interaction Wc from q to R. FFTW is off by default.
+from R to q and of both the screened interaction Wc and the Coulomb matrix V
+from q to R. Standalone EXX and the exchange step of GW use the same transform
+for full and truncated Coulomb matrices. FFTW is off by default.
 Choose one of the following configurations.
 
 ```sh
@@ -110,11 +112,16 @@ matrix elements, so no FFTW thread library is required.
 
 The FFT path needs a complete unshifted mesh in the local transform.
 It retains the positive phase and spin weights for the response and the
-negative phase and inverse grid size for Wc. Dense Wc uses the existing
-full-grid packing after symmetry restoration. Gamma-only, incomplete and
-off-grid transforms retain the existing algorithms. The FFT scratch arrays
-are limited to 64 MiB per active transform. If a single worker cannot fit,
-the original transform is used. The order of summation can change roundoff.
+negative phase and inverse grid size for Wc and V. Dense Wc uses the existing
+full-grid packing after symmetry restoration. For V, each rank transforms its
+own atom pairs. A screened-out block contributes zero on a complete mesh.
+Time-reversed q points use complex conjugation. Space-group reconstruction
+keeps its existing symmetry path.
+
+Gamma-only, incomplete and off-grid meshes retain the existing algorithms.
+The FFT scratch arrays are limited to 64 MiB per active transform. If a single
+worker cannot fit, the original transform is used.
+The order of summation can change roundoff.
 No driver input or file format changes are required.
 
 (fftw-source-dir)=

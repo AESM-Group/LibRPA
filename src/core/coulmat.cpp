@@ -11,6 +11,9 @@
 #include "../math/utils_matrix_mpi.h"
 #include "symmetry_context.h"
 #include "coulmat.h"
+#ifdef LIBRPA_USE_FFTW
+#include "../math/spatial_fft.h"
+#endif
 
 namespace librpa_int {
 
@@ -377,6 +380,73 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
            && !ctx.rspace_operations.empty();
 }
 
+#ifdef LIBRPA_USE_FFTW
+static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_cplx_mat_t &vq,
+                                      const PeriodicBoundaryData &pbc, bool ordered,
+                                      atpair_R_mat_t &vr)
+{
+    // Each rank transforms its own contributions. A screened-out q block
+    // contributes zero, whereas a missing mesh point requires the direct sum.
+    if (vq.empty() || pbc.get_n_cells_bvk() < 2) return 0;
+    std::vector<Vector3_Order<double>> qs;
+    for (const auto &[q, members] : pbc.map_irk_ks)
+        for (const auto &member : members)
+        {
+            // Only time reversal can be restored by conjugation alone.
+            if (!(member == q) &&
+                !are_equivalent_symmetry_qpoints(pbc.latvec * member, pbc.latvec * (-q), 1.e-12))
+                return 0;
+            qs.push_back(member);
+        }
+    SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, pbc.latvec, qs);
+    if (!fft.available()) return 0;
+
+    // Index by the canonical cell even if the supplied R representatives
+    // are permuted or translated by a period.
+    std::map<Vector3_Order<int>, Vector3_Order<int>> cells;
+    for (const auto &r : pbc.Rlist) cells.emplace(r % pbc.period, r);
+    std::size_t transformed = 0;
+    std::vector<SpatialFFT::QSource> src;
+    std::vector<double *> dst;
+    for (const auto &[i, row] : vq)
+        for (const auto &[j, blocks] : row)
+        {
+            const int ni = basis[i], nj = basis[j];
+            for (const auto &[q, v] : blocks)
+                if (!pbc.map_irk_ks.count(q) || !v || v->nr != ni || v->nc != nj)
+                    throw std::invalid_argument("Invalid EXX Coulomb q block");
+            src.clear();
+            for (const auto &[q, members] : pbc.map_irk_ks)
+            {
+                const auto it = blocks.find(q);
+                const auto *v = it == blocks.end() ? nullptr : it->second->c;
+                for (const auto &member : members) src.push_back({v, !(member == q)});
+            }
+            auto &forward = vr[i][j];
+            dst.clear();
+            for (const auto &r : pbc.Rlist)
+            {
+                auto &block = forward[r];
+                block = std::make_shared<matrix>(ni, nj, false);
+                dst.push_back(block->c);
+            }
+            if (!fft.q_to_r_real(pbc.Rlist, src, dst, std::size_t(ni) * nj)) return 0;
+            if (ni && nj) ++transformed;
+
+            // Re FT[V(q)^H](R) = Re FT[V(q)](-R)^T. Respect explicitly
+            // supplied reverse blocks, which can have independent screening.
+            if (ordered && i != j && (!vq.count(j) || !vq.at(j).count(i)))
+            {
+                auto &reverse = vr[j][i];
+                for (const auto &r : pbc.Rlist)
+                    reverse[r] = std::make_shared<matrix>(
+                        transpose(*forward.at(cells.at((-r) % pbc.period))));
+            }
+        }
+    return transformed;
+}
+#endif
+
 atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
                      const AtomicBasis &basis_abf,
                      const SymmetryContext &symmetry_context,
@@ -405,6 +475,17 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
             comm_h, symmetry_context, basis_abf, coulmat_k, pbc,
             return_ordered_atom_pair);
     }
+
+#ifdef LIBRPA_USE_FFTW
+    const auto transformed =
+        fft_coulomb_blocks(basis_abf, coulmat_k, pbc, return_ordered_atom_pair, coulmat_R);
+    if (transformed)
+    {
+        global::ofs_myid << "FFTW Coulomb q->R blocks: " << transformed << '\n';
+        return coulmat_R;
+    }
+    coulmat_R.clear();
+#endif
 
     for (auto R: Rlist)
     {
