@@ -15,6 +15,10 @@ namespace librpa_int::spatial
 {
 namespace
 {
+#ifdef LIBRPA_TEST_GPU_FFT
+thread_local std::size_t completed_batches = 0;
+#endif
+
 void check(FFT_RT(Error_t) status)
 {
     if (status != FFT_RT(Success))
@@ -65,6 +69,13 @@ __global__ void radix_two(Value *data, const Value *roots, int lanes,
 }
 }  // namespace
 
+#ifdef LIBRPA_TEST_GPU_FFT
+std::size_t completed_gpu_batches()
+{
+    return completed_batches;
+}
+#endif
+
 DeviceBuffer::~DeviceBuffer()
 {
     if (data) (void)FFT_RT(Free)(data);
@@ -97,5 +108,9 @@ void DeviceBuffer::transform(int lanes, int nx, int ny, int nz, int root_count) 
         values, data, lanes, nx, ny, nz, root_count, grouped);
     check(FFT_RT(GetLastError)());
     check(FFT_RT(Memcpy)(host, values, bytes, FFT_RT(MemcpyDeviceToHost)));
+#ifdef LIBRPA_TEST_GPU_FFT
+    // Count only after the launch and synchronous copy back both succeeded.
+    ++completed_batches;
+#endif
 }
 }  // namespace librpa_int::spatial

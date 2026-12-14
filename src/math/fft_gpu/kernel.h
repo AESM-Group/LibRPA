@@ -9,6 +9,11 @@ struct Value
     double re, im;
 };
 
+#ifdef LIBRPA_TEST_GPU_FFT
+// Counts successful device batches on the calling host thread.
+std::size_t completed_gpu_batches();
+#endif
+
 // The caller owns the current device. Each allocation belongs to one plan.
 struct DeviceBuffer
 {
