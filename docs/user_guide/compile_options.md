@@ -37,6 +37,7 @@ It also includes selected standard CMake options for reference, but does not cov
 | Option                                                      | Type              | Default    |
 |-------------------------------------------------------------|-------------------|------------|
 | [`LIBRPA_ENABLE_SPATIAL_FFT`](#librpa-enable-spatial-fft) | bool | `OFF` |
+| [`LIBRPA_ENABLE_INPLACE_FFT`](#librpa-enable-inplace-fft) | bool | `OFF` |
 | [`LIBRPA_ENABLE_GPU_FFT`](#librpa-enable-gpu-fft) | bool | `OFF` |
 | [`LIBRPA_USE_LIBRI`](#librpa-use-libri)                     | bool              | `ON`       |
 | [`LIBRPA_USE_LIBRI_GPU`](#librpa-use-libri-gpu)             | bool              | `OFF`      |
@@ -91,7 +92,9 @@ Enable LibRPA's built-in double-precision FFT with
 The default is off. This option covers both LibRI response paths (χ₀ from R
 to q), dense and atom-pair Wc, and the full or truncated Coulomb matrix V
 used in standalone EXX and GW (q to R). The response keeps its positive
-phase and spin weights. Wc and V keep the negative phase and factor 1/N.
+phase and spin weights. Each real matrix element has its own transform,
+so adjacent elements with very different magnitudes stay independent.
+Wc and V keep the negative phase and factor 1/N.
 
 Each rank transforms its local matrix elements on a complete, unshifted
 mesh. The FFT introduces no inter-rank communication. Dense Wc restores
@@ -103,6 +106,29 @@ The OpenMP implementation factors each axis into primes up to 31 and
 uses at most 64 MiB of transform buffers per active plan. Gamma-only,
 incomplete, shifted or unsupported grids retain the existing sums.
 Floating-point summation order can change roundoff.
+
+(librpa-enable-inplace-fft)=
+### `LIBRPA_ENABLE_INPLACE_FFT`
+
+Reduce peak host memory during spatial transforms. This option defaults to
+off and requires `LIBRPA_ENABLE_SPATIAL_FFT`. It works with CPU, CUDA and HIP.
+
+```sh
+cmake -B build -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_INPLACE_FFT=ON
+```
+
+- Dense Wc reuses the packed full-grid buffer for FFT output. The original
+  q matrices follow the caller's retention policy. Direct matrix multiplication
+  still uses a separate output buffer.
+- Atom-pair Wc reuses the q matrices for R when the grid is complete and
+  the transform owns all buffers for the pair exclusively. Shared inputs,
+  symmetry reconstruction and direct sums keep separate output storage.
+- χ₀ releases completed R blocks after their last use. Its complex q matrices
+  still need separate storage. Inputs needed by other q owners remain available.
+- The Coulomb transform preserves V(q) for subsequent screening.
+
+The FFT still uses temporary tiles and GPU transfers. Savings depend on the
+local matrix sizes, grid coverage and ownership on each rank.
 
 (librpa-enable-gpu-fft)=
 ### `LIBRPA_ENABLE_GPU_FFT`

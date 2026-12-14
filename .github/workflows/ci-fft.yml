@@ -31,7 +31,8 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DBLA_VENDOR=OpenBLAS -DLIBRPA_ENABLE_FORTRAN_BIND=OFF \
-            -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON
+            -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_INPLACE_FFT=ON \
+            -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON
           cmake --build build --parallel 2 --target \
             rpa_exe test_spatial_fft test_epsilon test_conventional_chi0 \
             test_coulmat test_exx_coulomb_ownership
