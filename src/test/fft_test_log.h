@@ -22,21 +22,19 @@ public:
             throw std::runtime_error("Missing transform diagnostic: " + marker);
     }
 
-    void check_fft(const std::string &label) const
+    void check_fft(const std::string &label, bool expected = true) const
     {
+#ifndef LIBRPA_USE_FFTW
+        expected = false;
+#endif
         std::istringstream lines(buffer.str());
         std::string line;
         while (std::getline(lines, line))
         {
             if (line.compare(0, label.size(), label) != 0) continue;
-#ifdef LIBRPA_USE_FFTW
+            if (!expected) throw std::runtime_error("Unexpected FFT: " + line);
             if (std::stoul(line.substr(label.size())) > 0) return;
-#else
-            throw std::runtime_error("Unexpected FFT in disabled build: " + line);
-#endif
         }
-#ifdef LIBRPA_USE_FFTW
-        throw std::runtime_error("No successful transform for " + label);
-#endif
+        if (expected) throw std::runtime_error("No successful transform for " + label);
     }
 };
