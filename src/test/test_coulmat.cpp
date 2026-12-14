@@ -199,7 +199,7 @@ void test_vq_to_full_vr_inversion_matches_full_bz()
 
     assert(!full_result_replicated);
     assert(symmetry_result_replicated);
-    log.check_fft("FFTW Coulomb q->R blocks: ", false);
+    log.check_fft("FFT Coulomb q->R blocks: ", false);
     assert_full_vr_matches_full(actual, expected);
 }
 
@@ -262,7 +262,7 @@ void test_ordered_vq_with_time_reversal()
         FFTTestLog log;
         bool replicated = true;
         auto vr = FT_Vq(comm, basis, {}, vq, pbc, ordered, false, &replicated);
-        log.check_fft("FFTW Coulomb q->R blocks: ", owner && eligible);
+        log.check_fft("FFT Coulomb q->R blocks: ", owner && eligible);
         assert(!replicated && vr.empty() == !owner);
         return vr;
     };
@@ -294,7 +294,7 @@ void test_ordered_vq_with_time_reversal()
                         3. * std::cos(TWO_PI * 0.5 * r.x)) < 1.e-12);
 
     // Removing or shifting the screened Gamma point leaves the sum unchanged,
-    // but the mesh itself is now ineligible for FFTW.
+    // but the mesh itself is now ineligible for FFT.
     pbc.map_irk_ks.erase({0, 0, 0});
     assert_full_vr_matches_full(transform(true, false), explicit_vr);
     const Vector3_Order<double> shifted{0.125, 0, 0};

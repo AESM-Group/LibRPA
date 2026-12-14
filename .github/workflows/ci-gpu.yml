@@ -72,6 +72,7 @@ jobs:
             -DScaLAPACK_LIBRARY=/usr/lib/x86_64-linux-gnu/libscalapack-openmpi.so
             -DDDLA_CPU_BLAS_LIBRARY=/usr/lib/x86_64-linux-gnu/libopenblas.so
             -DDDLA_LAPACK_LIBRARY=/usr/lib/x86_64-linux-gnu/libopenblas.so
+            -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_GPU_FFT=ON
             -DLIBRPA_USE_DDLA=ON -DLIBRPA_USE_LIBRI=ON -DLIBRPA_USE_LIBRI_GPU=ON
             -DLIBRPA_USE_ELPA=OFF -DLIBRPA_ENABLE_DRIVER=ON
             -DLIBRPA_ENABLE_TEST=ON -DLIBRPA_ENABLE_CPP_TEST=ON
@@ -102,6 +103,7 @@ jobs:
               args+=(
                 -DLIBRPA_USE_CUDA=OFF -DLIBRPA_USE_HIP=ON
                 "-DCMAKE_PREFIX_PATH=$ROCM_PATH" "-DROCM_PATH=$ROCM_PATH"
+                "-DCMAKE_HIP_COMPILER=$ROCM_PATH/llvm/bin/clang++"
                 "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$ROCM_PATH"
                 -DCMAKE_HIP_ARCHITECTURES=gfx90a
               )

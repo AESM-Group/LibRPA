@@ -21,7 +21,6 @@ LibRPA uses the third-party libraries below:
 | --- | --- |
 | GreenX | Always |
 | LibRI, LibComm, cereal | `LIBRPA_USE_LIBRI=ON` (the default) |
-| FFTW | `LIBRPA_USE_FFTW=ON` |
 | ELPA | `LIBRPA_USE_ELPA=ON` or a supplied ELPA target or path |
 | LibDDLA | `LIBRPA_USE_DDLA=ON`, including CPU-only builds; CUDA/HIP enables it automatically |
 
@@ -223,7 +222,7 @@ cmake -DLIBRPA_THIRDPARTY_ARCHIVE_DIR="$HOME/Downloads" \
   -P cmake/LibRPADownloadThirdparty.cmake
 ```
 
-You can add `ELPA`, `FFTW` or `LibDDLA` to this list for builds that use them.
+You can add `ELPA` or `LibDDLA` to this list for builds that use them.
 `COMPONENTS` selects which archives the script downloads and verifies. Use the component names with the capitalization shown above.
 
 Upload the downloaded archives to the build machine, keeping the `ARCHIVE` filenames listed in `thirdparty/manifest.cmake`.
@@ -279,7 +278,7 @@ A change to a component's reference hash selects a new source directory, alongsi
 (install-dependency-sources)=
 ### Choosing dependency sources
 
-For compiled dependencies (greenX, ELPA, FFTW and LibDDLA), the following options suit different build setups:
+For compiled dependencies (greenX, ELPA and LibDDLA), the following options suit different build setups:
 
 - **Managed sources** are the recommended starting point for standalone builds. CMake downloads the selected versions, checks the archives and applies LibRPA's patches. It builds these sources with the compilers and settings selected for LibRPA.
 - **A parent project's CMake target** lets LibRPA share a dependency that the parent already builds. The parent supplies its build settings and link dependencies.
@@ -294,13 +293,8 @@ For a path, choose either a source directory or an installation prefix. The tabl
 | Dependency | Parent target | Source path | Installation prefix |
 | --- | --- | --- | --- |
 | greenX | `LibGXMiniMax` or `greenX::LibGXMiniMax` | `GREENX_SOURCE_DIR` | `GREENX_PATH` |
-| FFTW | `FFTW3::fftw3` or `fftw3` | `FFTW_SOURCE_DIR` | `FFTW3_ROOT` |
 | ELPA | `ELPA::ELPA` | `ELPA_SOURCE_DIR` | `ELPA_PATH` |
 | LibDDLA | `ddla::ddla` (`LibDDLA::ddla` also accepted) | `LIBDDLA_SOURCE_DIR` | `LIBDDLA_PATH` |
-
-FFTW is disabled by default. Set `LIBRPA_USE_FFTW=ON` for all FFTW configurations.
-With no supplied target or path, CMake downloads and builds the pinned release.
-See {ref}`FFTW build examples <librpa-use-fftw>` for external installations and source trees.
 
 ELPA is optional and disabled by default. Set `LIBRPA_USE_ELPA=ON` to download and build the managed release. A parent `ELPA::ELPA` target, `ELPA_SOURCE_DIR`, or `ELPA_PATH` automatically enables ELPA. `ELPA_ROOT` also selects an installation when `ELPA_PATH` is absent. A parent target takes precedence over the supplied path.
 
@@ -351,7 +345,6 @@ See [Compile Options](compile_options.md) for defaults, accepted values and prec
 | --- | --- | --- |
 | GreenX | Managed source | Built with LibRPA. The LibRPA install target also installs GreenX. |
 | LibRI, LibComm, cereal | Managed headers | Used during compilation and kept in the source cache. |
-| FFTW | Managed source with `LIBRPA_USE_FFTW=ON` | Built with a C compiler as a private static archive. Static LibRPA installs also include `librpa_fftw3.a` for linking with `-lrpa_fftw3`. |
 | ELPA | Managed source with `LIBRPA_USE_ELPA=ON` | Built in a separate sub-build. It stays in the build directory. |
 | LibDDLA | Managed source | Built in a separate sub-build and installed with LibRPA. |
 

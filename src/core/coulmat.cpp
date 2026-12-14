@@ -11,7 +11,7 @@
 #include "../math/utils_matrix_mpi.h"
 #include "symmetry_context.h"
 #include "coulmat.h"
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
 #include "../math/spatial_fft.h"
 #endif
 
@@ -380,7 +380,7 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
            && !ctx.rspace_operations.empty();
 }
 
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
 static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_cplx_mat_t &vq,
                                       const PeriodicBoundaryData &pbc, bool ordered,
                                       atpair_R_mat_t &vr)
@@ -476,12 +476,12 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
             return_ordered_atom_pair);
     }
 
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     const auto transformed =
         fft_coulomb_blocks(basis_abf, coulmat_k, pbc, return_ordered_atom_pair, coulmat_R);
     if (transformed)
     {
-        global::ofs_myid << "FFTW Coulomb q->R blocks: " << transformed << '\n';
+        global::ofs_myid << "FFT Coulomb q->R blocks: " << transformed << '\n';
         return coulmat_R;
     }
     coulmat_R.clear();

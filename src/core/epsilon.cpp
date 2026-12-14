@@ -22,7 +22,7 @@
 #include "../math/lapack_connector.h"
 #include "../math/matrix_m.h"
 #include "../math/scalapack_connector.h"
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
 #include "../math/spatial_fft.h"
 #endif
 #include "../math/utils_matrix_m_mpi.h"
@@ -4232,7 +4232,7 @@ static void FT_Wc_freq_q_into(
         throw LIBRPA_RUNTIME_ERROR("Dense Wc symmetry restore is missing symmetry inputs");
     }
     std::size_t packing_bytes = gbytes;
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, latvec, klist_full);
     packing_bytes -= fft.scratch_bytes();
     std::size_t fft_batches = 0;
@@ -4349,7 +4349,7 @@ static void FT_Wc_freq_q_into(
                 // Use the same packed full-BZ columns after star restoration
                 // and the same real-residual checks for either transform.
                 bool transformed = false;
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
                 if (fft.available() && n_r_this_batch == as_size(n_k_points))
                 {
                     std::vector<const cplxdb *> src;
@@ -4451,8 +4451,8 @@ static void FT_Wc_freq_q_into(
         }
     }
 
-#ifdef LIBRPA_USE_FFTW
-    ofs_myid << "FFTW dense Wc q->R batches: " << fft_batches << '\n';
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
+    ofs_myid << "FFT dense Wc q->R batches: " << fft_batches << '\n';
 #endif
     if (comm_h.is_root())
     {
@@ -5121,7 +5121,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     }
 
     vector<pair<Vector3_Order<int>, pair<atom_t, atom_t>>> iR_atpair_all;
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     std::unique_ptr<SpatialFFT> fft;
     vector<Vector3_Order<double>> plan_qs;
     std::size_t fft_pairs = 0;
@@ -5133,7 +5133,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
         auto &blocks = Wc_R[Mu][Nu];
         for (const auto &R : Rlist) blocks[R] = Matz(n_mu, n_nu, major_Wc);
 
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
         if (has_full_q && n_k_points > 1 && n_mu && n_nu && Rlist.size() == as_size(n_k_points))
         {
             // Use the actual q keys of this pair, which may have a different
@@ -5169,8 +5169,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
         for (const auto &R : Rlist) iR_atpair_all.push_back({R, {Mu, Nu}});
     }
 
-#ifdef LIBRPA_USE_FFTW
-    global::ofs_myid << "FFTW atom-pair Wc q->R blocks: " << fft_pairs << '\n';
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
+    global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << fft_pairs << '\n';
 #endif
     lib_printf_coll("Task %4d: distributing %d {I, J, R} on %d threads\n",
                     comm_h.myid, iR_atpair_all.size(),

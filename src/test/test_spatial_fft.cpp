@@ -20,7 +20,7 @@ using Cell = std::array<int, 3>;
 using Q = Vector3_Order<double>;
 using R = Vector3_Order<int>;
 
-template <class T>
+template <class T, int ne = 37>
 void check(Cell dims, double scale)
 {
     // Non-orthogonal lattice, independently shuffled real and reciprocal grids.
@@ -53,7 +53,6 @@ void check(Cell dims, double scale)
         const auto &cell = cells[r];
         return TWO_PI * (f.x * cell.x + f.y * cell.y + f.z * cell.z);
     };
-    constexpr int ne = 37;  // Exercise a partial final tile.
     std::vector<std::array<T, ne>> field(n);
     std::vector<std::array<Z, ne>> modes(n), back(n);
     std::vector<const T*> input;
@@ -129,9 +128,21 @@ void check(Cell dims, double scale)
 
 int main()
 {
+    // Cross a 32-element CPU tile and a 1024-element device batch.
+    check<Z, 1027>({2, 4, 2}, 1.);
     check<double>({8, 8, 8}, 2.);
     check<double>({3, 5, 7}, 1.);
     check<Z>({3, 4, 2}, 1.);
+    check<Z>({6, 10, 3}, 1.);
+    check<double>({9, 2, 1}, 2.);
+    check<Z>({1, 1, 11}, 1.);
     check<Z>({4, 1, 1}, 1.);
+    // The device kernel holds up to 1024 grid points. Both sides of
+    // that boundary must still agree with the independent phase sum.
+    check<double, 3>({16, 8, 8}, 2.);
+    check<Z, 1>({16, 16, 8}, 1.);
+    std::vector<Q> prime;
+    for (int i = 0; i < 37; ++i) prime.emplace_back(i / 37., 0., 0.);
+    assert(!SpatialFFT(SpatialFFT::Kind::q_to_r, {37, 1, 1}, Matrix3::IDENTITY, prime).available());
     std::cout << "Spatial FFT direct sums and round trips passed\n";
 }

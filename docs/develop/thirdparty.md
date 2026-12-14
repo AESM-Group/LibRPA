@@ -4,7 +4,7 @@ The tracked `thirdparty/manifest.cmake` declares each component's version, URL, 
 
 `ARCHIVE_SHA256` covers the compressed archive bytes and is checked after download and before extraction. A mismatch stops preparation. Failed downloads are removed; existing cached archives are preserved. Regenerated upstream archives can have different bytes even when their extracted files match, so a hash update needs review.
 
-Tree hashes identify source versions and detect local changes during configuration or source preparation. A mismatch produces a warning and status `unpinned`; the sources remain in use. Header-only libraries are hashed over `include/`; LibDDLA, ELPA, FFTW and greenX are hashed over the whole extracted tree.
+Tree hashes identify source versions and detect local changes during configuration or source preparation. A mismatch produces a warning and status `unpinned`; the sources remain in use. Header-only libraries are hashed over `include/`; LibDDLA, ELPA and greenX are hashed over the whole extracted tree.
 
 ## Tree hash definition
 
@@ -124,7 +124,6 @@ A failed probe stops configuration. Target-provided LibComm uses the automatic `
 | Parent target | Selection requirement | Parent responsibilities |
 | --- | --- | --- |
 | `ddla::ddla` (or `LibDDLA::ddla`) | `LIBRPA_USE_DDLA=ON`, also enabled by CUDA/HIP | Supply a CPU or matching GPU library, compatible public headers and transitive link dependencies |
-| `FFTW3::fftw3` or `fftw3` | `LIBRPA_USE_FFTW=ON` | Supply the double-precision library and the include directory for `fftw3.h` |
 | `ELPA::ELPA` | Detected automatically | Supply the library, headers and required link dependencies |
 | `LibGXMiniMax` or `greenX::LibGXMiniMax` | Detected automatically | Supply link dependencies and compatible modules: `Fortran_MODULE_DIRECTORY` for source builds, interface include directories for imported targets |
 
