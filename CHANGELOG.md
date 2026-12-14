@@ -104,6 +104,17 @@
 
 ### Fixed
 
+- Fixed order-dependent sums in parallel CPU G₀W₀ and QSGW calculations
+  using LibRI. The issue was reproduced on the unreleased development
+  version `d6c1f5dc`. Earlier releases have not been tested. Repeating a
+  run or changing the MPI or thread layout could perturb the imaginary-axis
+  self-energy. Analytic continuation could amplify that difference. Two
+  four-rank, single-thread runs of `g0w0_aims_mole_H2_libri` differed by
+  0.935 eV in the quasiparticle energy of state 16. This spread is specific
+  to that case. Recheck sensitive levels using the same input and layout
+  before comparing different layouts. Large distributed solves can still
+  differ in the last bits.
+
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
