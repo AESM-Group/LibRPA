@@ -16,7 +16,8 @@ foreach(trial 1-a ${layouts})
     set(launcher mpirun -np 4)
   endif()
   execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "OMP_NUM_THREADS=${threads}" OMP_DYNAMIC=FALSE
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=MKL_DOMAIN_NUM_THREADS
+            "OMP_NUM_THREADS=${threads}" OMP_DYNAMIC=FALSE
             "MKL_NUM_THREADS=${mkl}" OPENBLAS_NUM_THREADS=1 I_MPI_PIN=0 ${launcher} "${PROBE}"
             "${OUTDIR}/${trial}-real.bin" "${OUTDIR}/${trial}-complex.bin"
     RESULT_VARIABLE result TIMEOUT 60)

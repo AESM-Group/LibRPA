@@ -54,6 +54,11 @@ CASES = {
     "fouri": "g0w0_scipy_fourstate_soc_ibz_native_headwing",
 }
 DEFAULT_CASES = ("si", "water", "qsgw-si", "qsgw-water")
+# The dataset determines whether the driver has a path. The directory
+# name and the deprecated g0w0_band task alone do not identify it.
+BAND_CASES = frozenset({"lih", "band", "nacl", "bnsoc", "bnk", "bnn", "bny",
+                        "mn", "mnw", "gaas", "liz", "al", "qsgw-water"})
+BAND_TABLES = ("GW", "EXX", "KS")
 
 
 def layout(text):
@@ -74,7 +79,13 @@ def digest(path):
     return state.hexdigest()
 
 
-def outputs(directory, qsgw, include_ao=False):
+def outputs(directory, qsgw, include_ao=False, *, expect_band):
+    def band_files(folder, pattern):
+        files = sorted(folder.glob(pattern))
+        if expect_band and not files:
+            raise RuntimeError(f"missing band output {pattern} in {folder}")
+        return files
+
     data = directory / "librpa.d"
     if qsgw:
         names = ("qsgw_eigenvalues.dat", "qsgw_qp.csv", "qsgw_matrices.dat",
@@ -84,8 +95,6 @@ def outputs(directory, qsgw, include_ao=False):
             paths.append(data / "qsgw_mixing.dat")
     else:
         paths = [directory / "energy_qp"]
-        for pattern in ("GW_band_spin_*.dat", "EXX_band_spin_*.dat"):
-            paths.extend(sorted(directory.glob(pattern)))
         prefixes = ["Exx_k_mn_", "Sigc_fk_mn_"]
         if include_ao:
             prefixes.extend(["ExxK_", "SigcKF_"])
@@ -93,7 +102,7 @@ def outputs(directory, qsgw, include_ao=False):
             matrices = sorted(data.glob(f"{prefix}kgrid*.bin"))
             if not matrices:
                 raise RuntimeError(f"missing {prefix} matrix output in {data}")
-            matrices.extend(sorted(data.glob(f"{prefix}band_*.bin")))
+            matrices.extend(band_files(data, f"{prefix}band_*.bin"))
             for path in matrices:
                 n, precision = np.fromfile(path, dtype=np.int32, count=2)
                 values = np.fromfile(path, dtype=np.complex128, offset=8)
@@ -101,16 +110,26 @@ def outputs(directory, qsgw, include_ao=False):
                         or not np.isfinite(values).all()):
                     raise RuntimeError(f"invalid double precision matrix in {path}")
             paths.extend(matrices)
+    tables = BAND_TABLES + ("QSGW",) if qsgw else BAND_TABLES
+    for table in tables:
+        paths.extend(band_files(data if qsgw else directory, f"{table}_band_spin_*.dat"))
     for path in paths:
         if not path.stat().st_size:
             raise RuntimeError(f"empty output {path}")
     return {path.name: digest(path) for path in paths}
 
 
-def update_hashes(directory, first, last, hartree_resume=None):
+def update_hashes(directory, first, last, hartree_resume=None, *, expect_band):
     """Hash common rows including phases, occupations and every printed QP field."""
     data = directory / "librpa.d"
     result = {}
+    if expect_band:
+        for step in range(first, last + 1):
+            for table in BAND_TABLES + ("QSGW",):
+                files = sorted(data.glob(f"{table}_band_spin_*_{step}.dat"))
+                if not files:
+                    raise RuntimeError(f"missing {table} band output for update {step} in {data}")
+                result.update({path.name: digest(path) for path in files})
     for name in ("qsgw_qp.csv", "qsgw_eigenvalues.dat", "qsgw_iterations.dat", "qsgw_matrices.dat"):
         state = hashlib.sha256()
         steps = set()
@@ -159,6 +178,7 @@ def launch(args, fixture, home, name, arrangement, controls):
                 dict(controls, output_dir="librpa.d"))
     env = dict(os.environ, OMP_DYNAMIC="FALSE", OMP_NUM_THREADS=str(omp),
                MKL_NUM_THREADS=str(mkl))
+    env.pop("MKL_DOMAIN_NUM_THREADS", None)
     with (directory / "run.log").open("w") as log:
         subprocess.run([args.mpiexec, "-n", str(ranks), str(args.binary)],
                        env=env, cwd=directory, stdout=log, stderr=subprocess.STDOUT,
@@ -173,6 +193,7 @@ def verify(args, case):
     with tarfile.open(fixture / "dataset.tar.gz") as archive:
         archive.extractall(home, filter="data")
     qsgw = case.startswith("qsgw-")
+    expect_band = case in BAND_CASES
     if qsgw:
         modes = [{"qsgw_write_iteration_matrices": "true"}]
         if args.cross_restart:
@@ -200,7 +221,7 @@ def verify(args, case):
             for repeat in range(args.repeats):
                 name = f"mode{mode}-{ranks}x{omp}x{mkl}-{repeat}"
                 directory = launch(args, fixture, home, name, args.layouts[index], controls)
-                observed = outputs(directory, qsgw, args.include_ao)
+                observed = outputs(directory, qsgw, args.include_ao, expect_band=expect_band)
                 if args.cross_restart and qsgw:
                     # Split after update one. Rotate the resume layout so every
                     # layout is tested as both checkpoint producer and consumer.
@@ -211,13 +232,17 @@ def verify(args, case):
                     resume = launch(args, fixture, home, name + "-resumed", resume_layout,
                                     dict(controls, qsgw_restart_file=str(checkpoint)))
                     observed["initial-checkpoint"] = digest(checkpoint)
-                    updated = digest(resume / "librpa.d" / "qsgw_checkpoint.bin")
+                    resumed_data = resume / "librpa.d"
+                    if ((resumed_data / "energy_qp_1").exists()
+                            or not (resumed_data / "energy_qp_2").is_file()):
+                        raise RuntimeError(f"expected resumed QP output to start at update 2 in {resume}")
+                    updated = digest(resumed_data / "qsgw_checkpoint.bin")
                     if updated != observed["qsgw_checkpoint.bin"]:
                         raise RuntimeError(f"final checkpoint mismatch in {resume}")
                     for split, low, high in ((source, 1, 1), (resume, 2, 3)):
                         hartree = resume if case == "qsgw-hart" and split == source else None
-                        match = update_hashes(split, low, high, hartree)
-                        if match != update_hashes(directory, low, high):
+                        match = update_hashes(split, low, high, hartree, expect_band=expect_band)
+                        if match != update_hashes(directory, low, high, expect_band=expect_band):
                             raise RuntimeError(f"common QSGW rows differ in {split}")
                         observed.update({f"{low}-{high}/{k}": v for k, v in match.items()})
                 if reference is None:
