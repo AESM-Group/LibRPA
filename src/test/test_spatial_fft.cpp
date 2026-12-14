@@ -23,6 +23,26 @@ using Cell = std::array<int, 3>;
 using Q = Vector3_Order<double>;
 using R = Vector3_Order<int>;
 
+// A strong adjacent field must not set the error floor of a weak one.
+void check_independent_real_fields()
+{
+    const std::vector<R> cells{{0,0,0}, {1,0,0}, {-2,0,0}, {-1,0,0}};
+    const std::vector<Q> qs{{0,0,0}, {0.25,0,0}, {-0.5,0,0}, {-0.25,0,0}};
+    SpatialFFT fft(SpatialFFT::Kind::real_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
+    const double origin[] = {0, 1.e-9, 1.e-9, 0, 0, 0, 1.e-9};
+    const double shifted[] = {1.e8, 0, 0, 1.e8, 1.e8, 0, 0};
+    const double zero[7]{};
+    const std::vector<const double *> src{origin, shifted, zero, zero};
+    Z modes[4][7];
+    assert(fft.r_to_q(cells, src, {modes[0], modes[1], modes[2], modes[3]}, 7, 1.));
+    for (int k = 0; k < 4; ++k)
+        for (int e = 0; e < 7; ++e)
+        {
+            const auto expected = origin[e] + std::polar(shifted[e], TWO_PI * qs[k].x);
+            assert(std::abs(modes[k][e] - expected) <= 1.e-12 * std::abs(expected));
+        }
+}
+
 template <class T, int ne = 37>
 void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_batches)
 {
@@ -121,14 +141,22 @@ void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_ba
     }
 
     const auto saved = modes;
+    // Gather a whole tile before scattering into the same buffers in R order.
     auto duplicate = cells;
     duplicate[0] = duplicate[1];
+    assert(!inverse.q_to_r(duplicate, freq, result, ne));
+    assert(modes == saved);
     assert(!forward.r_to_q(duplicate, input, result, ne, scale));
+    assert(inverse.q_to_r(cells, freq, result, ne));
+    for (std::size_t r = 0; r < n; ++r)
+        for (int e = 0; e < ne; ++e)
+            assert(std::abs(modes[r][e] - back[r][e]) < 1.e-12);
+    const auto transformed = modes;
     cells.pop_back();
     input.pop_back();
     result.pop_back();
     assert(!forward.r_to_q(cells, input, result, ne, scale));
-    assert(modes == saved);
+    assert(modes == transformed);
     const auto first_q = qs[0];
     qs[0] = qs[1];
     assert(!SpatialFFT(kind, dims, lat, qs).available());
@@ -143,8 +171,10 @@ void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_ba
 
 int main()
 {
+    check_independent_real_fields();
     // The last argument is the expected number of completed GPU batches
     // per direction in a GPU build. The first case has a partial second batch.
+    check<double, 1027>({2, 4, 2}, 2., 2);
     check<Z, 1027>({2, 4, 2}, 1., 2);
     check<double>({8, 8, 8}, 2., 1);
     check<double>({3, 5, 7}, 1., 0);

@@ -33,7 +33,7 @@ struct SpatialFFT::Plan
     Cell dims;
     int n, threads = 1;
     std::vector<int> q_index;
-    std::vector<int> permutation, opposite;
+    std::vector<int> permutation;
     std::unique_ptr<Value[]> buffers;
     std::size_t capacity = 0;
 #ifdef LIBRPA_ENABLE_GPU_FFT
@@ -158,8 +158,6 @@ struct SpatialFFT::Plan
             if (seen[k]) return false;
             seen[k] = true;
             q_index.push_back(k);
-            if (kind == Kind::real_r_to_q)
-                opposite.push_back(index_on_grid({-mode[0], -mode[1], -mode[2]}, dims));
         }
         if (!prepare_axes()) return false;
 #ifdef LIBRPA_ENABLE_GPU_FFT
@@ -205,17 +203,13 @@ struct SpatialFFT::Plan
         const auto &from = q_to_r ? q_index : r_index;
         const auto &to = q_to_r ? r_index : q_index;
         if (!elements) return true;
-        // Two real fields share one complex transform. For H = FFT(A+iB),
-        // H(k) and conj(H(-k)) give twice FFT(A) by addition and twice
-        // i FFT(B) by subtraction, including the self-inverse modes.
-        constexpr int fields = real ? 2 : 1;
+        // Keep each real field in its own lane. Combining unrelated fields
+        // can lose a weak signal when reconstructing it by subtraction.
         const auto pack = [&](Value *data, std::size_t e, int lanes, int len, int a) {
             auto *target = data + permutation[from[a]] * lanes;
             if constexpr (real)
             {
-                for (int k = 0; k < len / 2; ++k)
-                    target[k] = {src[a][e + 2 * k], src[a][e + 2 * k + 1]};
-                if (len % 2) target[len / 2] = {src[a][e + len - 1], 0.};
+                for (int k = 0; k < len; ++k) target[k] = {src[a][e + k], 0.};
             }
             else
             {
@@ -229,52 +223,37 @@ struct SpatialFFT::Plan
                     target[k] = {z.real(), q.conjugate ? -z.imag() : z.imag()};
                 }
             }
-            std::fill(target + (len + fields - 1) / fields, target + lanes, Value{});
+            std::fill(target + len, target + lanes, Value{});
         };
         const auto unpack = [&](const Value *data, std::size_t e, int lanes, int len, int b) {
             const auto *v = data + to[b] * lanes;
-            if constexpr (real)
-            {
-                const auto *w = data + opposite[b] * lanes;
-                for (int k = 0; k < (len + 1) / 2; ++k)
-                {
-                    dst[b][e + 2 * k] = (scale * 0.5) * Z(v[k].re + w[k].re, v[k].im - w[k].im);
-                    if (2 * k + 1 < len)
-                        dst[b][e + 2 * k + 1] = (scale * 0.5) * Z(v[k].im + w[k].im, w[k].re - v[k].re);
-                }
-            }
-            else
-            {
-                for (int k = 0; k < len; ++k)
-                    if constexpr (std::is_same_v<Destination, double *>)
-                        dst[b][e + k] = scale * v[k].re;
-                    else
-                        dst[b][e + k] = Z(scale * v[k].re, scale * v[k].im);
-            }
+            for (int k = 0; k < len; ++k)
+                if constexpr (std::is_same_v<Destination, double *>)
+                    dst[b][e + k] = scale * v[k].re;
+                else
+                    dst[b][e + k] = Z(scale * v[k].re, scale * v[k].im);
         };
 #ifdef LIBRPA_ENABLE_GPU_FFT
         if (device.data)
         {
             for (std::size_t e = 0; e < elements; )
             {
-                const int len = std::min<std::size_t>(capacity / n * fields, elements - e);
-                const int lanes = (len + fields - 1) / fields;
+                const int len = std::min<std::size_t>(capacity / n, elements - e);
 #pragma omp parallel for schedule(static)
-                for (int a = 0; a < n; ++a) pack(device.host, e, lanes, len, a);
-                device.transform(lanes, dims[0], dims[1], dims[2], root_count);
+                for (int a = 0; a < n; ++a) pack(device.host, e, len, len, a);
+                device.transform(len, dims[0], dims[1], dims[2], root_count);
 #pragma omp parallel for schedule(static)
-                for (int b = 0; b < n; ++b) unpack(device.host, e, lanes, len, b);
+                for (int b = 0; b < n; ++b) unpack(device.host, e, len, len, b);
                 e += len;
             }
             return true;
         }
 #endif
-        constexpr int tile = fields * width;
-        const std::size_t count = std::min<std::size_t>(threads, 1 + (elements - 1) / tile);
+        const std::size_t count = std::min<std::size_t>(threads, 1 + (elements - 1) / width);
 #pragma omp parallel for schedule(static) num_threads(count)
-        for (std::size_t e = 0; e < elements; e += tile)
+        for (std::size_t e = 0; e < elements; e += width)
         {
-            const int len = std::min<std::size_t>(elements - e, tile);
+            const int len = std::min<std::size_t>(elements - e, width);
             auto *data = buffers.get() + std::size_t(omp_get_thread_num()) * width * n;
             for (int a = 0; a < n; ++a) pack(data, e, width, len, a);
             execute(data);
