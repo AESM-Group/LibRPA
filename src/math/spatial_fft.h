@@ -47,6 +47,9 @@ public:
     };
     bool q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
                      const std::vector<double *> &dst, std::size_t elements);
+    // A complete tile is gathered before any scatter. The destination may
+    // reuse the same distinct full blocks at identical element offsets.
+    // Partial overlaps between different tiles are not supported.
     bool q_to_r(const Cells &rs, const std::vector<const Z *> &src, const std::vector<Z *> &dst,
                 std::size_t elements);
 };
