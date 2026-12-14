@@ -24,7 +24,7 @@ public:
 
     void check_fft(const std::string &label, bool expected = true) const
     {
-#ifndef LIBRPA_USE_FFTW
+#ifndef LIBRPA_ENABLE_SPATIAL_FFT
         expected = false;
 #endif
         std::istringstream lines(buffer.str());

@@ -21,7 +21,7 @@ Set them when you first configure the build directory:
 | --- | --- |
 | `CMAKE_CXX_COMPILER` | C++ compiler or MPI C++ wrapper |
 | `CMAKE_Fortran_COMPILER` | Fortran compiler or MPI Fortran wrapper, required even without the binding |
-| `CMAKE_C_COMPILER` | C compiler or MPI C wrapper for ELPA and FFTW source builds |
+| `CMAKE_C_COMPILER` | C compiler or MPI C wrapper for ELPA source builds |
 | `CMAKE_CXX_FLAGS`<br>`CMAKE_Fortran_FLAGS`<br>`CMAKE_C_FLAGS` | Flags for the corresponding language |
 | `CMAKE_PREFIX_PATH` | Additional package search prefixes; header-only dependencies have separate include-path options |
 
@@ -36,9 +36,8 @@ It also includes selected standard CMake options for reference, but does not cov
 
 | Option                                                      | Type              | Default    |
 |-------------------------------------------------------------|-------------------|------------|
-| [`LIBRPA_USE_FFTW`](#librpa-use-fftw)                       | bool              | `OFF`      |
-| [`FFTW_SOURCE_DIR`](#fftw-source-dir) | path | empty |
-| [`FFTW3_ROOT`](#fftw3-root) | path | empty |
+| [`LIBRPA_ENABLE_SPATIAL_FFT`](#librpa-enable-spatial-fft) | bool | `OFF` |
+| [`LIBRPA_ENABLE_GPU_FFT`](#librpa-enable-gpu-fft) | bool | `OFF` |
 | [`LIBRPA_USE_LIBRI`](#librpa-use-libri)                     | bool              | `ON`       |
 | [`LIBRPA_USE_LIBRI_GPU`](#librpa-use-libri-gpu)             | bool              | `OFF`      |
 | [`LIBRPA_USE_CUDA`](#librpa-use-cuda)                       | bool              | `OFF`      |
@@ -84,58 +83,44 @@ It also includes selected standard CMake options for reference, but does not cov
 
 ## Option details
 
-(librpa-use-fftw)=
-### `LIBRPA_USE_FFTW`
+(librpa-enable-spatial-fft)=
+### `LIBRPA_ENABLE_SPATIAL_FFT`
 
-Enable batched CPU transforms of the LibRI independent-particle response
-from R to q and of both the screened interaction Wc and the Coulomb matrix V
-from q to R. Standalone EXX and the exchange step of GW use the same transform
-for full and truncated Coulomb matrices. FFTW is off by default.
-Choose one of the following configurations.
+Enable LibRPA's built-in double-precision FFT with
+`cmake -B build -DLIBRPA_ENABLE_SPATIAL_FFT=ON`. No FFT library is required.
+The default is off. This option covers both LibRI response paths (χ₀ from R
+to q), dense and atom-pair Wc, and the full or truncated Coulomb matrix V
+used in standalone EXX and GW (q to R). The response keeps its positive
+phase and spin weights. Wc and V keep the negative phase and factor 1/N.
+
+Each rank transforms its local matrix elements on a complete, unshifted
+mesh. The FFT introduces no inter-rank communication. Dense Wc restores
+the full grid before the transform. For V, a screened block contributes
+zero on the mesh and time-reversed q points use complex conjugation.
+Space-group reconstruction keeps its existing symmetry path.
+
+The OpenMP implementation factors each axis into primes up to 31 and
+uses at most 64 MiB of transform buffers per active plan. Gamma-only,
+incomplete, shifted or unsupported grids retain the existing sums.
+Floating-point summation order can change roundoff.
+
+(librpa-enable-gpu-fft)=
+### `LIBRPA_ENABLE_GPU_FFT`
+
+Offload local FFTs to the current CUDA or HIP device. Enable
+`LIBRPA_ENABLE_SPATIAL_FFT` and one GPU backend. For example,
 
 ```sh
-# Download and build the pinned release
-cmake -B build -DLIBRPA_USE_FFTW=ON
-
-# Use a prebuilt installation
-cmake -B build-installed -DLIBRPA_USE_FFTW=ON -DFFTW3_ROOT=/path/to/fftw
-
-# Build an extracted FFTW release
-cmake -B build-source -DLIBRPA_USE_FFTW=ON -DFFTW_SOURCE_DIR=/path/to/fftw-3.3.11
+cmake -B build-cuda -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_GPU_FFT=ON -DLIBRPA_USE_CUDA=ON
+cmake -B build-hip -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_GPU_FFT=ON -DLIBRPA_USE_HIP=ON
 ```
 
-A parent target `FFTW3::fftw3` or `fftw3` takes precedence over either path.
-Otherwise, supply at most one path. An invalid path stops configuration.
-With neither path, CMake uses the managed source and the usual
-{ref}`offline archive settings <install-offline>`. OpenMP parallelizes independent
-matrix elements, so no FFTW thread library is required.
-
-The FFT path needs a complete unshifted mesh in the local transform.
-It retains the positive phase and spin weights for the response and the
-negative phase and inverse grid size for Wc and V. Dense Wc uses the existing
-full-grid packing after symmetry restoration. For V, each rank transforms its
-own atom pairs. A screened-out block contributes zero on a complete mesh.
-Time-reversed q points use complex conjugation. Space-group reconstruction
-keeps its existing symmetry path.
-
-Gamma-only, incomplete and off-grid meshes retain the existing algorithms.
-The FFT scratch arrays are limited to 64 MiB per active transform. If a single
-worker cannot fit, the original transform is used.
-The order of summation can change roundoff.
-No driver input or file format changes are required.
-
-(fftw-source-dir)=
-### `FFTW_SOURCE_DIR`
-
-Path to an unpacked release with `CMakeLists.txt`, `api/fftw3.h` and generated
-FFT codelets. Source builds require a C compiler and use double precision.
-
-(fftw3-root)=
-### `FFTW3_ROOT`
-
-Installation prefix containing `include/fftw3.h` and the double-precision
-`fftw3` library in `lib`, `lib64` or the matching multiarch library directory.
-For example, use `-DFFTW3_ROOT=/usr` with Ubuntu's `libfftw3-dev`.
+The HIP kernel requires CMake 3.21 or newer. Set device visibility per
+rank before launch. The kernel handles power-of-two grid sizes up to
+1,024 total points. Other eligible meshes use the CPU FFT. Packing and
+unpacking run on the host and each batch crosses the device link twice.
+Measure with representative matrix sizes before enabling GPU offload.
+Leave this option off to use the CPU FFT in a GPU build.
 
 (librpa-use-libri)=
 ### `LIBRPA_USE_LIBRI`

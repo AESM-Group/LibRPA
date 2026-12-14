@@ -290,7 +290,7 @@ void test_minimax(int spins, int n_bands, bool immediate = false)
         if (f.ds.comm_h.nprocs == 1)
         {
             log.require(immediate ? "q_atpair_all.size()" : "delayed_ft_Rq_tasks.size()");
-            log.check_fft("FFTW chi0 R->q blocks: ");
+            log.check_fft("FFT chi0 R->q blocks: ");
         }
     }
     f.compare(2.e-5);

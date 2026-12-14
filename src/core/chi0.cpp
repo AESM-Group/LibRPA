@@ -21,7 +21,7 @@
 #include "../math/lapack_connector.h"
 #include "../math/matrix.h"
 #include "../math/scalapack_connector.h"
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
 #include "../math/spatial_fft.h"
 #endif
 #include "../math/utils_matrix_mpi.h"
@@ -1723,7 +1723,7 @@ static void chi_libri_ct_accumulate_R(
     }
 }
 
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
 // Only consume pairs with a complete local grid. Keep the direct sum for
 // screened-out translations, partial q ownership and unsupported meshes.
 template <typename Tdata>
@@ -1764,7 +1764,7 @@ static vector<atpair_t> fft_chi0_complete_pairs(
         }
         direct.emplace_back(i, j);
     }
-    global::ofs_myid << "FFTW chi0 R->q blocks: " << pairs.size() - direct.size() << '\n';
+    global::ofs_myid << "FFT chi0 R->q blocks: " << pairs.size() - direct.size() << '\n';
     return direct;
 }
 #endif
@@ -1780,7 +1780,7 @@ static void chi_libri_ft_Rq_from_freq_R(
     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
 {
     const auto &latvec = pbc.latvec;
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     // The R-space cosine accumulation already applied the spin factor.
     const auto direct = fft_chi0_complete_pairs(atbasis_abf, pbc, chi0s_IJR, qlist,
                                                 atpairs_ABF, chi0_q[freq], 1.0);
@@ -1877,7 +1877,7 @@ static void chi_libri_ft_Rq(
     const bool use_soc = std::is_same<Tdata, std::complex<double>>::value;
     const auto tau = tfg.get_time_nodes()[it];
     const auto &latvec = pbc.latvec;
-#ifdef LIBRPA_USE_FFTW
+#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     const auto direct = fft_chi0_complete_pairs(atbasis_abf, pbc, chi0s_IJR, qlist, atpairs_ABF,
                                                 chi0_q[tau], use_soc ? 1.0 : 2.0 / nspins);
 #else

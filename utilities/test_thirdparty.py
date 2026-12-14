@@ -16,7 +16,7 @@ import unittest
 PATH_VARIABLES = ("LIBRI_INCLUDE_DIR", "LIBCOMM_INCLUDE_DIR", "CEREAL_INCLUDE_DIR",
                   "GREENX_SOURCE_DIR", "GREENX_PATH", "EXTERNAL_GREENX_DIR", "ELPA_SOURCE_DIR",
                   "ELPA_PATH", "EXTERNAL_ELPA_DIR", "ELPA_ROOT", "LIBDDLA_SOURCE_DIR", "LIBDDLA_PATH",
-                  "FFTW_SOURCE_DIR", "FFTW3_ROOT", "LIBRPA_THIRDPARTY_ARCHIVE_DIR")
+                  "LIBRPA_THIRDPARTY_ARCHIVE_DIR")
 
 MODULE = Path(__file__).resolve().parents[1] / "cmake/LibRPAThirdparty.cmake"
 
@@ -98,43 +98,6 @@ librpa_thirdparty_declare(Fixture VERSION 1 URL "{(self.archives / "fixture.tar.
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode == 0, success, output)
         return output
-
-    def test_fftw_selection_and_reconfigure(self):
-        project = self.root / "parent"
-        project.mkdir()
-        (project / "CMakeLists.txt").write_text(f'''
-cmake_minimum_required(VERSION 3.18)
-project(Parent NONE)
-include("{self.module}")
-if(PROVIDE_TARGET)
-  add_library(FFTW3::fftw3 INTERFACE IMPORTED)
-endif()
-include("{MODULE.parent}/ResolveFFTW.cmake")
-message(STATUS "Selected ${{LIBRPA_THIRDPARTY_SUMMARY}}")
-''')
-        build = self.root / "build"
-
-        def configure(prefix, source="", parent=False, success=True):
-            command = ["cmake", "-S", str(project), "-B", str(build),
-                       "-DLIBRPA_THIRDPARTY_DOWNLOAD=OFF", f"-DFFTW3_ROOT={prefix}",
-                       f"-DFFTW_SOURCE_DIR={source}", f"-DPROVIDE_TARGET={int(parent)}"]
-            result = subprocess.run(command, capture_output=True, text=True, env=fixture_environment())
-            output = " ".join((result.stdout + result.stderr).split())
-            self.assertEqual(result.returncode == 0, success, output)
-            return output
-
-        prefix = self.root / "installed"
-        (prefix / "include").mkdir(parents=True)
-        (prefix / "include/fftw3.h").touch()
-        (prefix / "lib64").mkdir()
-        (prefix / "lib64/libfftw3.a").touch()
-        self.assertIn("Selected FFTW=installed", configure(prefix))
-        missing = self.root / "missing"
-        # An earlier successful lookup must not mask an invalid explicit path.
-        self.assertIn("fftw3.h", configure(missing, success=False))
-        self.assertIn("invalid FFTW_SOURCE_DIR", configure("", missing, success=False))
-        self.assertIn("mutually exclusive", configure(prefix, missing, success=False))
-        self.assertIn("Selected FFTW=target", configure(missing, parent=True))
 
     def test_elpa_selection(self):
         for enabled in (False, True):

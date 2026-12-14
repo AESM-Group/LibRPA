@@ -44,7 +44,7 @@ event triggers.
 | `checks.yml` | Checks the runtime option definitions, the Fortran stub module, and the Python scripts |
 | `risk-tier.yml` | Gives the minimum risk tier and checks the PR description. See "Risk tiers" |
 | `ci-oneapi.yml` | Builds LibRPA with oneAPI and runs the unit tests and the regression tests |
-| `ci-fftw.yml` | Builds the Linux CPU driver with FFTW and LibRI and checks spatial transforms against direct sums and AlAs and BN regression data |
+| `ci-fft.yml` | Builds the Linux CPU driver with FFT and LibRI and checks spatial transforms against direct sums and He, AlAs and BN regression data |
 | `ci-gpu.yml` | Builds and installs CPU+CUDA and CPU+HIP in toolkit containers; compiles tests and links an installed consumer without GPU execution |
 | `deploy-ghpages-doc.yml` | Builds the documentation independently |
 
@@ -53,14 +53,14 @@ CI build jobs are skipped. A push to `master` skips Risk tier because it has no
 PR description. Editing a PR description
 runs the checks again and can start the build after the tier is corrected.
 For a description edit, Build selection reuses a successful run only when
-oneAPI, FFTW, both macOS builds and both GPU build/install jobs passed for
+oneAPI, FFT, both macOS builds and both GPU build/install jobs passed for
 the same PR head and merge commit. A changed base therefore needs a new build.
 Skipped, failed, and cancelled jobs do not count as successful builds. If the
 Actions API cannot verify an earlier success, the build runs again.
 
 The GPU checks use the NVIDIA HPC SDK CUDA 12.6 and ROCm 5.7 containers,
 with explicit `sm_70` and `gfx90a` compilation targets so configuration does
-not need a visible GPU. Both enable LibRI GPU contractions, managed LibDDLA,
+not need a visible GPU. Both enable LibRI GPU contractions, spatial FFT kernels, managed LibDDLA,
 the driver, C++ tests and Fortran bindings. They build shared libraries,
 install them, link a consumer against installed headers/libraries, and check
 installed dynamic dependencies. They do not run CTest, the driver, or the

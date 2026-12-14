@@ -343,8 +343,8 @@ void test_wc_fourier_single_mode()
     assert(dense.empty());
     const auto atom = FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
                                  pbc.Rlist, false, "", false);
-    log.check_fft("FFTW dense Wc q->R batches: ");
-    log.check_fft("FFTW atom-pair Wc q->R blocks: ");
+    log.check_fft("FFT dense Wc q->R batches: ");
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
     for (const auto &r : pbc.Rlist)
     {
         const auto &x = wr.at(0.5).at(r);

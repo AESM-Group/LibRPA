@@ -80,19 +80,19 @@ jobs:
           needs.changes.result == 'success' && needs.changes.outputs.build == 'true' }}
     uses: ./.github/workflows/ci-macos.yml
 
-  fftw:
-    name: FFTW
+  fft:
+    name: FFT
     needs: [checks, changes]
     if: >-
       ${{ !cancelled() && needs.checks.result == 'success' &&
           needs.changes.result == 'success' && needs.changes.outputs.build == 'true' }}
-    uses: ./.github/workflows/ci-fftw.yml
+    uses: ./.github/workflows/ci-fft.yml
 
   # The only check that branch rules require. A skipped reusable workflow
   # reports no check under its job names, so the rules cannot require those.
   result:
     name: CI result
-    needs: [tier, checks, changes, oneapi, gpu, macos, fftw]
+    needs: [tier, checks, changes, oneapi, gpu, macos, fft]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -105,10 +105,10 @@ jobs:
           BUILD: ${{ needs.changes.outputs.build }}
           ONEAPI: ${{ needs.oneapi.result }}
           GPU: ${{ needs.gpu.result }}
-          FFTW: ${{ needs.fftw.result }}
+          FFT: ${{ needs.fft.result }}
           MACOS: ${{ needs.macos.result }}
         run: |
-          echo "tier=$TIER checks=$CHECKS changes=$CHANGES build=$BUILD oneapi=$ONEAPI gpu=$GPU macos=$MACOS fftw=$FFTW"
+          echo "tier=$TIER checks=$CHECKS changes=$CHANGES build=$BUILD oneapi=$ONEAPI gpu=$GPU macos=$MACOS fft=$FFT"
           status=0
           if [[ "$TIER" != success && ! ( "$EVENT" == push && "$TIER" == skipped ) ]]; then
             echo "::error::Risk tier did not pass"; status=1
@@ -124,7 +124,7 @@ jobs:
           if [[ "$BUILD" == true && "$MACOS" != success ]]; then
             echo "::error::The macOS CPU build and tests did not pass"; status=1
           fi
-          if [[ "$BUILD" == true && "$FFTW" != success ]]; then
-            echo "::error::The FFTW build and tests did not pass"; status=1
+          if [[ "$BUILD" == true && "$FFT" != success ]]; then
+            echo "::error::The FFT build and tests did not pass"; status=1
           fi
           exit $status

@@ -27,10 +27,14 @@ set_target_properties(rpa_lib PROPERTIES
 
 target_link_libraries(rpa_lib PRIVATE ${LIBRPA_GREENX_TARGET})
 
-if(LIBRPA_USE_FFTW)
+if(LIBRPA_ENABLE_SPATIAL_FFT)
   target_sources(rpa_lib PRIVATE math/spatial_fft.cpp)
-  target_compile_definitions(rpa_lib PRIVATE LIBRPA_USE_FFTW)
-  target_link_libraries(rpa_lib PRIVATE ${LIBRPA_FFTW_TARGET})
+  target_compile_definitions(rpa_lib PRIVATE LIBRPA_ENABLE_SPATIAL_FFT)
+  if(LIBRPA_ENABLE_GPU_FFT)
+    add_subdirectory(math/fft_gpu)
+    target_sources(rpa_lib PRIVATE $<TARGET_OBJECTS:spatial_fft_gpu>)
+    target_compile_definitions(rpa_lib PRIVATE LIBRPA_ENABLE_GPU_FFT)
+  endif()
 endif()
 
 if(LIBRPA_ELPA_TARGET)
