@@ -1,0 +1,153 @@
+Source: https://github.com/abacusmodeling/LibComm/archive/12457e7ebd2092dfb6b5d6d0e1fd956c1eb12c53.tar.gz
+Offer source-rank-ordered folding of Copy_merge data without changing MPI exchanges.
+For GW, avoid creating a codec thread just to join it immediately. Keep MPI asynchronous.
+License: LGPL-3.0, same as upstream.
+Upstream submission: https://github.com/abacusmodeling/LibComm/pull/8
+The pinned C++17 adaptation uses optional per-source storage after patch 0001.
+
+diff --git a/include/Comm/Comm_Tools.h b/include/Comm/Comm_Tools.h
+--- a/include/Comm/Comm_Tools.h
++++ b/include/Comm/Comm_Tools.h
+@@ -5,12 +5,29 @@
+ 
+ #pragma once
+ 
++#define LIBCOMM_HAS_SCOPED_COPY_MERGE_RANK_ORDER 1
++
+ namespace Comm
+ {
+ 
+ namespace Comm_Tools
+ {
+ 	enum class Lock_Type {Lock_free, Lock_item, Lock_Process, Copy_merge};
++
++	// Select ordered Copy_merge for exchanges initiated on this thread.
++	class ScopedCopyMergeRankOrder
++	{
++	public:
++		ScopedCopyMergeRankOrder() noexcept : previous_(enabled_) { enabled_ = true; }
++		~ScopedCopyMergeRankOrder() { enabled_ = previous_; }
++		ScopedCopyMergeRankOrder(const ScopedCopyMergeRankOrder&) = delete;
++		ScopedCopyMergeRankOrder& operator=(const ScopedCopyMergeRankOrder&) = delete;
++		static bool enabled() noexcept { return enabled_; }
++
++	private:
++		inline static thread_local bool enabled_ = false;
++		const bool previous_;
++	};
+ }
+ 
+ }
+\ No newline at end of file
+diff --git a/include/Comm/Comm_Trans/Comm_Trans.h b/include/Comm/Comm_Trans/Comm_Trans.h
+--- a/include/Comm/Comm_Trans/Comm_Trans.h
++++ b/include/Comm/Comm_Trans/Comm_Trans.h
+@@ -12,6 +12,7 @@
+ #include <vector>
+ #include <functional>
+ #include <future>
++#include <optional>
+ #include <sstream>
+ 
+ namespace Comm
+@@ -77,13 +78,15 @@
+ 		std::vector<char> &buffer_recv,
+ 		std::atomic_flag &lock_set_value,
+ 		Tdatas_recv &datas_recv,
+-		std::atomic<State_Recv> &state_recv) const;
++		std::atomic<State_Recv> &state_recv,
++		std::optional<Tdatas_recv>* ordered_contribution) const;
+ 	bool check_finish(
+ 		const std::vector<std::atomic<State_Send>> &states_send,
+ 		const std::vector<std::atomic<State_Recv>> &states_recv) const;
+ 
+ public:
+-	const MPI_Comm &mpi_comm;
++	// Borrow the communicator, keeping a copy of the handle even for MPI_COMM_WORLD.
++	const MPI_Comm mpi_comm;
+ 	int rank_mine = 0;
+ 	int comm_size = 1;
+ 
+diff --git a/include/Comm/Comm_Trans/Comm_Trans.hpp b/include/Comm/Comm_Trans/Comm_Trans.hpp
+--- a/include/Comm/Comm_Trans/Comm_Trans.hpp
++++ b/include/Comm/Comm_Trans/Comm_Trans.hpp
+@@ -80,6 +80,13 @@
+ 		state_recv = State_Recv::unstart;
+ 	std::atomic_flag lock_set_value = ATOMIC_FLAG_INIT;
+ 	Memory_Check memory(states_send, states_recv);
++	const bool ordered = this->flag_lock_set_value == Comm_Tools::Lock_Type::Copy_merge
++		&& Comm_Tools::ScopedCopyMergeRankOrder::enabled();
++	// Both futures are consumed immediately. In ordered mode archive on
++	// the caller to avoid a thread creation and join for every peer.
++	// MPI still probes any source and posts nonblocking sends as before.
++	const auto launch = ordered ? std::launch::deferred : std::launch::async;
++	std::vector<std::optional<Tdatas_recv>> contributions(ordered ? this->comm_size : 0);
+ 
+ 	// initialization
+ 	int rank_isend_tmp1=1, rank_isend_tmp2=1, rank_isend_tmp3=1;
+@@ -112,19 +119,22 @@
+ 				buffers_recv[rank_recv],
+ 				states_recv[rank_recv]);
+ 
+-			std::async (std::launch::async,
++			auto receive = std::async (launch,
+ 				&Comm_Trans::iar_data, this,
+ 					rank_recv,
+ 					std::ref(buffers_recv[rank_recv]),
+ 					std::ref(lock_set_value),
+ 					std::ref(datas_recv),
+-					std::ref(states_recv[rank_recv])).wait();
++					std::ref(states_recv[rank_recv]),
++					ordered ? &contributions[rank_recv] : nullptr);
++			if (ordered) receive.get();
++			else receive.wait();
+ 		}
+ 
+ 		if (rank_isend_tmp1<this->comm_size+1 && memory.enough_send())
+ 		{
+ 			const int rank_isend = (rank_isend_tmp1 + this->rank_mine) % this->comm_size;
+-			futures_oar[rank_isend] = std::async (std::launch::async,
++			futures_oar[rank_isend] = std::async (launch,
+ 				&Comm_Trans::oar_data, this,
+ 					rank_isend,
+ 					std::cref(datas_isend),
+@@ -170,6 +180,11 @@
+ 			else {break;}
+ 		}
+ 	}
++	for (auto &contribution : contributions)
++	{
++		this->add_datas(std::move(contribution.value()), datas_recv);
++		contribution.reset();
++	}
+ }
+ 
+ 
+@@ -247,7 +262,8 @@
+ 	std::vector<char> &buffer_recv,
+ 	std::atomic_flag &lock_set_value,
+ 	Tdatas_recv &datas_recv,
+-	std::atomic<State_Recv> &state_recv) const
++	std::atomic<State_Recv> &state_recv,
++	std::optional<Tdatas_recv>* ordered_contribution) const
+ {
+ 	assert(state_recv == State_Recv::finish_recv);
+ 	state_recv = State_Recv::begin_iar;
+@@ -305,9 +321,14 @@
+ 
+ 				this->set_value_recv (std::move(key), std::move(value), datas_local);
+ 			}
+-			while (lock_set_value.test_and_set(std::memory_order_seq_cst)) std::this_thread::yield();
+-			this->add_datas (std::move(datas_local), datas_recv);
+-			lock_set_value.clear(std::memory_order_seq_cst);
++			if (ordered_contribution)
++				ordered_contribution->emplace(std::move(datas_local));
++			else
++			{
++				while (lock_set_value.test_and_set(std::memory_order_seq_cst)) std::this_thread::yield();
++				this->add_datas (std::move(datas_local), datas_recv);
++				lock_set_value.clear(std::memory_order_seq_cst);
++			}
+ 		}
+ 		else
+ 		{

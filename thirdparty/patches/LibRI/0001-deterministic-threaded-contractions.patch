@@ -1,0 +1,2878 @@
+Source: https://github.com/abacusmodeling/LibRI/archive/589f6f8c6df3916575a1ba41e840de919d40d345.tar.gz
+Give the managed CPU kernel fixed output ownership and ordered accumulation
+until the dependency can be updated to a release with the same capabilities.
+License: LGPL-3.0, same as upstream.
+Upstream submission: https://github.com/abacusmodeling/LibRI/pull/30
+This backport targets the pre-LRI_Gamma directory layout and data wrappers.
+
+--- a/include/RI/global/Tensor_Multiply-23.hpp
++++ b/include/RI/global/Tensor_Multiply-23.hpp
+@@ -16,11 +16,16 @@
+ {
+ 	// Txy(x0,y0,y1) = Tx(x0,a) * Ty(y0,y1,a)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x0y0y1_x0a_y0y1a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x0y0y1_x0a_y0y1a_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==2);
+ 		assert(Ty.shape.size()==3);
+-		Tensor<Tdata> Txy({Tx.shape[0], Ty.shape[0], Ty.shape[1]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[0], Ty.shape[0], Ty.shape[1]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'N', 'T',
+ 			Tx.shape[0],
+@@ -28,16 +33,28 @@
+ 			Tx.shape[1],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x0y0y1_x0a_y0y1a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x0y0y1_x0a_y0y1a_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x0,y1,y2) = Tx(x0,a) * Ty(a,y1,y2)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x0y1y2_x0a_ay1y2(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x0y1y2_x0a_ay1y2_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==2);
+ 		assert(Ty.shape.size()==3);
+-		Tensor<Tdata> Txy({Tx.shape[0], Ty.shape[1], Ty.shape[2]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[0], Ty.shape[1], Ty.shape[2]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'N', 'N',
+ 			Tx.shape[0],
+@@ -45,16 +62,28 @@
+ 			Tx.shape[1],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x0y1y2_x0a_ay1y2(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x0y1y2_x0a_ay1y2_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x1,y0,y1) = Tx(a,x1) * Ty(y0,y1,a)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x1y0y1_ax1_y0y1a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x1y0y1_ax1_y0y1a_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==2);
+ 		assert(Ty.shape.size()==3);
+-		Tensor<Tdata> Txy({Tx.shape[1], Ty.shape[0], Ty.shape[1]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[1], Ty.shape[0], Ty.shape[1]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'T', 'T',
+ 			Tx.shape[1],
+@@ -62,16 +91,28 @@
+ 			Tx.shape[0],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x1y0y1_ax1_y0y1a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x1y0y1_ax1_y0y1a_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x1,y1,y2) = Tx(a,x1) * Ty(a,y1,y2)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x1y1y2_ax1_ay1y2(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x1y1y2_ax1_ay1y2_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==2);
+ 		assert(Ty.shape.size()==3);
+-		Tensor<Tdata> Txy({Tx.shape[1], Ty.shape[1], Ty.shape[2]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[1], Ty.shape[1], Ty.shape[2]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'T', 'N',
+ 			Tx.shape[1],
+@@ -79,6 +120,13 @@
+ 			Tx.shape[0],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x1y1y2_ax1_ay1y2(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x1y1y2_ax1_ay1y2_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+--- a/include/RI/global/Tensor_Multiply-32.hpp
++++ b/include/RI/global/Tensor_Multiply-32.hpp
+@@ -16,11 +16,16 @@
+ {
+ 	// Txy(x0,x1,y0) = Tx(x0,x1,a) * Ty(y0,a)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x0x1y0_x0x1a_y0a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x0x1y0_x0x1a_y0a_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==3);
+ 		assert(Ty.shape.size()==2);
+-		Tensor<Tdata> Txy({Tx.shape[0], Tx.shape[1], Ty.shape[0]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[0], Tx.shape[1], Ty.shape[0]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'N', 'T',
+ 			Tx.shape[0] * Tx.shape[1],
+@@ -28,16 +33,28 @@
+ 			Tx.shape[2],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x0x1y0_x0x1a_y0a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x0x1y0_x0x1a_y0a_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x0,x1,y1) = Tx(x0,x1,a) * Ty(a,y1)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x0x1y1_x0x1a_ay1(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x0x1y1_x0x1a_ay1_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==3);
+ 		assert(Ty.shape.size()==2);
+-		Tensor<Tdata> Txy({Tx.shape[0], Tx.shape[1], Ty.shape[1]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[0], Tx.shape[1], Ty.shape[1]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'N', 'N',
+ 			Tx.shape[0] * Tx.shape[1],
+@@ -45,16 +62,28 @@
+ 			Tx.shape[2],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x0x1y1_x0x1a_ay1(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x0x1y1_x0x1a_ay1_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x1,x2,y0) = Tx(a,x1,x2) * Ty(y0,a)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x1x2y0_ax1x2_y0a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x1x2y0_ax1x2_y0a_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==3);
+ 		assert(Ty.shape.size()==2);
+-		Tensor<Tdata> Txy({Tx.shape[1], Tx.shape[2], Ty.shape[0]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[1], Tx.shape[2], Ty.shape[0]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'T', 'T',
+ 			Tx.shape[1] * Tx.shape[2],
+@@ -62,16 +91,28 @@
+ 			Tx.shape[0],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x1x2y0_ax1x2_y0a(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x1x2y0_ax1x2_y0a_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+ 	// Txy(x1,x2,y1) = Tx(a,x1,x2) * Ty(a,y1)
+ 	template<typename Tdata>
+-	Tensor<Tdata> x1x2y1_ax1x2_ay1(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	void x1x2y1_ax1x2_ay1_into(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty, Tensor<Tdata> &Txy)
+ 	{
+ 		assert(Tx.shape.size()==3);
+ 		assert(Ty.shape.size()==2);
+-		Tensor<Tdata> Txy({Tx.shape[1], Tx.shape[2], Ty.shape[1]});
++		assert(&Txy!=&Tx && &Txy!=&Ty);
++		const Shape_Vector shape{Tx.shape[1], Tx.shape[2], Ty.shape[1]};
++		if(Txy.data.use_count()!=1 || Txy.data->size()!=shape.get_shape_all())
++			Txy = Tensor<Tdata>(shape);
++		else
++			Txy.shape = shape;
+ 		Blas_Interface::gemm(
+ 			'T', 'N',
+ 			Tx.shape[1] * Tx.shape[2],
+@@ -79,6 +120,13 @@
+ 			Tx.shape[0],
+ 			Tdata(1.0), Tx.ptr(), Ty.ptr(),
+ 			Tdata(0.0), Txy.ptr());
++	}
++
++	template<typename Tdata>
++	Tensor<Tdata> x1x2y1_ax1x2_ay1(const Tensor<Tdata> &Tx, const Tensor<Tdata> &Ty)
++	{
++		Tensor<Tdata> Txy;
++		x1x2y1_ax1x2_ay1_into(Tx, Ty, Txy);
+ 		return Txy;
+ 	}
+ 
+--- a/include/RI/parallel/Parallel_LRI.h
++++ b/include/RI/parallel/Parallel_LRI.h
+@@ -4,6 +4,7 @@
+ // ===================
+ 
+ #pragma once
++#define LIBRI_HAS_CONTRACTION_THREADS 1
+ 
+ #include "../global/Tensor.h"
+ #include "../ri/Label.h"
+@@ -25,6 +26,9 @@
+ 	std::vector<TAC> a2;
+ 	std::vector<TAC> b01;
+ 	std::vector<TAC> b2;
++	// Empty for ordinary, unpartitioned and whole-atom tasks.
++	std::set<TAC> relative_b;
++	bool whole_outputs = false;
+ };
+ 
+ template<typename TA, typename Tcell, std::size_t Ndim, typename Tdata>
+@@ -32,6 +36,10 @@
+ class Parallel_LRI
+ {
+   public:
++	// Optional upper budget for the CPU loop3 team. Zero preserves
++	// the usual OpenMP setting. Set before the first contraction.
++	int contraction_threads = 0;
++
+ 	using TC = std::array<Tcell,Ndim>;
+ 	using TAC = std::pair<TA,TC>;
+ 	using Tatom_pos = std::array<double,Ndim>;		// tmp
+--- a/include/RI/parallel/Parallel_LRI_Equally_Weighted.h
++++ b/include/RI/parallel/Parallel_LRI_Equally_Weighted.h
+@@ -4,6 +4,7 @@
+ // ===================
+ 
+ #pragma once
++#define LIBRI_HAS_OUTPUT_ATOM_OWNERS 2
+ 
+ #include "Parallel_LRI_Equally.h"
+ 
+@@ -19,13 +20,18 @@
+ 	using Tatom_pos = std::array<double,Ndim>;		// tmp
+ 
+ 	Parallel_LRI_Equally_Weighted(
+-		const std::map<TA,std::size_t> &atoms_weight_in)
+-		: atoms_weight(atoms_weight_in){}
++		const std::map<TA,std::size_t> &atoms_weight_in,
++		const bool own_output_atoms_in = false,
++		const bool split_columns_in = false)
++		: atoms_weight(atoms_weight_in), own_output_atoms(own_output_atoms_in),
++		  split_columns(split_columns_in){}
+ 	// atoms_weight[iA] = the number of atomic orbitals of atom iA, used to balance the load
+ 	//                    across processes. Empty => balance the atom count instead.
+ 
+   public:	// private:
+ 	const std::map<TA,std::size_t> atoms_weight;
++	const bool own_output_atoms;
++	const bool split_columns;
+ 
+   public:	// private:
+ 	virtual void set_parallel_loop4(
+@@ -37,4 +43,4 @@
+ 
+ }
+ 
+-#include "Parallel_LRI_Equally_Weighted.hpp"
++#include "Parallel_LRI_Equally_Weighted.hpp"
+--- a/include/RI/parallel/Parallel_LRI_Equally_Weighted.hpp
++++ b/include/RI/parallel/Parallel_LRI_Equally_Weighted.hpp
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include "Parallel_LRI_Equally_Weighted.h"
++#include <numeric>
+ #include "../distribute/Distribute_Equally_Weighted.h"
+ 
+ namespace RI
+@@ -31,6 +32,78 @@
+ 	const std::vector<TA> &atoms_vec,
+ 	const std::set<Label::Aab_Aab> &labels)
+ {
++	if (own_output_atoms)
++	{
++		// Whole atom pairs avoid splitting intermediate contractions. When this
++		// cannot fill the communicator, partition the final relative cell too.
++		const std::size_t size = MPI_Wrapper::mpi_get_size(this->mpi_comm);
++		const std::size_t rank = MPI_Wrapper::mpi_get_rank(this->mpi_comm);
++		const auto all = Divide_Atoms::traversal_atom_period(atoms_vec, this->period);
++		const std::size_t count = atoms_vec.size();
++		const bool split_cell = count && all.size()>count &&
++			(size>count*count || (size>count && size%count) || (split_columns && size>1));
++		std::vector<TA> own_a;
++		std::vector<TAC> right, full_right;
++		if (split_cell)
++		{
++			// Symmetry can remove entire left-atom rows. Share the surviving
++			// rows across ranks by distributing the output columns instead.
++			const auto rows = split_columns ? 1 : std::gcd(count, size);
++			const auto cols = size / rows;
++			own_a = Divide_Atoms_Weighted::divide_atoms(rank/cols, rows, atoms_vec, this->atoms_weight);
++			// Prefer all cells of one B before moving to the next physical pair.
++			const auto cols_per_atom = std::gcd(count, cols);
++			const auto shards = cols / cols_per_atom;
++			const auto own_b = Divide_Atoms_Weighted::divide_atoms((rank%cols)/shards, cols_per_atom, atoms_vec, this->atoms_weight);
++			full_right = Divide_Atoms::traversal_atom_period(own_b, this->period);
++			for (std::size_t i=rank%shards; i<full_right.size(); i+=shards)
++				right.push_back(full_right[i]);
++			if (right.empty()) full_right.clear();
++		}
++		else
++		{
++			auto owners = Distribute_Equally_Weighted::distribute_atoms(
++				this->mpi_comm, atoms_vec, this->period, 2, false, this->atoms_weight);
++			own_a = std::move(owners.first);
++			right = std::move(owners.second.at(0));
++		}
++		const auto left = Divide_Atoms::traversal_atom_period(own_a, this->period);
++		for (const auto label : labels)
++		{
++			auto &axes = this->list_A[label];
++			axes.relative_b.clear();
++			axes.whole_outputs = true;
++			axes.a01 = atoms_vec;
++			axes.a2 = all;
++			axes.b01 = all;
++			axes.b2 = all;
++			switch (label)
++			{
++			case Label::Aab_Aab::a01b01_a01b01:
++				axes.a2 = left;
++				axes.b2 = split_cell ? full_right : right;
++				if (split_cell) axes.relative_b.insert(right.begin(),right.end());
++				break;
++			case Label::Aab_Aab::a01b01_a01b2:
++				axes.a2 = left;
++				axes.b01 = split_cell ? full_right : right;
++				if (split_cell) axes.relative_b.insert(right.begin(),right.end());
++				break;
++			case Label::Aab_Aab::a01b01_a2b01:
++				axes.a01 = own_a;
++				axes.b2 = right;
++				break;
++			case Label::Aab_Aab::a01b01_a2b2:
++			case Label::Aab_Aab::a01b2_a2b01:
++				axes.a01 = own_a;
++				axes.b01 = right;
++				break;
++			default:
++				throw std::invalid_argument("unknown loop3 label family");
++			}
++		}
++		return;
++	}
+ 	constexpr std::size_t num_index = 2;
+ 	const std::pair<std::vector<TA>, std::vector<std::vector<std::pair<TA,TC>>>>
+ 		atoms_split_list1 = Distribute_Equally_Weighted::distribute_atoms_periods(
+--- a/include/RI/physics/Exx.h
++++ b/include/RI/physics/Exx.h
+@@ -4,6 +4,8 @@
+ // ===================
+ 
+ #pragma once
++
++#define LIBRI_HAS_FIXED_EXX_BLOCKS 1
+ 
+ #include "Exx_Post_2D.h"
+ #include "../global/Global_Func-2.h"
+@@ -34,6 +36,11 @@
+ 		const std::map<TA,Tatom_pos> &atoms_pos_in,
+ 		const std::array<Tatom_pos,Ndim> &latvec_in,
+ 		const std::array<Tcell,Ndim> &period_in);
++
++	// Optional for CPU_fine_grained_lock. Set the same positive block count
++	// on all ranks after set_parallel and before distributing any tensors.
++	// The group count, not the number of MPI ranks, defines Hs summation.
++	void set_fixed_Hs_blocks(const std::size_t blocks);
+ 
+ 	void set_symmetry(
+ 		const bool flag_symmetry,
+@@ -126,6 +133,11 @@
+ 	std::map<TA,Tatom_pos> atoms_pos;
+ 	std::array<Tatom_pos,Ndim> latvec;
+ 	std::array<Tcell,Ndim> period;
++
++private:
++	std::size_t fixed_Hs_blocks = 0;
++	std::map<TAC,std::size_t> Hs_block_index;
++	void cal_Hs_blocks(const std::vector<Label::ab_ab> &labels);
+ };
+ 
+ }
+--- a/include/RI/physics/Exx.hpp
++++ b/include/RI/physics/Exx.hpp
+@@ -6,6 +6,11 @@
+ #pragma once
+ 
+ #include "Exx.h"
++#include "../distribute/Divide_Atoms.h"
++#include "../comm/mix/Communicate_Tensors_Map_Judge.h"
++#include "../global/MPI_Wrapper.h"
++#include "../ri/LRI_Cal_Aux.h"
++#include <stdexcept>
+ #include "../ri/Cell_Nearest.h"
+ #include "../ri/Label.h"
+ #include "../global/Map_Operator.h"
+@@ -23,6 +28,8 @@
+ 	const std::array<Tatom_pos,Ndim> &latvec_in,
+ 	const std::array<Tcell,Ndim> &period_in)
+ {
++	this->fixed_Hs_blocks = 0;
++	this->Hs_block_index.clear();
+ 	this->mpi_comm = mpi_comm_in;
+ 	this->atoms_pos = atoms_pos_in;
+ 	this->latvec = latvec_in;
+@@ -34,6 +41,75 @@
+ 	this->flag_finish.stru = true;
+ 	//if()
+ 		this->post_2D.set_parallel(this->mpi_comm, this->atoms_pos, this->period);
++}
++
++template<typename TA, typename Tcell, std::size_t Ndim, typename Tdata>
++void Exx<TA,Tcell,Ndim,Tdata>::set_fixed_Hs_blocks(const std::size_t blocks)
++{
++	if(!blocks || !this->flag_finish.stru || this->flag_finish.Cs || this->flag_finish.Vs
++		|| this->flag_finish.Ds || this->flag_finish.Ds_delta
++		|| this->lri.cal_mode != LRI_Cal_Mode::CPU_fine_grained_lock)
++		throw std::logic_error("fixed Hs blocks require a fresh fine-grained CPU layout");
++	this->fixed_Hs_blocks = blocks;
++	this->Hs_block_index.clear();
++	const std::size_t worker = MPI_Wrapper::mpi_get_rank(this->mpi_comm);
++	const std::size_t workers = MPI_Wrapper::mpi_get_size(this->mpi_comm);
++	// Distribute the outer translated index, never an inner contraction.
++	const auto atoms = Global_Func::map_key_to_vec(this->atoms_pos);
++	const auto all = Divide_Atoms::traversal_atom_period(atoms, this->period);
++	std::vector<TAC> local;
++	for(std::size_t i=0; i<all.size(); ++i)
++		if((i%this->fixed_Hs_blocks)%workers == worker)
++		{
++			local.push_back(all[i]);
++			this->Hs_block_index.emplace(all[i], i%blocks);
++		}
++	for(auto &[family, axes] : this->lri.parallel->list_A)
++	{
++		axes.a01 = atoms;
++		axes.a2 = axes.b01 = axes.b2 = all;
++		axes.relative_b.clear();
++		switch(family)
++		{
++			case Label::Aab_Aab::a01b01_a01b01: axes.a2 = local; break;
++			case Label::Aab_Aab::a01b01_a01b2:
++			case Label::Aab_Aab::a01b01_a2b01: axes.b01 = local; break;
++			case Label::Aab_Aab::a01b01_a2b2: axes.b2 = local; break;
++			default: throw std::logic_error("unsupported exchange index family");
++		}
++	}
++}
++
++// Reuse the normal post-processing exchange. Add the block number to the
++// key so the receiver retains each partial until it can sum in key order.
++// This is intended for small outputs with expensive repeated intermediates.
++template<typename TA, typename Tcell, std::size_t Ndim, typename Tdata>
++void Exx<TA,Tcell,Ndim,Tdata>::cal_Hs_blocks(const std::vector<Label::ab_ab> &labels)
++{
++	using Key = std::pair<TAC, std::size_t>;
++	const auto blocks = this->fixed_Hs_blocks;
++	const std::size_t size = MPI_Wrapper::mpi_get_size(this->mpi_comm);
++	typename LRI<TA,Tcell,Ndim,Tdata>::CellBlocks grouped;
++	grouped.index = this->Hs_block_index;
++	this->lri.cal_loop3_CPU_fine_grained_lock(labels, this->Hs, Tdata(1), &grouped);
++	std::map<TA,std::map<Key,Tensor<Tdata>>> partial;
++	for(auto &[block, result] : grouped.sums)
++		for(auto &[i, row] : result)
++			for(auto &[jr, mat] : row)
++				if(!mat.empty()) partial[i].emplace(Key{jr, block}, std::move(mat));
++	grouped.sums.clear();
++	if(size>1)
++	{
++		std::set<Key> wanted;
++		for(const auto &jr : this->post_2D.list_Ab)
++			for(std::size_t block=0; block<blocks; ++block)
++				wanted.emplace(jr, block);
++		partial = Communicate_Tensors_Map_Judge::comm_map2(
++			this->mpi_comm, partial, this->post_2D.list_Aa, wanted);
++	}
++	for(auto &[i, row] : partial)
++		for(auto &[key, mat] : row)
++			LRI_Cal_Aux::add_Ds(std::move(mat), this->Hs[i][key.first]);
+ }
+ 
+ template<typename TA, typename Tcell, std::size_t Ndim, typename Tdata>
+@@ -271,17 +347,20 @@
+ 
+ 	if(!this->flag_finish.Ds_delta)
+ 		this->Hs.clear();
+-	this->lri.cal_loop3(
+-		{Label::ab_ab::a0b0_a1b1,
+-		 Label::ab_ab::a0b0_a1b2,
+-		 Label::ab_ab::a0b0_a2b1,
+-		 Label::ab_ab::a0b0_a2b2},
+-		this->Hs);
+-
+-	//if()
+-		this->energy = this->post_2D.cal_energy(
+-			this->post_2D.saves["Ds_"+save_names_suffix[2]],
+-			this->post_2D.set_tensors_map2(this->Hs) );
++	const std::vector<Label::ab_ab> labels{
++		Label::ab_ab::a0b0_a1b1, Label::ab_ab::a0b0_a1b2,
++		Label::ab_ab::a0b0_a2b1, Label::ab_ab::a0b0_a2b2};
++	const auto &Ds = this->post_2D.saves["Ds_"+save_names_suffix[2]];
++	if(this->fixed_Hs_blocks)
++	{
++		this->cal_Hs_blocks(labels);
++		this->energy = this->post_2D.cal_energy(Ds, this->Hs);
++	}
++	else
++	{
++		this->lri.cal_loop3(labels, this->Hs);
++		this->energy = this->post_2D.cal_energy(Ds, this->post_2D.set_tensors_map2(this->Hs));
++	}
+ 
+ 	if(!this->flag_save_result.Hs)
+ 		this->Hs.clear();
+--- a/include/RI/ri/LRI-cal_loop3_CPU_fine_grained_lock.hpp
++++ b/include/RI/ri/LRI-cal_loop3_CPU_fine_grained_lock.hpp
+@@ -13,7 +13,7 @@
+ #include "../global/Tensor_Multiply.h"
+ 
+ #include <omp.h>
+-#ifdef __MKL_RI
++#if defined(__MKL_RI) || defined(LIBRI_LOCAL_MKL)
+ #include <mkl_service.h>
+ #endif
+ 
+@@ -24,7 +24,8 @@
+ void LRI<TA,Tcell,Ndim,Tdata>::cal_loop3_CPU_fine_grained_lock(
+ 	const std::vector<Label::ab_ab> &labels,
+ 	std::map<TA, std::map<TAC, Tensor<Tdata>>> &Ds_result,
+-	const Tdata fac_add_Ds)
++	const Tdata fac_add_Ds,
++	CellBlocks *blocks)
+ {
+ 	using namespace Array_Operator;
+ 
+@@ -34,23 +35,82 @@
+ 	std::map<TA, std::map<TAC, Tensor<Tdata>>> Ds_a_transpose, Ds_b_transpose;
+ 	std::tie(Ds_a_transpose, Ds_b_transpose) = tools.cal_Ds_transpose(labels);
+ 
+-  #ifdef __MKL_RI
+-	const std::size_t mkl_threads = mkl_get_max_threads();
+-	mkl_set_num_threads(1);
+-  #endif
+-
+-	std::map<TA, std::map<TAC, omp_lock_t>> lock_Ds_result_add_map = LRI_Cal_Aux::init_lock_result_fine_grained(labels, this->parallel->list_A, this->period, Ds_result);
+-
+-	#pragma omp parallel
++	const int requested = this->parallel->contraction_threads;
++	const int workers = requested>0 ? requested : omp_get_max_threads();
++
++	// Multiply independent physical tasks in parallel. Commit in iteration order so
++	// their grouping and additions are independent of thread count and timing.
++
++	// With only a few atoms an entire oxygen row, for example, can
++	// dominate one thread. Schedule the two outer axes together without
++	// a wait between labels. Keep only two-index results. A given slot
++	// belongs to one (label, outer, inner) triplet, never to a thread.
++	using Row = std::map<TAC,Tensor<Tdata>>;
++	constexpr std::size_t width = 4;
++	struct Contribution
+ 	{
+-		std::map<TA, std::map<TAC, Tensor<Tdata>>> Ds_result_thread;
+-
+-		for(const Label::ab_ab &label : labels)
++		TAC origin{};
++		Row values;
++	};
++	const auto few_pairs = [&] {
++		if(blocks || workers<2 || labels.size()>4) return false;
++		for(const auto length : this->period)
++			if(length!=1) return false;
++		for(const auto label : labels)
+ 		{
++			const auto &axes = this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label));
++			if(!axes.whole_outputs || axes.a01.size()>width || axes.a2.size()>width ||
++				axes.b01.size()>width || axes.b2.size()>width) return false;
++		}
++		// At most 32 MiB of queued values, excluding scratch. A slot has
++	// one result per remaining atom at most. Bound its two free axes
++	// independently of the size of the contracted (possibly auxiliary) one.
++	std::size_t largest[2][3]{};
++	for(int s=0; s<2; ++s)
++		for(const auto &row : data_wrapper(s==0 ? Label::ab::a : Label::ab::b).Ds_ab)
++			for(const auto &cell : row.second)
++			{
++				if(cell.second.shape.size()!=3) return false;
++				for(std::size_t k=0; k<3; ++k)
++				{
++					const std::size_t n = cell.second.shape[k];
++					if(n>1024) return false;
++					largest[s][k] = std::max(largest[s][k], n);
++				}
++			}
++	std::size_t bytes = 0;
++	for(const auto label : labels)
++	{
++		const auto &axes = this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label));
++		const std::size_t n = std::max({axes.a01.size(), axes.a2.size(), axes.b01.size(), axes.b2.size()});
++		bytes += n*n*n * largest[0][Label_Tools::get_unused_a(label)]
++			* largest[1][Label_Tools::get_unused_b(label)] * sizeof(Tdata);
++		if(bytes>32u*1024u*1024u) return false;
++	}
++	return true;
++	};
++	const bool queued = few_pairs();
++	std::vector<Contribution> slots(queued ? width*width*labels.size() : 0);
++
++	std::vector<Tensor<Tdata>> response_terms;
++	std::vector<Tensor<Tdata>> response_targets;
++	#pragma omp parallel num_threads(workers)
++	{
++		// Set and restore the local MKL preference on each worker, including
++		// the primary. A process-wide change can perturb concurrent callers.
++	  #ifdef __MKL_RI
++		const int old_mkl = mkl_set_num_threads_local(1);
++	  #elif defined(LIBRI_LOCAL_MKL)
++		const int old_mkl = requested>0 ? mkl_set_num_threads_local(1) : -1;
++	  #endif
++		for(std::size_t k=0; k<labels.size(); ++k)
++		{
++			const auto label = labels[k];
+ 			const std::vector<TA>  list_Aa01_Da = LRI_Cal_Aux::filter_list_map( this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).a01, data_wrapper(Label::ab::a).Ds_ab );
+ 			const std::vector<TAC> list_Ab01_Db = LRI_Cal_Aux::filter_list_map( this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).b01, data_wrapper(Label::ab::b).Ds_ab );
+ 			const std::vector<TAC> list_Aa2_Da  = LRI_Cal_Aux::filter_list_set( this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).a2,  data_wrapper(Label::ab::a).index_Ds_ab[0] );
+ 			const std::vector<TAC> list_Ab2_Db  = LRI_Cal_Aux::filter_list_set( this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).b2,  data_wrapper(Label::ab::b).index_Ds_ab[0] );
++			const auto &relative_b = this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).relative_b;
+ 			switch(label)
+ 			{
+ 
+@@ -58,6 +118,7 @@
+ 
+ 				case Label::ab_ab::a0b0_a1b1:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b0).Ds_ab ),
+@@ -71,57 +132,83 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TAC &Aa2 : list_Aa2)
+-					{
++					const auto compute_pair = [&](const TAC &Aa2, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa2,Ab01)) return;
++						// D_mul = D_a * D_a0b0 * D_a1b1
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_b
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab2.first,(Ab2.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Aa2,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TA &Aa01 : list_Aa01)
++								{
++									if(this->filter_atom->filter_for31(label,Aa2,Ab01,Aa01))	continue;
++									const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
++									if(D_a0b0.empty())	continue;
++									const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
++									if(D_a1b1.empty())	continue;
++
++									// a1a2b0 = a0a1a2 * a0b0
++									Tensor_Multiply::x1x2y1_ax1x2_ay1_into(D_a, D_a0b0, D_tmp1);
++									// a2b0b1 = a1a2b0 * a1b1
++									Tensor_Multiply::x1x2y1_ax1x2_ay1_into(D_tmp1, D_a1b1, D_tmp2);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// a2b2 = a2b0b1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa2.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa2 = list_Aa2[i];
++								if(this->filter_atom->filter_for1(label,Aa2)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Aa2;
++								compute_pair(Aa2, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ia2=0; ia2<list_Aa2.size(); ++ia2)
++					{
++						const TAC &Aa2 = list_Aa2[ia2];
+ 						if(this->filter_atom->filter_for1(label,Aa2))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa2,Ab01))	continue;
+-							// D_mul = D_a * D_a0b0 * D_a1b1
+-							Tensor<Tdata> D_mul;
+-							for(const TA &Aa01 : list_Aa01)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa2,Ab01,Aa01))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
+-								if(D_a0b0.empty())	continue;
+-								const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
+-								if(D_a1b1.empty())	continue;
+-
+-								// a1a2b0 = a0a1a2 * a0b0
+-								const Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_a, D_a0b0);
+-								// a2b0b1 = a1a2b0 * a1b1
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_tmp1, D_a1b1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa2,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								// a2b2 = a2b0b1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-							}
++							compute_pair(Aa2, Ab01, Ds_result_fixed);
+ 						} // end for Ab01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_translate(std::move(Ds_result_fixed), Aa2.second, this->period),
+-												Ds_result_thread[Aa2.first]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto translated = LRI_Cal_Aux::Ds_translate(std::move(Ds_result_fixed), Aa2.second, this->period);
++						#pragma omp ordered
++						{
++							if(!translated.empty())
++								LRI_Cal_Aux::add_Ds(std::move(translated), (blocks ? blocks->at(Aa2) : Ds_result)[Aa2.first], fac_add_Ds);
++						}
+ 					} // end for Ab2
+ 				} break; // end case a0b0_a1b1
+ 
+ 				case Label::ab_ab::a0b1_a1b0:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b1).Ds_ab ),
+@@ -135,52 +222,77 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TAC &Aa2 : list_Aa2)
+-					{
++					const auto compute_pair = [&](const TAC &Aa2, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa2,Ab01)) return;
++						// D_mul = D_a * D_a0b1 * D_a1b0
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_b
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab2.first,(Ab2.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Aa2,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TA &Aa01 : list_Aa01)
++								{
++									if(this->filter_atom->filter_for31(label,Aa2,Ab01,Aa01))	continue;
++									const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
++									if(D_a0b1.empty())	continue;
++									const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
++									if(D_a1b0.empty())	continue;
++
++									// a0a2b0 = a1a0a2 * a1b0
++									Tensor_Multiply::x1x2y1_ax1x2_ay1_into(D_a, D_a1b0, D_tmp1);
++									// a2b0b1 = a0a2b0 * a0b1
++									Tensor_Multiply::x1x2y1_ax1x2_ay1_into(D_tmp1, D_a0b1, D_tmp2);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// a2b2 = a2b0b1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa2.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa2 = list_Aa2[i];
++								if(this->filter_atom->filter_for1(label,Aa2)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Aa2;
++								compute_pair(Aa2, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ia2=0; ia2<list_Aa2.size(); ++ia2)
++					{
++						const TAC &Aa2 = list_Aa2[ia2];
+ 						if(this->filter_atom->filter_for1(label,Aa2))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa2,Ab01))	continue;
+-							// D_mul = D_a * D_a0b1 * D_a1b0
+-							Tensor<Tdata> D_mul;
+-							for(const TA &Aa01 : list_Aa01)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa2,Ab01,Aa01))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
+-								if(D_a0b1.empty())	continue;
+-								const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
+-								if(D_a1b0.empty())	continue;
+-
+-								// a0a2b0 = a1a0a2 * a1b0
+-								const Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_a, D_a1b0);
+-								// a2b0b1 = a0a2b0 * a0b1
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_tmp1, D_a0b1);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa2,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								// a2b2 = a2b0b1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-							}
++							compute_pair(Aa2, Ab01, Ds_result_fixed);
+ 						} // end for Ab01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_translate(std::move(Ds_result_fixed), Aa2.second, this->period),
+-												Ds_result_thread[Aa2.first]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto translated = LRI_Cal_Aux::Ds_translate(std::move(Ds_result_fixed), Aa2.second, this->period);
++						#pragma omp ordered
++						{
++							if(!translated.empty())
++								LRI_Cal_Aux::add_Ds(std::move(translated), (blocks ? blocks->at(Aa2) : Ds_result)[Aa2.first], fac_add_Ds);
++						}
+ 					} // end for Ab2
+ 				} break; // end case a0b1_a1b0
+ 
+@@ -188,6 +300,7 @@
+ 
+ 				case Label::ab_ab::a0b0_a1b2:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b0).Ds_ab ),
+@@ -201,57 +314,82 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
+ 
+-					for(const TAC &Ab01 : list_Ab01)
+-					{
++					const auto compute_pair = [&](const TAC &Ab01, const TA &Aa01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Ab01,Aa01)) return;
++						const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
++						if(D_a0b0.empty()) return;
++						// D_mul = D_b * D_a1b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a * D_a0b0
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab01.first,(Ab01.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Ab2 : list_Ab2)
++								{
++									if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
++									const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++									if(D_b.empty())	continue;
++									const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
++									if(D_a1b2.empty())	continue;
++
++									// b0b1a1 = b0b1b2 * a1b2
++									Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a1b2, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// b1a1a0 = b0b1a1 * a0b0
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1x2y0_ax1x2_y0a(D_mul, D_a0b0);
++							// a2b1 = a1a0a2 * b1a1a0
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Ab01.size(); ++i)
++							for(std::size_t j=0; j<list_Aa01.size(); ++j)
++							{
++								const auto &Ab01 = list_Ab01[i];
++								if(this->filter_atom->filter_for1(label,Ab01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Ab01;
++								compute_pair(Ab01, list_Aa01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
++					{
++						const TAC &Ab01 = list_Ab01[ib01];
+ 						if(this->filter_atom->filter_for1(label,Ab01))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						{
+ 							const TA &Aa01 = list_Aa01[ia01];
+-							if(this->filter_atom->filter_for2(label,Ab01,Aa01))	continue;
+-							const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
+-							if(D_a0b0.empty())	continue;
+-							// D_mul = D_b * D_a1b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
+-								if(D_a1b2.empty())	continue;
+-
+-								// b0b1a1 = b0b1b2 * a1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a1b2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a * D_a0b0
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								// b1a1a0 = b0b1a1 * a0b0
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y0_ax1x2_y0a(D_mul, D_a0b0);
+-								// a2b1 = a1a0a2 * b1a1a0
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_a, D_tmp2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
+-							}
++							compute_pair(Ab01, Aa01, Ds_result_fixed);
+ 						} // end for Aa01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period),
+-												Ds_result_thread);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto exchanged = LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period);
++						#pragma omp ordered
++						LRI_Cal_Aux::add_Ds(std::move(exchanged), blocks ? blocks->at(Ab01) : Ds_result, fac_add_Ds);
+ 					} // end for Ab01
+ 				} break; // end case a0b0_a1b2
+ 
+ 				case Label::ab_ab::a0b1_a1b2:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b1).Ds_ab ),
+@@ -265,57 +403,82 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
+ 
+-					for(const TAC &Ab01 : list_Ab01)
+-					{
++					const auto compute_pair = [&](const TAC &Ab01, const TA &Aa01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Ab01,Aa01)) return;
++						const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
++						if(D_a0b1.empty()) return;
++						// D_mul = D_b * D_a1b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a * D_a0b1
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab01.first,(Ab01.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Ab2 : list_Ab2)
++								{
++									if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
++									const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++									if(D_b.empty())	continue;
++									const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
++									if(D_a1b2.empty())	continue;
++
++									// a1b0b1 = a1b2 * b0b1b2
++									Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a1b2, D_b, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// a0a1b0 = a0b1 * a1b0b1
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a0b1, D_mul);
++							// a2b0 = a0a1a2 * a0a1b0
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Ab01.size(); ++i)
++							for(std::size_t j=0; j<list_Aa01.size(); ++j)
++							{
++								const auto &Ab01 = list_Ab01[i];
++								if(this->filter_atom->filter_for1(label,Ab01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Ab01;
++								compute_pair(Ab01, list_Aa01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
++					{
++						const TAC &Ab01 = list_Ab01[ib01];
+ 						if(this->filter_atom->filter_for1(label,Ab01))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						{
+ 							const TA &Aa01 = list_Aa01[ia01];
+-							if(this->filter_atom->filter_for2(label,Ab01,Aa01))	continue;
+-							const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
+-							if(D_a0b1.empty())	continue;
+-							// D_mul = D_b * D_a1b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b2 = tools.get_Ds_ab(Label::ab::a1b2, Aa01, Ab2);
+-								if(D_a1b2.empty())	continue;
+-
+-								// a1b0b1 = a1b2 * b0b1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a1b2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a * D_a0b1
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								// a0a1b0 = a0b1 * a1b0b1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a0b1, D_mul);
+-								// a2b0 = a0a1a2 * a0a1b0
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_a, D_tmp2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
+-							}
++							compute_pair(Ab01, Aa01, Ds_result_fixed);
+ 						} // end for Aa01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period),
+-												Ds_result_thread);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto exchanged = LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period);
++						#pragma omp ordered
++						LRI_Cal_Aux::add_Ds(std::move(exchanged), blocks ? blocks->at(Ab01) : Ds_result, fac_add_Ds);
+ 					} // end for Ab01
+ 				} break; // end case a0b1_a1b2
+ 
+ 				case Label::ab_ab::a0b2_a1b0:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b0).Ds_ab ),
+@@ -329,57 +492,82 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
+ 
+-					for(const TAC &Ab01 : list_Ab01)
+-					{
++					const auto compute_pair = [&](const TAC &Ab01, const TA &Aa01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Ab01,Aa01)) return;
++						const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
++						if(D_a1b0.empty()) return;
++						// D_mul = D_b * D_a0b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a * D_a1b0
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab01.first,(Ab01.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Ab2 : list_Ab2)
++								{
++									if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
++									const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++									if(D_b.empty())	continue;
++									const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
++									if(D_a0b2.empty())	continue;
++
++									// b0b1a0 = b0b1b2 * a0b2
++									Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a0b2, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// b1a0a1 = b0b1a0 * a1b0
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1x2y0_ax1x2_y0a(D_mul, D_a1b0);
++							// a2b1 = a0a1a2 * b1a0a1
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Ab01.size(); ++i)
++							for(std::size_t j=0; j<list_Aa01.size(); ++j)
++							{
++								const auto &Ab01 = list_Ab01[i];
++								if(this->filter_atom->filter_for1(label,Ab01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Ab01;
++								compute_pair(Ab01, list_Aa01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
++					{
++						const TAC &Ab01 = list_Ab01[ib01];
+ 						if(this->filter_atom->filter_for1(label,Ab01))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						{
+ 							const TA &Aa01 = list_Aa01[ia01];
+-							if(this->filter_atom->filter_for2(label,Ab01,Aa01))	continue;
+-							const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
+-							if(D_a1b0.empty())	continue;
+-							// D_mul = D_b * D_a0b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
+-								if(D_a0b2.empty())	continue;
+-
+-								// b0b1a0 = b0b1b2 * a0b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a0b2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a * D_a1b0
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								// b1a0a1 = b0b1a0 * a1b0
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y0_ax1x2_y0a(D_mul, D_a1b0);
+-								// a2b1 = a0a1a2 * b1a0a1
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_a, D_tmp2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
+-							}
++							compute_pair(Ab01, Aa01, Ds_result_fixed);
+ 						} // end for Aa01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period),
+-												Ds_result_thread);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto exchanged = LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period);
++						#pragma omp ordered
++						LRI_Cal_Aux::add_Ds(std::move(exchanged), blocks ? blocks->at(Ab01) : Ds_result, fac_add_Ds);
+ 					} // end for Ab01
+ 				} break; // end case a0b2_a1b0
+ 
+ 				case Label::ab_ab::a0b2_a1b1:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map( LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b1).Ds_ab ),
+@@ -393,52 +581,76 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
+ 
+-					for(const TAC &Ab01 : list_Ab01)
+-					{
++					const auto compute_pair = [&](const TAC &Ab01, const TA &Aa01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Ab01,Aa01)) return;
++						const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
++						if(D_a1b1.empty()) return;
++						// D_mul = D_b * D_a0b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a * D_a1b1
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Aa2 : list_Aa2)
++						{
++							if(!relative_b.empty() && !relative_b.count({Ab01.first,(Ab01.second-Aa2.second)%this->period}))	continue;
++							if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
++							const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++							if(D_a.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Ab2 : list_Ab2)
++								{
++									if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
++									const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++									if(D_b.empty())	continue;
++									const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
++									if(D_a0b2.empty())	continue;
++
++									// a0b0b1 = a0b2 * b0b1b2
++									Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a0b2, D_b, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++							// a1a0b0 = a1b1 * a0b0b1
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a1b1, D_mul);
++							// a2b0 = a1a0a2 * a1a0b0
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_a, D_tmp2);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Ab01.size(); ++i)
++							for(std::size_t j=0; j<list_Aa01.size(); ++j)
++							{
++								const auto &Ab01 = list_Ab01[i];
++								if(this->filter_atom->filter_for1(label,Ab01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = Ab01;
++								compute_pair(Ab01, list_Aa01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for ordered schedule(static,1)
++					for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
++					{
++						const TAC &Ab01 = list_Ab01[ib01];
+ 						if(this->filter_atom->filter_for1(label,Ab01))	continue;
+ 						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+ 
+-						#pragma omp for schedule(dynamic) nowait
+ 						for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						{
+ 							const TA &Aa01 = list_Aa01[ia01];
+-							if(this->filter_atom->filter_for2(label,Ab01,Aa01))	continue;
+-							const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
+-							if(D_a1b1.empty())	continue;
+-							// D_mul = D_b * D_a0b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Ab01,Aa01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b2 = tools.get_Ds_ab(Label::ab::a0b2, Aa01, Ab2);
+-								if(D_a0b2.empty())	continue;
+-
+-								// a0b0b1 = a0b2 * b0b1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a0b2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a * D_a1b1
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Ab01,Aa01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								// a1a0b0 = a1b1 * a0b0b1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a1b1, D_mul);
+-								// a2b0 = a1a0a2 * a1a0b0
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_a, D_tmp2);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Aa2]);
+-							}
++							compute_pair(Ab01, Aa01, Ds_result_fixed);
+ 						} // end for Aa01
+ 
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period),
+-												Ds_result_thread);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++						auto exchanged = LRI_Cal_Aux::Ds_exchange(std::move(Ds_result_fixed), Ab01, this->period);
++						#pragma omp ordered
++						LRI_Cal_Aux::add_Ds(std::move(exchanged), blocks ? blocks->at(Ab01) : Ds_result, fac_add_Ds);
+ 					} // end for Ab01
+ 				} break; // end case a0b2_a1b1
+ 
+@@ -446,6 +658,7 @@
+ 
+ 				case Label::ab_ab::a0b0_a2b1:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b0).Ds_ab );
+@@ -459,59 +672,81 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
++						const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
++						if(D_a0b0.empty()) return;
++						// D_mul = D_a * D_a2b1
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a0b0 * D_b
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
++									const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
++									if(D_a2b1.empty())	continue;
++
++									// b1a1a0 = a2b1 * a1a0a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b0b1a1 = a0b0 * b1a1a0
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a0b0, D_mul);
++							// a1b2 = b0b1a1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
+-							if(D_a0b0.empty())	continue;
+-							// D_mul = D_a * D_a2b1
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+-								if(D_a2b1.empty())	continue;
+-
+-								// b1a1a0 = a2b1 * a1a0a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a0b0 * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-
+-								// b0b1a1 = a0b0 * b1a1a0
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a0b0, D_mul);
+-								// a1b2 = b0b1a1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab01, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b0_a2b1
+ 
+ 				case Label::ab_ab::a0b1_a2b0:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b1).Ds_ab );
+@@ -525,59 +760,81 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
++						const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
++						if(D_a0b1.empty()) return;
++						// D_mul = D_a * D_a2b0
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a0b1 * D_b
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
++									const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
++									if(D_a2b0.empty())	continue;
++
++									// a0a1b0 = a0a1a2 * a2b0
++									Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// a1b0b1 = a0a1b0 * a0b1
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_mul, D_a0b1);
++							// a1b2 = a1b0b1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
+-							if(D_a0b1.empty())	continue;
+-							// D_mul = D_a * D_a2b0
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+-								if(D_a2b0.empty())	continue;
+-
+-								// a0a1b0 = a0a1a2 * a2b0
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a0b1 * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-
+-								// a1b0b1 = a0a1b0 * a0b1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_mul, D_a0b1);
+-								// a1b2 = a1b0b1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab01, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b1_a2b0
+ 
+ 				case Label::ab_ab::a1b0_a2b1:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b0).Ds_ab );
+@@ -591,59 +848,81 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
++						const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
++						if(D_a1b0.empty()) return;
++						// D_mul = D_a * D_a2b1
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a1b0 * D_b
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
++									const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
++									if(D_a2b1.empty())	continue;
++
++									// b1a0a1 = a2b1 * a0a1a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b0b1a0 = a1b0 * b1a0a1
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a1b0, D_mul);
++							// a0b2 = b0b1a0 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
+-							if(D_a1b0.empty())	continue;
+-							// D_mul = D_a * D_a2b1
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+-								if(D_a2b1.empty())	continue;
+-
+-								// b1a0a1 = a2b1 * a0a1a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a1b0 * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-
+-								// b0b1a0 = a1b0 * b1a0a1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a1b0, D_mul);
+-								// a0b2 = b0b1a0 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y2_abx2_aby2(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab01, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b0_a2b1
+ 
+ 				case Label::ab_ab::a1b1_a2b0:
+ 				{
++					Tensor<Tdata> D_tmp1;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b1).Ds_ab );
+@@ -657,61 +936,83 @@
+ 					const std::vector<TAC> &list_Ab2 =
+ 						list_Ab2_Db;
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab01, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab01)) return;
++						const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
++						if(D_a1b1.empty()) return;
++						// D_mul = D_a * D_a2b0
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a1b1 * D_b
++						Tensor<Tdata> D_tmp2;
++						for(const TAC &Ab2 : list_Ab2)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
++									const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
++									if(D_a2b0.empty())	continue;
++
++									// a1a0b0 = a1a0a2 * a2b0
++									Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// a0b0b1 = a1a0b0 * a1b1
++							if(D_tmp2.empty())
++								D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_mul, D_a1b1);
++							// a0b2 = a0b0b1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab01.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab01[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+-							const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
+-							if(D_a1b1.empty())	continue;
+-							// D_mul = D_a * D_a2b0
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab01,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+-								if(D_a2b0.empty())	continue;
+-
+-								// a1a0b0 = a1a0a2 * a2b0
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a1b1 * D_b
+-							for(const TAC &Ab2 : list_Ab2)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab01,Ab2))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-
+-								// a0b0b1 = a1a0b0 * a1b1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1x2y1_ax1x2_ay1(D_mul, D_a1b1);
+-								// a0b2 = a0b0b1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x0y2_x0ab_aby2(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab2]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab01, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab01) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b1_a2b0
+ 
+ 			  // Aab_Aab::a01b01_a2b2
+ 
+ 				case Label::ab_ab::a0b0_a2b2:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b0).Ds_ab );
+@@ -725,59 +1026,79 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
++						// D_mul = D_a * D_a2b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a0b0 * D_b
++						for(const TAC &Ab01 : list_Ab01)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++							const Tensor<Tdata> &D_b = Global_Func::find(Ds_b_transpose, Ab01.first, TAC{Ab2.first, (Ab2.second-Ab01.second)%this->period});
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
++							if(D_a0b0.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
++									const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
++									if(D_a2b2.empty())	continue;
++
++									// b2a1a0 = a2b2 * a1a0a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b2, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b0b2a1 = a0b0 * b2a1a0
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a0b0, D_mul, D_tmp2);
++							// a1b1 = b0b2a1 * b1b0b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab2.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab2[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab2 = list_Ab2[ib2];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
+-							// D_mul = D_a * D_a2b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
+-								if(D_a2b2.empty())	continue;
+-
+-								// b2a1a0 = a2b2 * a1a0a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b2, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a0b0 * D_b
+-							for(const TAC &Ab01 : list_Ab01)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
+-								const Tensor<Tdata> &D_b = Global_Func::find(Ds_b_transpose, Ab01.first, TAC{Ab2.first, (Ab2.second-Ab01.second)%this->period});
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b0 = tools.get_Ds_ab(Label::ab::a0b0, Aa01, Ab01);
+-								if(D_a0b0.empty())	continue;
+-
+-								// b0b2a1 = a0b0 * b2a1a0
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a0b0, D_mul);
+-								// a1b1 = b0b2a1 * b1b0b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab2, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b0_a2b2
+ 
+ 				case Label::ab_ab::a0b1_a2b2:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b1).Ds_ab );
+@@ -791,59 +1112,79 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
++						// D_mul = D_a * D_a2b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a0b1 * D_b
++						for(const TAC &Ab01 : list_Ab01)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
++							if(D_a0b1.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
++									const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
++									if(D_a2b2.empty())	continue;
++
++									// b2a1a0 = a2b2 * a1a0a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b2, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b1b2a1 = a0b1 * a2a1a0
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a0b1, D_mul, D_tmp2);
++							// a1b0 = b1b2a1 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab2.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab2[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab2 = list_Ab2[ib2];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
+-							// D_mul = D_a * D_a2b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = Global_Func::find(Ds_a_transpose, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
+-								if(D_a2b2.empty())	continue;
+-
+-								// b2a1a0 = a2b2 * a1a0a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b2, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a0b1 * D_b
+-							for(const TAC &Ab01 : list_Ab01)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a0b1 = tools.get_Ds_ab(Label::ab::a0b1, Aa01, Ab01);
+-								if(D_a0b1.empty())	continue;
+-
+-								// b1b2a1 = a0b1 * a2a1a0
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a0b1, D_mul);
+-								// a1b0 = b1b2a1 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab2, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b1_a2b2
+ 
+ 				case Label::ab_ab::a1b0_a2b2:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b0).Ds_ab );
+@@ -857,59 +1198,79 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
++						// D_mul = D_a * D_a2b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a1b0 * D_b
++						for(const TAC &Ab01 : list_Ab01)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++							const Tensor<Tdata> &D_b = Global_Func::find(Ds_b_transpose, Ab01.first, TAC{Ab2.first, (Ab2.second-Ab01.second)%this->period});
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
++							if(D_a1b0.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
++									const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
++									if(D_a2b2.empty())	continue;
++
++									// b2a0a1 = a2b2 * a0a1a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b2, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b0b2a0 = a1b0 * b2a0a1
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a1b0, D_mul, D_tmp2);
++							// a0b1 = b0b2a0 * b1b0b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab2.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab2[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab2 = list_Ab2[ib2];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
+-							// D_mul = D_a * D_a2b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
+-								if(D_a2b2.empty())	continue;
+-
+-								// b2a0a1 = a2b2 * a0a1a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b2, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a1b0 * D_b
+-							for(const TAC &Ab01 : list_Ab01)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
+-								const Tensor<Tdata> &D_b = Global_Func::find(Ds_b_transpose, Ab01.first, TAC{Ab2.first, (Ab2.second-Ab01.second)%this->period});
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b0 = tools.get_Ds_ab(Label::ab::a1b0, Aa01, Ab01);
+-								if(D_a1b0.empty())	continue;
+-
+-								// b0b2a0 = a1b0 * b2a0a1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a1b0, D_mul);
+-								// a0b1 = b0b2a0 * b1b0b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab2, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b0_a2b2
+ 
+ 				case Label::ab_ab::a1b1_a2b2:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b1).Ds_ab );
+@@ -923,61 +1284,169 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a2b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						std::map<TAC,Tensor<Tdata>> Ds_result_fixed;
+-
+-						#pragma omp for schedule(dynamic) nowait
++
++					// The response has many independent output cells per left atom.
++					// Compute a bounded batch of shared intermediates. Parallelize the
++					// second pass over outputs, summing the batch in Ab2 order.
++					const std::size_t threads = omp_get_num_threads();
++					if(threads>=3 && list_Ab01.size()>=2*threads && list_Ab2.size()>=threads
++						&& this->parallel->list_A.at(Label_Tools::to_Aab_Aab(label)).whole_outputs)
++					{
++						const std::size_t batch = threads;
++						for(const TA &Aa01 : list_Aa01)
++						{
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
++							#pragma omp single
++							{
++								response_terms.resize(batch);
++								response_targets.resize(list_Ab01.size());
++								auto row = Ds_result.find(Aa01);
++								if(row!=Ds_result.end())
++									for(std::size_t j=0; j<list_Ab01.size(); ++j)
++									{
++										auto it = row->second.find(list_Ab01[j]);
++										if(it!=row->second.end()) response_targets[j] = std::move(it->second);
++									}
++							}
++							for(std::size_t start=0; start<list_Ab2.size(); start+=batch)
++							{
++								const auto count = std::min(batch, list_Ab2.size()-start);
++								#pragma omp for schedule(static,1)
++								for(std::size_t pos=0; pos<count; ++pos)
++								{
++									auto &D_mul = response_terms[pos];
++									D_mul = Tensor<Tdata>();
++									const TAC &Ab2 = list_Ab2[start+pos];
++									if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
++									bool used = false;
++									for(const TAC &Ab01 : list_Ab01)
++									{
++										if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++										if(tools.get_Ds_ab(Label::ab::b, Ab01, Ab2).empty())	continue;
++										if(tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01).empty())	continue;
++										used = true;
++										break;
++									}
++									if(!used)	continue;
++									for(const TAC &Aa2 : list_Aa2)
++									{
++										if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
++										const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++										if(D_a.empty())	continue;
++										const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
++										if(D_a2b2.empty())	continue;
++										Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b2, D_a, D_tmp1);
++										LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++									}
++								}
++								#pragma omp for schedule(static,1)
++								for(std::size_t j=0; j<list_Ab01.size(); ++j)
++								{
++									const TAC &Ab01 = list_Ab01[j];
++									const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
++									if(D_a1b1.empty())	continue;
++									for(std::size_t pos=0; pos<count; ++pos)
++									{
++										const auto &D_mul = response_terms[pos];
++										if(D_mul.empty())	continue;
++										const TAC &Ab2 = list_Ab2[start+pos];
++										if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++										const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++										if(D_b.empty())	continue;
++										Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a1b1, D_mul, D_tmp2);
++										Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
++										LRI_Cal_Aux::add_Ds(std::move(D_tmp3), response_targets[j], fac_add_Ds);
++									}
++								}
++							}
++							#pragma omp single
++							{
++								// Keep the map sparse when all contributions were screened out.
++								for(std::size_t j=0; j<list_Ab01.size(); ++j)
++									if(!response_targets[j].empty())
++										Ds_result[Aa01][list_Ab01[j]] = std::move(response_targets[j]);
++								response_targets.clear();
++							}
++						}
++						#pragma omp single
++						{ response_terms.clear(); }
++						break;
++					}
++					const auto compute_pair = [&](const TA &Aa01, const TAC &Ab2, Row &Ds_result_fixed) {
++						if(this->filter_atom->filter_for2(label,Aa01,Ab2)) return;
++						// D_mul = D_a * D_a2b2
++						// Build only if a retained output uses this intermediate.
++						Tensor<Tdata> D_mul;
++
++						// D_result = D_mul * D_a1b1 * D_b
++						for(const TAC &Ab01 : list_Ab01)
++						{
++							if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
++							const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
++							if(D_b.empty())	continue;
++							const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
++							if(D_a1b1.empty())	continue;
++							if(D_mul.empty())
++							{
++								for(const TAC &Aa2 : list_Aa2)
++								{
++									if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
++									const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
++									if(D_a.empty())	continue;
++									const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
++									if(D_a2b2.empty())	continue;
++
++									// b2a0a1 = a2b2 * a0a1a2
++									Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b2, D_a, D_tmp1);
++									LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
++								}
++								if(D_mul.empty())	break;
++							}
++
++							// b1b2a0 = a1b1 * b2a0a1
++							Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a1b1, D_mul, D_tmp2);
++							// a0b0 = b1b2a0 * b0b1b2
++							Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
++							LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
++						}
++					};
++					if(queued)
++					{
++						#pragma omp for collapse(2) schedule(dynamic,1) nowait
++						for(std::size_t i=0; i<list_Aa01.size(); ++i)
++							for(std::size_t j=0; j<list_Ab2.size(); ++j)
++							{
++								const auto &Aa01 = list_Aa01[i];
++								if(this->filter_atom->filter_for1(label,Aa01)) continue;
++								auto &entry = slots[(k*width+i)*width+j];
++								entry.origin = TAC{Aa01,{}};
++								compute_pair(Aa01, list_Ab2[j], entry.values);
++							}
++						break;
++					}
++					#pragma omp for collapse(2) ordered schedule(static,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib2=0; ib2<list_Ab2.size(); ++ib2)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab2 = list_Ab2[ib2];
+-							if(this->filter_atom->filter_for2(label,Aa01,Ab2))	continue;
+-							// D_mul = D_a * D_a2b2
+-							Tensor<Tdata> D_mul;
+-							for(const TAC &Aa2 : list_Aa2)
+-							{
+-								if(this->filter_atom->filter_for31(label,Aa01,Ab2,Aa2))	continue;
+-								const Tensor<Tdata> &D_a = tools.get_Ds_ab(Label::ab::a, Aa01, Aa2);
+-								if(D_a.empty())	continue;
+-								const Tensor<Tdata> &D_a2b2 = tools.get_Ds_ab(Label::ab::a2b2, Aa2, Ab2);
+-								if(D_a2b2.empty())	continue;
+-
+-								// b2a0a1 = a2b2 * a0a1a2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b2, D_a);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul);
+-							}
+-							if(D_mul.empty())	continue;
+-
+-							// D_result = D_mul * D_a1b1 * D_b
+-							for(const TAC &Ab01 : list_Ab01)
+-							{
+-								if(this->filter_atom->filter_for32(label,Aa01,Ab2,Ab01))	continue;
+-								const Tensor<Tdata> &D_b = tools.get_Ds_ab(Label::ab::b, Ab01, Ab2);
+-								if(D_b.empty())	continue;
+-								const Tensor<Tdata> &D_a1b1 = tools.get_Ds_ab(Label::ab::a1b1, Aa01, Ab01);
+-								if(D_a1b1.empty())	continue;
+-
+-								// b1b2a0 = a1b1 * b2a0a1
+-								const Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a1b1, D_mul);
+-								// a0b0 = b1b2a0 * b0b1b2
+-								Tensor<Tdata> D_tmp3 = Tensor_Multiply::x2y0_abx2_y0ab(D_tmp2, D_b);
+-								LRI_Cal_Aux::add_Ds(std::move(D_tmp3), Ds_result_fixed[Ab01]);
+-								LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_fixed, Ds_result.at(Aa01), lock_Ds_result_add_map.at(Aa01), fac_add_Ds);
+-							}
+-						} // end for Ab01
+-
+-						if(!Ds_result_fixed.empty())
+-							LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed),
+-												Ds_result_thread[Aa01]);
+-						LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-					} // end for Aa01
++							Row Ds_result_fixed;
++							compute_pair(Aa01, Ab2, Ds_result_fixed);
++							if(Ds_result_fixed.empty()) continue;
++							#pragma omp ordered
++							{
++								if(!Ds_result_fixed.empty())
++									LRI_Cal_Aux::add_Ds(std::move(Ds_result_fixed), (blocks ? blocks->at(Ab2) : Ds_result)[Aa01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b1_a2b2
+ 
+ 			  // Aab_Aab::a01b2_a2b01
+ 
+ 				case Label::ab_ab::a1b2_a2b1:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b2).Ds_ab );
+@@ -991,12 +1460,12 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						#pragma omp for schedule(dynamic) nowait
++					#pragma omp for collapse(2) schedule(dynamic,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+ 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+ 							// D_mul1 = D_b * D_a1b2
+@@ -1010,7 +1479,7 @@
+ 								if(D_a1b2.empty())	continue;
+ 
+ 								// b0b1a1 = b0b1b2 * a1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a1b2);
++								Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a1b2, D_tmp1);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+ 							}
+ 							if(D_mul1.empty())	continue;
+@@ -1025,7 +1494,7 @@
+ 								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+ 								if(D_a2b1.empty())	continue;
+ 								// b1a1a0 = a2b1 * a1a0a2
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
++								Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+ 							}
+ 							if(D_mul2.empty())	continue;
+@@ -1033,15 +1502,23 @@
+ 							// D_result = D_mul2 * D_mul1
+ 							// a0b0 = b1a1a0 * b0b1a1
+ 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
+-							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
+-												Ds_result_thread[Aa01][Ab01]);
+-							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-						} // end for Ab01
+-					} // end for Aa01
++							if(queued)
++							{
++								auto &entry = slots[(k*width+ia01)*width+ib01];
++								entry.origin.first = Aa01;
++								entry.values.emplace(Ab01, std::move(D_mul3));
++							}
++							else
++							{
++								#pragma omp critical(libri_unique_output_insert)
++								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b2_a2b1
+ 
+ 				case Label::ab_ab::a0b2_a2b0:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b2).Ds_ab );
+@@ -1055,12 +1532,12 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						#pragma omp for schedule(dynamic) nowait
++					#pragma omp for collapse(2) schedule(dynamic,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+ 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+ 							// D_mul1 = D_b * D_a0b2
+@@ -1074,7 +1551,7 @@
+ 								if(D_a0b2.empty())	continue;
+ 
+ 								// a0b0b1 = a0b2 * b0b1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a0b2, D_b);
++								Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a0b2, D_b, D_tmp1);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+ 							}
+ 							if(D_mul1.empty())	continue;
+@@ -1089,7 +1566,7 @@
+ 								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+ 								if(D_a2b0.empty())	continue;
+ 								// a1a0b0 = a1a0a2 * a2b0
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
++								Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+ 							}
+ 							if(D_mul2.empty())	continue;
+@@ -1097,15 +1574,23 @@
+ 							// D_result = D_mul2 * D_mul1
+ 							// b1a1 = a1a0b0 * a0b0b1
+ 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
+-							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
+-												Ds_result_thread[Aa01][Ab01]);
+-							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-						} // end for Ab01
+-					} // end for Aa01
++							if(queued)
++							{
++								auto &entry = slots[(k*width+ia01)*width+ib01];
++								entry.origin.first = Aa01;
++								entry.values.emplace(Ab01, std::move(D_mul3));
++							}
++							else
++							{
++								#pragma omp critical(libri_unique_output_insert)
++								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b2_a2b0
+ 
+ 				case Label::ab_ab::a0b2_a2b1:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a0b2).Ds_ab );
+@@ -1119,12 +1604,12 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a0b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						#pragma omp for schedule(dynamic) nowait
++					#pragma omp for collapse(2) schedule(dynamic,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+ 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+ 							// D_mul1 = D_b * D_a0b2
+@@ -1138,7 +1623,7 @@
+ 								if(D_a0b2.empty())	continue;
+ 
+ 								// b0b1a0 = b0b1b2 * a0b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0x1y0_x0x1a_y0a(D_b, D_a0b2);
++								Tensor_Multiply::x0x1y0_x0x1a_y0a_into(D_b, D_a0b2, D_tmp1);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+ 							}
+ 							if(D_mul1.empty())	continue;
+@@ -1153,7 +1638,7 @@
+ 								const Tensor<Tdata> &D_a2b1 = tools.get_Ds_ab(Label::ab::a2b1, Aa2, Ab01);
+ 								if(D_a2b1.empty())	continue;
+ 								// b1a0a1 = a2b1 * a0a1a2
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x1y0y1_ax1_y0y1a(D_a2b1, D_a);
++								Tensor_Multiply::x1y0y1_ax1_y0y1a_into(D_a2b1, D_a, D_tmp2);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+ 							}
+ 							if(D_mul2.empty())	continue;
+@@ -1161,15 +1646,23 @@
+ 							// D_result = D_mul2 * D_mul1
+ 							// a1b0 = b1a0a1 * b0b1a0
+ 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x2y0_abx2_y0ab(D_mul2, D_mul1);
+-							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
+-												Ds_result_thread[Aa01][Ab01]);
+-							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-						} // end for Ab01
+-					} // end for Aa01
++							if(queued)
++							{
++								auto &entry = slots[(k*width+ia01)*width+ib01];
++								entry.origin.first = Aa01;
++								entry.values.emplace(Ab01, std::move(D_mul3));
++							}
++							else
++							{
++								#pragma omp critical(libri_unique_output_insert)
++								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a0b2_a2b1
+ 
+ 				case Label::ab_ab::a1b2_a2b0:
+ 				{
++					Tensor<Tdata> D_tmp1, D_tmp2;
+ 					const std::vector<TA >  list_Aa01 = LRI_Cal_Aux::filter_list_map(
+ 						list_Aa01_Da,
+ 						data_wrapper(Label::ab::a1b2).Ds_ab );
+@@ -1183,12 +1676,12 @@
+ 						list_Ab2_Db,
+ 						data_wrapper(Label::ab::a1b2).index_Ds_ab[0]);
+ 
+-					for(const TA &Aa01 : list_Aa01)
+-					{
+-						if(this->filter_atom->filter_for1(label,Aa01))	continue;
+-						#pragma omp for schedule(dynamic) nowait
++					#pragma omp for collapse(2) schedule(dynamic,1)
++					for(std::size_t ia01=0; ia01<list_Aa01.size(); ++ia01)
+ 						for(std::size_t ib01=0; ib01<list_Ab01.size(); ++ib01)
+ 						{
++							const TA &Aa01 = list_Aa01[ia01];
++							if(this->filter_atom->filter_for1(label,Aa01))	continue;
+ 							const TAC &Ab01 = list_Ab01[ib01];
+ 							if(this->filter_atom->filter_for2(label,Aa01,Ab01))	continue;
+ 							// D_mul1 = D_b * D_a1b2
+@@ -1202,7 +1695,7 @@
+ 								if(D_a1b2.empty())	continue;
+ 
+ 								// a1b0b1 = a1b2 * b0b1b2
+-								Tensor<Tdata> D_tmp1 = Tensor_Multiply::x0y0y1_x0a_y0y1a(D_a1b2, D_b);
++								Tensor_Multiply::x0y0y1_x0a_y0y1a_into(D_a1b2, D_b, D_tmp1);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp1), D_mul1);
+ 							}
+ 							if(D_mul1.empty())	continue;
+@@ -1217,7 +1710,7 @@
+ 								const Tensor<Tdata> &D_a2b0 = tools.get_Ds_ab(Label::ab::a2b0, Aa2, Ab01);
+ 								if(D_a2b0.empty())	continue;
+ 								// a0a1b0 = a0a1a2 * a2b0
+-								Tensor<Tdata> D_tmp2 = Tensor_Multiply::x0x1y1_x0x1a_ay1(D_a, D_a2b0);
++								Tensor_Multiply::x0x1y1_x0x1a_ay1_into(D_a, D_a2b0, D_tmp2);
+ 								LRI_Cal_Aux::add_Ds(std::move(D_tmp2), D_mul2);
+ 							}
+ 							if(D_mul2.empty())	continue;
+@@ -1225,11 +1718,18 @@
+ 							// D_result = D_mul2 * D_mul1
+ 							// a0b1 = a0a1b0 * a1b0b1
+ 							Tensor<Tdata> D_mul3 = Tensor_Multiply::x0y2_x0ab_aby2(D_mul2, D_mul1);
+-							LRI_Cal_Aux::add_Ds(std::move(D_mul3),
+-												Ds_result_thread[Aa01][Ab01]);
+-							LRI_Cal_Aux::add_Ds_omp_try_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
+-						} // end for Ab01
+-					} // end for Aa01
++							if(queued)
++							{
++								auto &entry = slots[(k*width+ia01)*width+ib01];
++								entry.origin.first = Aa01;
++								entry.values.emplace(Ab01, std::move(D_mul3));
++							}
++							else
++							{
++								#pragma omp critical(libri_unique_output_insert)
++								LRI_Cal_Aux::add_Ds(std::move(D_mul3), Ds_result[Aa01][Ab01], fac_add_Ds);
++							}
++						} // end for physical pair
+ 				} break; // end case a1b2_a2b0
+ 
+ 				default:
+@@ -1237,15 +1737,46 @@
+ 			} // end switch(label)
+ 		} // end for label
+ 
+-		LRI_Cal_Aux::add_Ds_omp_wait_map(Ds_result_thread, Ds_result, lock_Ds_result_add_map, fac_add_Ds);
++	  #if defined(__MKL_RI) || defined(LIBRI_LOCAL_MKL)
++		if(old_mkl>=0) mkl_set_num_threads_local(old_mkl);
++	  #endif
+ 	} // end #pragma omp parallel
+ 
+-	LRI_Cal_Aux::destroy_lock(lock_Ds_result_add_map);
++	// Replay the same row boundaries and scale factors as the streaming
++	// implementation. Only the first two families sum a whole row before
++	// scaling. The other families add each product directly to the output.
++	if(queued)
++		for(std::size_t k=0; k<labels.size(); ++k)
++		{
++			const auto family = Label_Tools::to_Aab_Aab(labels[k]);
++			const bool translate = family==Label::Aab_Aab::a01b01_a01b01;
++			const bool exchange = family==Label::Aab_Aab::a01b01_a01b2;
++			for(std::size_t i=0; i<width; ++i)
++			{
++				Row sum;
++				TAC origin{};
++				for(std::size_t j=0; j<width; ++j)
++				{
++					auto &entry = slots[(k*width+i)*width+j];
++					if(entry.values.empty()) continue;
++					origin = entry.origin;
++					if(translate || exchange)
++						LRI_Cal_Aux::add_Ds(std::move(entry.values), sum);
++					else
++						LRI_Cal_Aux::add_Ds(std::move(entry.values), Ds_result[origin.first], fac_add_Ds);
++				}
++				if(sum.empty()) continue;
++				if(exchange)
++					LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_exchange(std::move(sum), origin, this->period),
++						Ds_result, fac_add_Ds);
++				else
++					LRI_Cal_Aux::add_Ds(LRI_Cal_Aux::Ds_translate(std::move(sum), origin.second, this->period),
++						Ds_result[origin.first], fac_add_Ds);
++			}
++		}
++
+ 	LRI_Cal_Aux::destroy_Ds_result(Ds_result);
+ 
+-  #ifdef __MKL_RI
+-	mkl_set_num_threads(mkl_threads);
+-  #endif
+ }	// end LRI::cal_loop3()
+ 
+ }	// end namespace RI
+--- a/include/RI/ri/LRI.h
++++ b/include/RI/ri/LRI.h
+@@ -79,10 +79,22 @@
+ 		std::map<TA, std::map<TAC, Tensor<Tdata>>> &Ds_result,
+ 		const Tdata fac_add_Ds = Tdata(1.0));
+ 
++	// Optional grouping of the outer translated index for the four exchange
++	// labels. Only the ordered commit writes a partial. The input transpose
++	// and the parallel loop are shared across all blocks.
++	struct CellBlocks
++	{
++		std::map<TAC,std::size_t> index;
++		std::map<std::size_t,std::map<TA,std::map<TAC,Tensor<Tdata>>>> sums;
++
++		auto &at(const TAC &cell) { return sums[index.at(cell)]; }
++	};
++
+ 	void cal_loop3_CPU_fine_grained_lock(
+ 		const std::vector<Label::ab_ab> &labels,
+ 		std::map<TA, std::map<TAC, Tensor<Tdata>>> &Ds_result,
+-		const Tdata fac_add_Ds = Tdata(1.0));
++		const Tdata fac_add_Ds = Tdata(1.0),
++		CellBlocks *blocks = nullptr);
+ 	
+ 	#ifdef __GPU_RI
+ 	void cal_loop3_GPU(
