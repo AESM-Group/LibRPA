@@ -8,6 +8,9 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef LIBRPA_TEST_GPU_FFT
+#include "../math/fft_gpu/kernel.h"
+#endif
 #include "../math/spatial_fft.h"
 #include "../utils/constants.h"
 
@@ -21,7 +24,7 @@ using Q = Vector3_Order<double>;
 using R = Vector3_Order<int>;
 
 template <class T, int ne = 37>
-void check(Cell dims, double scale)
+void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_batches)
 {
     // Non-orthogonal lattice, independently shuffled real and reciprocal grids.
     const Matrix3 lat(2, 1, 0, 0, 3, 1, 1, 0, 4);
@@ -77,7 +80,13 @@ void check(Cell dims, double scale)
                                                     : SpatialFFT::Kind::complex_r_to_q;
     SpatialFFT forward(kind, dims, lat, qs);
     assert(forward.available());
+#ifdef LIBRPA_TEST_GPU_FFT
+    const auto before_forward = spatial::completed_gpu_batches();
+#endif
     assert(forward.r_to_q(cells, input, result, ne, scale));
+#ifdef LIBRPA_TEST_GPU_FFT
+    assert(spatial::completed_gpu_batches() - before_forward == expected_gpu_batches);
+#endif
     for (std::size_t k = 0; k < n; ++k)
     {
         std::array<Z, ne> expected{};
@@ -89,7 +98,13 @@ void check(Cell dims, double scale)
         for (int e = 0; e < ne; ++e) assert(std::abs(expected[e] - modes[k][e]) < 3.e-12);
     }
     SpatialFFT inverse(SpatialFFT::Kind::q_to_r, dims, lat, qs);
+#ifdef LIBRPA_TEST_GPU_FFT
+    const auto before_inverse = spatial::completed_gpu_batches();
+#endif
     assert(inverse.q_to_r(cells, freq, real_space, ne));
+#ifdef LIBRPA_TEST_GPU_FFT
+    assert(spatial::completed_gpu_batches() - before_inverse == expected_gpu_batches);
+#endif
     for (std::size_t r = 0; r < n; ++r)
     {
         std::array<Z, ne> expected{};
@@ -128,19 +143,20 @@ void check(Cell dims, double scale)
 
 int main()
 {
-    // Cross a 32-element CPU tile and a 1024-element device batch.
-    check<Z, 1027>({2, 4, 2}, 1.);
-    check<double>({8, 8, 8}, 2.);
-    check<double>({3, 5, 7}, 1.);
-    check<Z>({3, 4, 2}, 1.);
-    check<Z>({6, 10, 3}, 1.);
-    check<double>({9, 2, 1}, 2.);
-    check<Z>({1, 1, 11}, 1.);
-    check<Z>({4, 1, 1}, 1.);
+    // The last argument is the expected number of completed GPU batches
+    // per direction in a GPU build. The first case has a partial second batch.
+    check<Z, 1027>({2, 4, 2}, 1., 2);
+    check<double>({8, 8, 8}, 2., 1);
+    check<double>({3, 5, 7}, 1., 0);
+    check<Z>({3, 4, 2}, 1., 0);
+    check<Z>({6, 10, 3}, 1., 0);
+    check<double>({9, 2, 1}, 2., 0);
+    check<Z>({1, 1, 11}, 1., 0);
+    check<Z>({4, 1, 1}, 1., 1);
     // The device kernel holds up to 1024 grid points. Both sides of
     // that boundary must still agree with the independent phase sum.
-    check<double, 3>({16, 8, 8}, 2.);
-    check<Z, 1>({16, 16, 8}, 1.);
+    check<double, 3>({16, 8, 8}, 2., 1);
+    check<Z, 1>({16, 16, 8}, 1., 0);
     std::vector<Q> prime;
     for (int i = 0; i < 37; ++i) prime.emplace_back(i / 37., 0., 0.);
     assert(!SpatialFFT(SpatialFFT::Kind::q_to_r, {37, 1, 1}, Matrix3::IDENTITY, prime).available());
