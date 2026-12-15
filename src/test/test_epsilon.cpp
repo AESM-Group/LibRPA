@@ -356,7 +356,6 @@ void test_wc_fourier_single_mode()
                                  pbc, pbc.Rlist, false, "", false);
     log.check_fft("FFT dense Wc q->R batches: ");
     log.check_fft("FFT atom-pair Wc q->R blocks: ");
-    log.require("Dense Wc separate output elements: 0\n");
     for (std::size_t i = 0; i < original.size(); ++i)
         assert(original[i].lock() == atom.at(0).at(1).at(pbc.Rlist[i]).sptr());
     for (const auto &r : pbc.Rlist)
@@ -375,19 +374,17 @@ void test_wc_fourier_single_mode()
             }
     }
 
-    // Equivalent translations outside the supported FFT range must keep
-    // the packed inputs intact for evaluation at the supplied positions.
+    // Translated representatives must give the same periodic FFT output.
     auto translated = pbc;
     for (auto &r : translated.Rlist) r.x += 6;
-    FFTTestLog fallback;
-    const auto direct = FT_Wc_freq_q(comm, dense, translated, true);
+    FFTTestLog periodic;
+    const auto shifted = FT_Wc_freq_q(comm, dense, translated, true);
     assert(dense.empty());
-    fallback.require("FFT dense Wc q->R batches: 0\n");
-    fallback.require("Dense Wc separate output elements: 114\n");
+    periodic.check_fft("FFT dense Wc q->R batches: ");
     for (const auto &r : translated.Rlist)
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 19; ++j)
-                assert_complex_close(direct.at(0.5).at(r)(i, j),
+                assert_complex_close(shifted.at(0.5).at(r)(i, j),
                                      wr.at(0.5).at({r.x - 6, r.y, r.z})(i, j), 1.e-12);
 }
 
@@ -461,10 +458,12 @@ void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
     const auto expected = librpa_int::FT_Wc_q2R(
         librpa_int::global::mpi_comm_global_h, basis_abf, no_symmetry, wq_full,
         dummy_tfg, pbc_full, pbc_full.Rlist, false, "", false);
+    FFTTestLog log;
     const auto actual = librpa_int::FT_Wc_q2R(
         librpa_int::global::mpi_comm_global_h, basis_abf, ctx, wq_sym,
         dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
 
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
     assert_wq_rspace_maps_close(actual, expected);
 }
 

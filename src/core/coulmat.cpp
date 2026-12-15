@@ -10,6 +10,7 @@
 #include "../io/global_io.h"
 #include "../math/utils_matrix_mpi.h"
 #include "symmetry_context.h"
+#include "symmetry_fft.h"
 #include "coulmat.h"
 #include "../math/spatial_fft.h"
 
@@ -226,16 +227,6 @@ static std::set<std::pair<atom_t, atom_t>> build_symmetry_full_target_atom_pairs
     return target_atom_pairs;
 }
 
-static std::complex<double> build_ft_vq_phase(const PeriodicBoundaryData& pbc,
-                                              const Vector3_Order<double>& q_internal,
-                                              const Vector3_Order<int>& R)
-{
-    const auto q_frac = pbc.latvec * q_internal;
-    const double ang = -(q_frac * R) * TWO_PI;
-    return std::complex<double>(std::cos(ang), std::sin(ang))
-           / static_cast<double>(pbc.get_n_cells_bvk());
-}
-
 static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const MpiCommHandler& comm_h,
     const SymmetryContext& ctx,
@@ -245,7 +236,7 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const bool return_ordered_atom_pair)
 {
     atpair_R_mat_t blocks_by_R_real;
-    atpair_R_cplx_mat_t blocks_by_R_complex;
+    SymmetryFFT restored;
     const auto atom_nabf = build_atom_nabf_map(basis_abf);
     const auto abf_layouts = basis_abf.build_species_basis_layouts(ctx.atom_to_type);
     if (!symmetry_species_layouts_match_atom_counts(abf_layouts, ctx.atom_to_type, atom_nabf))
@@ -255,17 +246,6 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
 
     const auto target_atom_pairs =
         build_symmetry_full_target_atom_pairs(atom_nabf, return_ordered_atom_pair);
-    for (const auto& atom_pair : target_atom_pairs)
-    {
-        const int n_i = static_cast<int>(atom_nabf.at(atom_pair.first));
-        const int n_j = static_cast<int>(atom_nabf.at(atom_pair.second));
-        for (const auto& R : pbc.Rlist)
-        {
-            blocks_by_R_complex[atom_pair.first][atom_pair.second][R] =
-                std::make_shared<ComplexMatrix>(n_i, n_j);
-        }
-    }
-
     const auto full_grid_member_targets =
         build_symmetry_full_grid_kstar_member_kfrac_targets(ctx, pbc.kfrac_list);
     const bool use_full_grid_member_targets =
@@ -320,34 +300,15 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
                 throw std::runtime_error(oss.str());
             }
 
-            const Vector3_Order<double> q_internal{q_bz_target_frac * pbc.G};
-            for (const auto& atom_i_pair : rotated_blocks)
-            {
-                for (const auto& atom_j_pair : atom_i_pair.second)
-                {
-                    for (const auto& R : pbc.Rlist)
-                    {
-                        const auto phase = build_ft_vq_phase(pbc, q_internal, R);
-                        *blocks_by_R_complex.at(atom_i_pair.first).at(atom_j_pair.first).at(R) +=
-                            atom_j_pair.second * phase;
-                    }
-                }
-            }
+            restored.append(Vector3_Order<double>{q_bz_target_frac * pbc.G},
+                            std::move(rotated_blocks));
         }
     }
-
-    for (const auto& atom_i_pair : blocks_by_R_complex)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            for (const auto& R_block : atom_j_pair.second)
-            {
-                blocks_by_R_real[atom_i_pair.first][atom_j_pair.first][R_block.first] =
-                    std::make_shared<matrix>(R_block.second->real());
-            }
-        }
-    }
-
+    restored.transform(pbc, pbc.Rlist, target_atom_pairs, atom_nabf,
+        [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
+            blocks_by_R_real[i][j][r] = std::make_shared<matrix>(block.real());
+        });
+    global::ofs_myid << "FFT Coulomb q->R blocks: " << target_atom_pairs.size() << '\n';
     return blocks_by_R_real;
 }
 
@@ -387,12 +348,10 @@ static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_c
     for (const auto &[q, members] : pbc.map_irk_ks)
         qs.insert(qs.end(), members.begin(), members.end());
     SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, pbc.latvec, qs);
-    const double scale = 1.0 / pbc.get_n_cells_bvk();
-
-    // Index by the canonical cell even if the supplied R representatives
-    // are permuted or translated by a period.
-    std::map<Vector3_Order<int>, Vector3_Order<int>> cells;
-    for (const auto &r : pbc.Rlist) cells.emplace(r % pbc.period, r);
+    // Gather both R and -R from the same transform. On a shifted mesh
+    // the phase at -R can differ from that at its periodic image.
+    auto both = pbc.Rlist;
+    for (const auto &r : pbc.Rlist) both.push_back(-r);
     std::size_t transformed = 0;
     std::vector<SpatialFFT::QSource> src;
     std::vector<double *> dst;
@@ -418,40 +377,20 @@ static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_c
                 block = std::make_shared<matrix>(ni, nj, false);
                 dst.push_back(block->c);
             }
+            const bool mirror = ordered && i != j && (!vq.count(j) || !vq.at(j).count(i));
+            if (mirror)
+                for (const auto &r : pbc.Rlist)
+                {
+                    auto &block = vr[j][i][r];
+                    block = std::make_shared<matrix>(ni, nj, false);
+                    dst.push_back(block->c);
+                }
             const auto elements = std::size_t(ni) * nj;
-            const bool used_fft = fft.q_to_r_real(pbc.Rlist, src, dst, elements);
-            if (!used_fft)
-                sum_unmatched_modes(pbc.latvec, pbc.Rlist, qs, src, dst, elements, scale);
-            else if (elements)
-                ++transformed;
-
-            // Re FT[V(q)^H](R) = Re FT[V(q)](-R)^T. Respect explicitly
-            // supplied reverse blocks, which can have independent screening.
-            if (ordered && i != j && (!vq.count(j) || !vq.at(j).count(i)))
-            {
-                auto &reverse = vr[j][i];
-                if (used_fft)
-                {
-                    for (const auto &r : pbc.Rlist)
-                        reverse[r] = std::make_shared<matrix>(
-                            transpose(*forward.at(cells.at((-r) % pbc.period))));
-                }
-                else
-                {
-                    // Off-grid phases need the actual -R, not a periodic image.
-                    std::vector<Vector3_Order<int>> opposite;
-                    for (const auto &r : pbc.Rlist) opposite.push_back(-r);
-                    dst.clear();
-                    for (const auto &r : pbc.Rlist)
-                    {
-                        auto &block = reverse[r];
-                        block = std::make_shared<matrix>(ni, nj, false);
-                        dst.push_back(block->c);
-                    }
-                    sum_unmatched_modes(pbc.latvec, opposite, qs, src, dst, elements, scale);
-                    for (auto &[r, block] : reverse) *block = transpose(*block);
-                }
-            }
+            fft.q_to_r_real(mirror ? both : pbc.Rlist, src, dst, elements);
+            // Re FT[V(q)^H](R) = Re FT[V(q)](-R)^T.
+            if (mirror)
+                for (auto &[r, block] : vr[j][i]) *block = transpose(*block);
+            if (elements) ++transformed;
         }
     return transformed;
 }
@@ -468,17 +407,12 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
     atpair_R_mat_t coulmat_R;
     if (result_is_replicated) *result_is_replicated = false;
 
-    const auto &Rlist = pbc.Rlist;
-    const auto &latvec = pbc.latvec;
-    const auto &map_irk_ks = pbc.map_irk_ks;
-    const auto n_k_points = pbc.get_n_cells_bvk();
-
     if (use_symmetry_context
         && can_use_symmetry_qstar_ft_vq(
             symmetry_context, basis_abf, coulmat_k, pbc, comm_h))
     {
         global::lib_printf_root(
-            "EXX symmetry accumulates full-sector `V(R)` directly from IBZ q-stars\n");
+            "EXX symmetry restores IBZ q-stars before the V(q) to V(R) FFT\n");
         if (result_is_replicated) *result_is_replicated = true;
         return accumulate_symmetry_abf_full_sector_vr(
             comm_h, symmetry_context, basis_abf, coulmat_k, pbc,

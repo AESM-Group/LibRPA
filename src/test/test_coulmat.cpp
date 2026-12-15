@@ -199,7 +199,7 @@ void test_vq_to_full_vr_inversion_matches_full_bz()
 
     assert(!full_result_replicated);
     assert(symmetry_result_replicated);
-    log.check_fft("FFT Coulomb q->R blocks: ", false);
+    log.check_fft("FFT Coulomb q->R blocks: ");
     assert_full_vr_matches_full(actual, expected);
 }
 
@@ -258,17 +258,17 @@ void test_ordered_vq_with_time_reversal()
         vq[0][1][q] = v;
         vq[0][1][edge] = w;
     }
-    auto transform = [&](bool ordered, bool eligible) {
+    auto transform = [&](bool ordered) {
         FFTTestLog log;
         bool replicated = true;
         auto vr = FT_Vq(comm, basis, {}, vq, pbc, ordered, false, &replicated);
-        log.check_fft("FFT Coulomb q->R blocks: ", owner && eligible);
+        log.check_fft("FFT Coulomb q->R blocks: ", owner);
         assert(!replicated && vr.empty() == !owner);
         return vr;
     };
-    const auto unordered = transform(false, true);
+    const auto unordered = transform(false);
     assert(!unordered.count(1));
-    const auto vr = transform(true, true);
+    const auto vr = transform(true);
     if (!owner) return;
     assert_full_vr_matches_full(unordered, {{0, vr.at(0)}});
     for (const auto &r : pbc.Rlist)
@@ -288,24 +288,23 @@ void test_ordered_vq_with_time_reversal()
     // An explicit reverse pair takes precedence over reconstruction.
     vq[1][0][edge] = std::make_shared<ComplexMatrix>(7, 5);
     (*vq[1][0][edge])(1, 0) = 12.;
-    const auto explicit_vr = transform(true, true);
+    const auto explicit_vr = transform(true);
     for (const auto &r : pbc.Rlist)
         assert(std::abs((*explicit_vr.at(1).at(0).at(r))(1, 0) -
                         3. * std::cos(TWO_PI * 0.5 * r.x)) < 1.e-12);
 
-    // Removing or shifting the screened Gamma point leaves the sum unchanged,
-    // but the mesh itself is now ineligible for FFT.
+    // Removing or shifting a screened point must leave the FFT result unchanged.
     pbc.map_irk_ks.erase({0, 0, 0});
-    assert_full_vr_matches_full(transform(true, false), explicit_vr);
+    assert_full_vr_matches_full(transform(true), explicit_vr);
     const Vector3_Order<double> shifted{0.125, 0, 0};
     pbc.map_irk_ks[shifted] = {shifted};
-    assert_full_vr_matches_full(transform(true, false), explicit_vr);
+    assert_full_vr_matches_full(transform(true), explicit_vr);
 
     // For a shifted mode at the even boundary, -R and its periodic
     // representative differ in phase. Check the missing reverse explicitly.
     vq.clear();
     vq[0][1][shifted] = v;
-    const auto off_grid = transform(true, false);
+    const auto off_grid = transform(true);
     for (const auto &r : pbc.Rlist)
     {
         const auto phase = std::polar(0.25, -TWO_PI * shifted.x * r.x);

@@ -5,6 +5,8 @@
 #include <complex>
 #include <iostream>
 #include <random>
+#include <stdexcept>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -31,7 +33,7 @@ void check_independent_real_fields()
     const double zero[7]{};
     const std::vector<const double *> src{origin, shifted, zero, zero};
     Z modes[4][7];
-    assert(fft.r_to_q(cells, src, {modes[0], modes[1], modes[2], modes[3]}, 7, 1.));
+    fft.r_to_q(cells, src, {modes[0], modes[1], modes[2], modes[3]}, 7, 1.);
     for (int k = 0; k < 4; ++k)
         for (int e = 0; e < 7; ++e)
         {
@@ -42,7 +44,7 @@ void check_independent_real_fields()
 
 // A subset of q owners, sparse R inputs and off-grid phases cannot
 // assume a complete local mesh. Use analytic phases for both directions.
-void check_unmatched_modes()
+void check_sparse_shifted_fft()
 {
     const std::vector<R> cells{{1,0,0}, {-1,0,0}};
     const std::vector<Q> qs{{0.125,0,0}};
@@ -51,16 +53,17 @@ void check_unmatched_modes()
     Z result;
     const std::vector<Z *> out{&result};
     const auto phase = std::polar(1., TWO_PI / 8);
-    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs,
-                        std::vector<const double *>{&x, &y}, out, 1, 2.);
+    SpatialFFT real(SpatialFFT::Kind::real_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
+    real.r_to_q(cells, std::vector<const double *>{&x, &y}, out, 1, 2.);
     assert(std::abs(result - 2. * (x * phase + y * std::conj(phase))) < 1.e-12);
-    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs,
-                        std::vector<const Z *>{&a, &b}, out, 1, 1.);
+    SpatialFFT forward(SpatialFFT::Kind::complex_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
+    forward.r_to_q(cells, std::vector<const Z *>{&a, &b}, out, 1, 1.);
     assert(std::abs(result - (a * phase + b * std::conj(phase))) < 1.e-12);
     const std::vector<SpatialFFT::QSource> input{{&a, true}};
     Z first, second;
     const std::vector<Z *> values{&first, &second};
-    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs, input, values, 1, 0.25);
+    SpatialFFT inverse(SpatialFFT::Kind::q_to_r, {4,1,1}, Matrix3::IDENTITY, qs);
+    inverse.q_to_r(cells, input, values, 1);
     assert(std::abs(first - std::conj(a * phase) / 4.) < 1.e-12);
     assert(std::abs(second - std::conj(a) * phase / 4.) < 1.e-12);
 }
@@ -121,8 +124,7 @@ void check(Cell dims, double scale)
     constexpr auto kind = std::is_same_v<T, double> ? SpatialFFT::Kind::real_r_to_q
                                                     : SpatialFFT::Kind::complex_r_to_q;
     SpatialFFT forward(kind, dims, lat, qs);
-    assert(forward.available());
-    assert(forward.r_to_q(cells, input, result, ne, scale));
+    forward.r_to_q(cells, input, result, ne, scale);
     for (std::size_t k = 0; k < n; ++k)
     {
         std::array<Z, ne> expected{};
@@ -134,7 +136,7 @@ void check(Cell dims, double scale)
         for (int e = 0; e < ne; ++e) assert(std::abs(expected[e] - modes[k][e]) < 3.e-12);
     }
     SpatialFFT inverse(SpatialFFT::Kind::q_to_r, dims, lat, qs);
-    assert(inverse.q_to_r(cells, freq, real_space, ne));
+    inverse.q_to_r(cells, freq, real_space, ne);
     for (std::size_t r = 0; r < n; ++r)
     {
         std::array<Z, ne> expected{};
@@ -150,39 +152,70 @@ void check(Cell dims, double scale)
         }
     }
 
-    const auto saved = modes;
     // Gather a whole tile before scattering into the same buffers in R order.
-    auto duplicate = cells;
-    duplicate[0] = duplicate[1];
-    assert(!inverse.q_to_r(duplicate, freq, result, ne));
-    assert(modes == saved);
-    assert(!forward.r_to_q(duplicate, input, result, ne, scale));
-    assert(inverse.q_to_r(cells, freq, result, ne));
+    inverse.q_to_r(cells, freq, result, ne);
     for (std::size_t r = 0; r < n; ++r)
         for (int e = 0; e < ne; ++e)
             assert(std::abs(modes[r][e] - back[r][e]) < 1.e-12);
-    const auto transformed = modes;
-    cells.pop_back();
-    input.pop_back();
-    result.pop_back();
-    assert(!forward.r_to_q(cells, input, result, ne, scale));
-    assert(modes == transformed);
-    const auto first_q = qs[0];
-    qs[0] = qs[1];
-    assert(!SpatialFFT(kind, dims, lat, qs).available());
-    qs[0] = first_q;
-    qs[0].x += 1.e-5;
-    assert(!SpatialFFT(kind, dims, lat, qs).available());
-    qs[0] = first_q;
-    qs.pop_back();
-    assert(!SpatialFFT(kind, dims, lat, qs).available());
+}
+
+// A full 32-lane tile would exceed the normal scratch budget.
+void check_large_sparse_grid()
+{
+    SpatialFFT fft(SpatialFFT::Kind::real_r_to_q, {64,64,64}, Matrix3::IDENTITY,
+                   {{0.25,0.,0.}});
+    const double input = 2.;
+    Z mode;
+    fft.r_to_q({{1,0,0}}, std::vector<const double *>{&input}, {&mode}, 1, 1.);
+    assert(std::abs(mode - Z(0., 2.)) < 1.e-12);
+}
+
+void check_mixed_offsets()
+{
+    const std::vector<R> cells{{0,0,0}, {1,0,0}, {-2,0,0}, {7,0,0}};
+    const std::vector<Q> qs{{0,0,0}, {0.125,0,0}, {-0.375,0,0}, {0.17,0,0}};
+    Z input[] = {{2.,-1.}, {-1.,3.}, {4.,1.}, {-3.,0.}};
+    const auto phase = [](Q q, R r) { return std::polar(1., TWO_PI * q.x * r.x); };
+    Z forward[4], inverse[4];
+    SpatialFFT ft(SpatialFFT::Kind::complex_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
+    ft.r_to_q(cells, std::vector<const Z*>{input, input+1, input+2, input+3},
+              {forward, forward+1, forward+2, forward+3}, 1, 1.);
+    for (int i = 0; i < 4; ++i)
+    {
+        Z expected{};
+        for (int j = 0; j < 4; ++j) expected += input[j] * phase(qs[i], cells[j]);
+        assert(std::abs(forward[i] - expected) < 1.e-12);
+        inverse[i] = input[i];
+    }
+    SpatialFFT back(SpatialFFT::Kind::q_to_r, {4,1,1}, Matrix3::IDENTITY, qs);
+    back.q_to_r(cells, {{inverse,false},{inverse+1,false},{inverse+2,false},{inverse+3,false}},
+                {inverse, inverse+1, inverse+2, inverse+3}, 1);
+    for (int i = 0; i < 4; ++i)
+    {
+        Z expected{};
+        for (int j = 0; j < 4; ++j) expected += input[j] * std::conj(phase(qs[j], cells[i]));
+        assert(std::abs(inverse[i] - expected / 4.) < 1.e-12);
+    }
+    try
+    {
+        back.q_to_r(cells, {}, {inverse}, 1);
+        assert(false);
+    }
+    catch (const std::invalid_argument &) {}
+    try
+    {
+        SpatialFFT bad(SpatialFFT::Kind::q_to_r, {4,1,1}, Matrix3::IDENTITY,
+                       {{std::numeric_limits<double>::infinity(),0,0}});
+        assert(false);
+    }
+    catch (const std::invalid_argument &) {}
 }
 }  // namespace
 
 int main()
 {
     check_independent_real_fields();
-    check_unmatched_modes();
+    check_sparse_shifted_fft();
     // Exercise multiple OpenMP tiles and a partial final tile.
     check<double, 1027>({2, 4, 2}, 2.);
     check<Z, 1027>({2, 4, 2}, 1.);
@@ -195,8 +228,10 @@ int main()
     check<Z>({4, 1, 1}, 1.);
     check<double, 3>({16, 8, 8}, 2.);
     check<Z, 1>({16, 16, 8}, 1.);
-    std::vector<Q> prime;
-    for (int i = 0; i < 37; ++i) prime.emplace_back(i / 37., 0., 0.);
-    assert(!SpatialFFT(SpatialFFT::Kind::q_to_r, {37, 1, 1}, Matrix3::IDENTITY, prime).available());
+    check<double>({1, 1, 1}, 2.);
+    check<Z>({2, 37, 3}, 1.);
+    check<double, 3>({1, 1, 74}, 2.);
+    check_mixed_offsets();
+    check_large_sparse_grid();
     std::cout << "Spatial FFT direct sums and round trips passed\n";
 }
