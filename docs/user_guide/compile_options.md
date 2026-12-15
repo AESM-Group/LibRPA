@@ -95,6 +95,18 @@ weights and sine or cosine matrices.
   and expanded symmetry partners use separate output storage.
 - χ₀ releases R blocks after their last use. Its complex q output has
   separate storage. The Coulomb transform preserves V(q) for screening.
+- On regular meshes, the k-local EXX and GW self-energy projections use
+  the positive phase at each remapped lattice image. Their band-path
+  projections still evaluate the requested points directly.
+- Density matrices and Green functions already include k-point weights.
+  Their local inverse transforms reuse output storage without applying a
+  second factor of 1/N. Distributed k sums retain their existing reductions.
+  Each rank uses the FFT for large local sums and a phase matrix product
+  for small subsets where zero-filling the full mesh can cost more.
+  The serial LibRI builders only batch full AO matrices up to 64 MiB.
+- Regular-mesh head/wing coefficients, NAO overlap, correlated orbitals,
+  pair-density vertices and QSGW Hamiltonian reconstruction also use the
+  CPU FFT. Single-point queries and independent validation sums remain direct.
 
 Missing R or q inputs contribute zero on the full Born–von Karman grid.
 Each rank reads out only its requested points. For a shifted mesh, the FFT

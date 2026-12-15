@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../math/spatial_fft.h"
+#include "../core/bvk_fft.h"
 #include "../utils/constants.h"
 
 using namespace librpa_int;
@@ -21,6 +22,83 @@ using Z = std::complex<double>;
 using Cell = std::array<int, 3>;
 using Q = Vector3_Order<double>;
 using R = Vector3_Order<int>;
+
+void check_local_interleaved_inverse()
+{
+    // Unequal local k/R counts and a partial last tile. The negative sign
+    // models the occupied Green function with k weights already applied.
+    const std::vector<Q> ks{{.125,0,0}, {-.375,0,0}, {.375,0,0}};
+    const std::vector<R> rs{{-1,0,0}, {2,0,0}};
+    constexpr int elements = 39;
+    std::vector<Z> input(ks.size() * elements), output(rs.size() * elements);
+    for (std::size_t i = 0; i < input.size(); ++i)
+        input[i] = Z(std::sin(.12 * i), std::cos(.43 * i));
+    SpatialFFT fft(SpatialFFT::Kind::q_to_r, {4,1,1}, Matrix3::IDENTITY, ks);
+    fft.q_to_r_interleaved(rs, input.data(), output.data(), elements, -4.);
+    for (int e = 0; e < elements; ++e)
+        for (std::size_t i = 0; i < rs.size(); ++i)
+        {
+            Z expected{};
+            for (std::size_t j = 0; j < ks.size(); ++j)
+                expected -= std::polar(1., -TWO_PI * (ks[j] * rs[i])) * input[e * ks.size() + j];
+            assert(std::abs(output[e * rs.size() + i] - expected) < 1.e-12);
+        }
+}
+
+void check_fractional_mesh()
+{
+    const Cell expected{2, 3, 1};
+    const std::vector<Q> ks{{.75, 0., 0.}, {.25, 1./3, 0.}, {-.25, -1./3, 0.},
+                            {.25, 0., 0.}, {-.25, 1./3, 0.}, {.25, 2./3, 0.}};
+    assert(SpatialFFT::mesh_period(ks) == expected);
+    assert(!SpatialFFT::mesh_period({}));
+    assert(!SpatialFFT::mesh_period({{0,0,0}, {.5,0,0}, {1,0,0}, {1.5,0,0}}));
+    assert(!SpatialFFT::mesh_period({{0,0,0}, {.5,.5,0}}));
+    assert(!SpatialFFT::mesh_period({{0,0,0}, {.2,0,0}, {.5,0,0}}));
+}
+
+template <class Matrix>
+void check_bvk_projection()
+{
+    // The boundary translations +2 and -2 have distinct phases on this mesh.
+    const std::vector<Q> ks{{.375,0,0}, {-.375,0,0}, {.125,0,0}, {-.125,0,0}};
+    const std::vector<R> rs{{0,0,0}, {1,0,0}, {2,0,0}};
+    const AtomPairBvKRemap<atom_t> remap(std::map<atom_t, Q>{{0,{0,0,0}}}, rs,
+                                         {4,1,1}, Matrix3::IDENTITY);
+    assert(remap.at({0,0}).at(rs.back()).size() == 2);
+    std::map<R, Matrix> blocks;
+    for (const auto &r : rs)
+    {
+        auto &block = blocks[r];
+        block = Matrix(3, 13, r.x ? MAJOR::COL : MAJOR::ROW);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 13; ++j)
+            {
+                block(i,j) = i + j * .2 + r.x;
+                if constexpr (std::is_same_v<Matrix, Matz>) block(i,j) += Z(0., i - r.x);
+            }
+    }
+    const auto boundary = blocks.at(rs.back()).copy();
+    constexpr auto kind = std::is_same_v<Matrix, Matd> ? SpatialFFT::Kind::real_r_to_q
+                                                        : SpatialFFT::Kind::complex_r_to_q;
+    SpatialFFT fft(kind, *SpatialFFT::mesh_period(ks), Matrix3::IDENTITY, ks);
+    std::map<std::pair<atom_t, int>, Matz> result;
+    project_bvk_pair(fft, remap, {0,0}, blocks, 3, 13, 4, result);
+    for (int ik = 0; ik < 4; ++ik)
+    {
+        const auto &out = result.at({0,ik});
+        assert(out.is_row_major());
+        const auto angle = TWO_PI * ks[ik].x;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 13; ++j)
+            {
+                assert(blocks.at(rs.back())(i,j) == boundary(i,j));
+                const auto ref = blocks.at(rs[0])(i,j) + std::polar(1., angle) * blocks.at(rs[1])(i,j)
+                               + std::cos(2 * angle) * boundary(i,j);
+                assert(std::abs(out(i,j) - ref) < 1.e-12);
+            }
+    }
+}
 
 // A strong adjacent field must not set the error floor of a weak one.
 void check_independent_real_fields()
@@ -214,6 +292,10 @@ void check_mixed_offsets()
 
 int main()
 {
+    check_local_interleaved_inverse();
+    check_fractional_mesh();
+    check_bvk_projection<Matd>();
+    check_bvk_projection<Matz>();
     check_independent_real_fields();
     check_sparse_shifted_fft();
     // Exercise multiple OpenMP tiles and a partial final tile.

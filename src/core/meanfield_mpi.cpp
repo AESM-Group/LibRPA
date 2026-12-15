@@ -14,6 +14,7 @@
 #include "../io/stl_io_helper.h"
 #include "../math/lapack_connector.h"
 #include "../math/matrix_m.h"
+#include "../math/spatial_fft.h"
 #include "../math/scalapack_connector.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../utils/constants.h"
@@ -765,6 +766,82 @@ static void pgemm_wfc_scaled_wfc_h(const int n_aos, const int n_cols,
     global::profiler.stop(__FUNCTION__);
 }
 
+// A k-point communicator of size one can still own only a BLACS slice
+// of each matrix. Transform that slice without gathering full AO matrices.
+static std::optional<std::array<int, 3>> local_mesh(
+    const MpiCommHandler &comm, const std::vector<Vector3_Order<double>> &ks,
+    const std::vector<Vector3_Order<int>> &rs, int nk)
+{
+    if (comm.nprocs != 1 || nk <= 1 || ks.size() != rs.size() ||
+        ks.size() != static_cast<std::size_t>(nk) ||
+        std::set<Vector3_Order<int>>(rs.begin(), rs.end()).size() != rs.size())
+        return std::nullopt;
+    return SpatialFFT::mesh_period(ks);
+}
+
+// The rank-local contribution to one owner's R blocks is a rectangular
+// sum. Zero filling costs a full FFT for each owner. On 8^3 the 128x128
+// sum beat GEMM at 1, 4 and 7 threads, whereas 64x64 did not consistently.
+static void project_k_slice(const std::vector<Vector3_Order<double>> &ks,
+                            const std::vector<int> &iks, const int *coordinates, int nr,
+                            const Matz &kmat, Matz &rmat, MAJOR layout)
+{
+    const int nk = static_cast<int>(iks.size());
+    const bool interleaved = layout == MAJOR::ROW;
+    const int elements = interleaved ? kmat.nc() : kmat.nr();
+    if (!elements || !nk)
+    {
+        rmat = C_ZERO;
+        return;
+    }
+    const std::size_t pairs = iks.size() * nr;
+    if (pairs >= 32 * ks.size())
+    {
+        if (const auto period = SpatialFFT::mesh_period(ks))
+        {
+            std::vector<Vector3_Order<double>> local;
+            std::vector<Vector3_Order<int>> cells;
+            for (int ik : iks) local.push_back(ks[ik]);
+            for (int i = 0; i < nr; ++i)
+                cells.emplace_back(coordinates[3*i], coordinates[3*i+1], coordinates[3*i+2]);
+            SpatialFFT fft(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, local);
+            const double scale = ks.size();
+            if (interleaved)
+                fft.q_to_r_interleaved(cells, kmat.ptr(), rmat.ptr(), elements, scale);
+            else
+            {
+                std::vector<SpatialFFT::QSource> src;
+                std::vector<cplxdb *> dst;
+                for (std::size_t i = 0; i < iks.size(); ++i)
+                    src.push_back({kmat.ptr() + i * elements, false});
+                for (std::size_t i = 0; i < cells.size(); ++i)
+                    dst.push_back(rmat.ptr() + i * elements);
+                fft.q_to_r(cells, src, dst, elements, scale);
+            }
+            return;
+        }
+    }
+
+    Matz phases(nk, nr, layout);
+#pragma omp parallel for schedule(static) if (pairs > 4096)
+    for (int ir = 0; ir < nr; ++ir)
+    {
+        const auto *r = coordinates + 3 * ir;
+        for (int ik = 0; ik < nk; ++ik)
+        {
+            const auto &k = ks[iks[ik]];
+            const auto angle = -(k.x * r[0] + k.y * r[1] + k.z * r[2]) * TWO_PI;
+            phases(ik, ir) = cplxdb{std::cos(angle), std::sin(angle)};
+        }
+    }
+    if (interleaved)
+        LapackConnector::gemm_f('N', 'N', nr, elements, nk, C_ONE, phases.ptr(), nr,
+                                kmat.ptr(), nk, C_ZERO, rmat.ptr(), nr);
+    else
+        LapackConnector::gemm_f('N', 'N', elements, nr, nk, C_ONE, kmat.ptr(), elements,
+                                phases.ptr(), nk, C_ZERO, rmat.ptr(), elements);
+}
+
 std::map<Vector3_Order<int>, ComplexMatrix> get_dmat_cplx_Rs_kpara(
     int ispin, int ispinor_bra, int ispinor_ket, const MeanField &mf, const std::vector<Vector3_Order<double>>& kfrac_list,
     const std::vector<Vector3_Order<int>>& Rs, const MpiCommHandler &comm_h)
@@ -792,8 +869,14 @@ std::map<Vector3_Order<int>, ComplexMatrix> get_dmat_cplx_Rs_kpara(
     else if (nk_local_sum < mf.get_n_kpoints())
         throw LIBRPA_RUNTIME_ERROR("missing k-point eigenvectors data");
 
+    if (local_mesh(comm_h, kfrac_list, Rs, nk_local))
+    {
+        auto result = mf.get_dmat_cplx_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list, Rs);
+        global::profiler.stop(__FUNCTION__);
+        return result;
+    }
+
     Matz kmat(size, nk_local, MAJOR::COL);
-    Matz transmat(nk_local, nR_max, MAJOR::COL);
     Matz rmat(size, nR_max, MAJOR::COL);
 
     // NOTE: Support dimension (number of basis) up to 46300 (Gamma-only) or 1930 (k 8x8x8) due to range of int of axpy.
@@ -812,26 +895,8 @@ std::map<Vector3_Order<int>, ComplexMatrix> get_dmat_cplx_Rs_kpara(
         // global::ofs_myid << "get_dmat_cplx_Rs_kpara pid " << pid << " nR_this " << nR_this << " count " << count << " matsize " << rmat.size() << std::endl;
 
         if (nR_this < 1) continue;
-        #pragma omp parallel for collapse(2) schedule(dynamic)
-        for (int iR = 0; iR < nR_this; iR++)
-        {
-            for (int ik = 0; ik < nk_local; ik++)
-            {
-                const int index = pid * nR_max * 3 + iR * 3;
-                const auto &kf = kfrac_list[iks_local[ik]];
-                auto ang = - (kf.x * Rs_all[index] + kf.y * Rs_all[index+1] + kf.z * Rs_all[index+2]) * TWO_PI;
-                transmat(ik, iR) = cplxdb{cos(ang), sin(ang)};
-            }
-        }
-        // global::ofs_myid << "transmat pid" << std::endl;
-        // global::ofs_myid << transmat << std::endl;
-        rmat = 0.0;
-        if (nk_local > 0)
-        {
-            LapackConnector::gemm_f('N', 'N', size, nR_this, nk_local, 1.0,
-                                    kmat.ptr(), size, transmat.ptr(), nk_local, 0.0, rmat.ptr(), size);
-        }
-        // global::ofs_myid << rmat << std::endl;
+        project_k_slice(kfrac_list, iks_local, Rs_all.data() + pid * nR_max * 3,
+                        nR_this, kmat, rmat, MAJOR::COL);
         if (comm_h.myid == pid)
         {
             MPI_Reduce(MPI_IN_PLACE, rmat.ptr(), count, mpi_datatype<Matz::type>::value, MPI_SUM, pid, comm_h.comm);
@@ -889,8 +954,11 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> get_gf_cplx_imagti
     else if (nk_local_sum < mf.get_n_kpoints())
         throw LIBRPA_RUNTIME_ERROR("missing k-point eigenvectors data");
 
+    if (local_mesh(comm_h, kfrac_list, Rs, nk_local))
+        return mf.get_gf_cplx_imagtimes_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list,
+                                           imagtimes, Rs, band_mask);
+
     Matz kmat(size, nk_local, MAJOR::COL);
-    Matz transmat(nk_local, nR_max, MAJOR::COL);
     Matz rmat(size, nR_max, MAJOR::COL);
 
     for (auto tau: imagtimes)
@@ -911,24 +979,8 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> get_gf_cplx_imagti
             // global::ofs_myid << "get_dmat_cplx_Rs_kpara pid " << pid << " nR_this " << nR_this << " count " << count << " matsize " << rmat.size() << std::endl;
 
             if (nR_this < 1) continue;
-            #pragma omp parallel for collapse(2) schedule(dynamic)
-            for (int iR = 0; iR <nR_this; iR++)
-            {
-                for (int ik = 0; ik < nk_local; ik++)
-                {
-                    const auto R_this = Rs_all.data() + pid * nR_max * 3 + iR * 3;
-                    const auto &kf = kfrac_list[iks_local[ik]];
-                    auto ang = - (kf.x * R_this[0] + kf.y * R_this[1] + kf.z * R_this[2]) * TWO_PI;
-                    transmat(ik, iR) = cplxdb{cos(ang), sin(ang)};
-                }
-            }
-            rmat = 0.0;
-            if (nk_local > 0)
-            {
-                LapackConnector::gemm_f('N', 'N', size, nR_this, nk_local, 1.0,
-                                        kmat.ptr(), size, transmat.ptr(), nk_local, 0.0, rmat.ptr(), size);
-            }
-            // global::ofs_myid << rmat << std::endl;
+            project_k_slice(kfrac_list, iks_local, Rs_all.data() + pid * nR_max * 3,
+                            nR_this, kmat, rmat, MAJOR::COL);
             if (comm_h.myid == pid)
             {
                 MPI_Reduce(MPI_IN_PLACE, rmat.ptr(), count, mpi_datatype<cplxdb>::value, MPI_SUM, pid, comm_h.comm);
@@ -958,6 +1010,24 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> get_gf_cplx_imagti
     const std::vector<Vector3_Order<int>> &Rs, const MpiCommHandler &comm_h, const std::vector<bool> &band_mask)
 {
     return get_gf_cplx_imagtimes_Rs_kpara(ispin, 0, 0, mf, kfrac_list, imagtimes, Rs, comm_h, band_mask);
+}
+
+static void transform_blacs_slice(SpatialFFT &fft, const std::vector<int> &iks,
+                                  const std::vector<Vector3_Order<int>> &rs,
+                                  std::map<Vector3_Order<int>, Matz> &blocks,
+                                  std::size_t elements)
+{
+    if (!elements) return;
+    std::vector<SpatialFFT::QSource> src(iks.size());
+    std::vector<cplxdb *> dst;
+    for (std::size_t i = 0; i < rs.size(); ++i)
+    {
+        auto *data = blocks.at(rs[i]).ptr();
+        src.at(iks[i]) = {data, false};
+        dst.push_back(data);
+    }
+    // Occupation weights already include 1/Nk.
+    fft.q_to_r(rs, src, dst, elements, iks.size());
 }
 
 std::map<Vector3_Order<int>, Matz> get_dmat_cplx_Rs_kblacs_para(
@@ -1019,7 +1089,11 @@ std::map<Vector3_Order<int>, Matz> get_dmat_cplx_Rs_kblacs_para(
                   kblacs_ctxt.comm_kpoint_h.comm);
     if (nk_sum != n_kpoints)
         throw LIBRPA_RUNTIME_ERROR("k-point BLACS context has inconsistent k-point distribution");
-    Matz kmat(nk_local, n_elem, MAJOR::COL);
+    const auto period = local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
+    std::optional<SpatialFFT> fft;
+    if (period) fft.emplace(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, kfrac_list);
+    Matz kmat;
+    if (!fft) kmat.resize(nk_local, n_elem, MAJOR::COL);
 
     const double occ_thres = 1e-4 / n_kpoints;
     const double scale_spin = 0.5 * mf.get_n_spins() * mf.get_n_spinor();
@@ -1078,43 +1152,33 @@ std::map<Vector3_Order<int>, Matz> get_dmat_cplx_Rs_kblacs_para(
                                    dmat_k, desc_dm,
                                    kblacs_ctxt.blacs_h);
         }
-#pragma omp parallel for schedule(static) if (n_elem > 4096)
-        for (int i = 0; i != n_elem; ++i)
+        if (fft)
         {
-            kmat.ptr()[ik_local + static_cast<size_t>(i) * nk_local] = dmat_k.ptr()[i];
+            if (n_elem) std::copy_n(dmat_k.ptr(), n_elem, dmat_Rs.at(Rs[ik_local]).ptr());
+        }
+        else
+        {
+#pragma omp parallel for schedule(static) if (n_elem > 4096)
+            for (int i = 0; i != n_elem; ++i)
+                kmat.ptr()[ik_local + static_cast<size_t>(i) * nk_local] = dmat_k.ptr()[i];
         }
     }
 
     wfc_gemm_workspace.release_device_buffers();
+    if (fft)
+    {
+        transform_blacs_slice(*fft, iks_local, Rs, dmat_Rs, n_elem);
+        global::profiler.stop(__FUNCTION__);
+        return dmat_Rs;
+    }
     for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
     {
         const int nR_this = n_Rs_all[pid];
         if (nR_this < 1) continue;
 
-        Matz transmat(nR_this, nk_local, MAJOR::COL);
-        const size_t n_trans = static_cast<size_t>(nR_this) * nk_local;
-#pragma omp parallel for schedule(static) if (n_trans > 4096)
-        for (size_t i = 0; i < n_trans; ++i)
-        {
-            const int ik_local = static_cast<int>(i / nR_this);
-            const int iR = static_cast<int>(i % nR_this);
-            const auto &kf = kfrac_list[iks_local[ik_local]];
-            const int index = pid * nR_max * 3 + iR * 3;
-            const auto ang = - (kf.x * Rs_all[index] +
-                                kf.y * Rs_all[index + 1] +
-                                kf.z * Rs_all[index + 2]) * TWO_PI;
-            transmat.ptr()[iR + static_cast<size_t>(ik_local) * nR_this] =
-                cplxdb{std::cos(ang), std::sin(ang)};
-        }
-
         Matz rmat(nR_this, n_elem, MAJOR::COL);
-        if (nk_local > 0 && n_elem > 0)
-        {
-            LapackConnector::gemm_f('N', 'N', nR_this, n_elem, nk_local, C_ONE,
-                                    transmat.ptr(), nR_this, kmat.ptr(), nk_local, C_ZERO,
-                                    rmat.ptr(), nR_this);
-        }
-
+        project_k_slice(kfrac_list, iks_local, Rs_all.data() + pid * nR_max * 3,
+                        nR_this, kmat, rmat, MAJOR::ROW);
         const size_t count = static_cast<size_t>(nR_this) * n_elem;
         if (count > static_cast<size_t>(std::numeric_limits<int>::max()))
             throw LIBRPA_RUNTIME_ERROR("local density-matrix Fourier block is too large for MPI collectives");
@@ -1507,7 +1571,11 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
     Matz gf_k(desc_dm.m_loc(), desc_dm.n_loc(), MAJOR::COL);
     auto wfc_gemm_workspace = create_wfc_gemm_workspace(desc_wfc, desc_dm,
                                                         kblacs_ctxt.blacs_h);
-    Matz kmat(nk_local, n_elem, MAJOR::COL);
+    const auto period = local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
+    std::optional<SpatialFFT> fft;
+    if (period) fft.emplace(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, kfrac_list);
+    Matz kmat;
+    if (!fft) kmat.resize(nk_local, n_elem, MAJOR::COL);
     global::profiler.stop("gf_workspace_init");
 
     const double scale_spin = 0.5 * mf.get_n_spins() * mf.get_n_spinor();
@@ -1572,44 +1640,37 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
                                    gf_k, desc_dm,
                                    kblacs_ctxt.blacs_h);
             global::profiler.start("gf_pack_kmat", LIBRPA_VERBOSE_DEBUG);
-#pragma omp parallel for schedule(static) if (n_elem > 4096)
-            for (int i = 0; i != n_elem; ++i)
+            if (fft)
             {
-                kmat.ptr()[ik_local + static_cast<size_t>(i) * nk_local] = gf_k.ptr()[i];
+                if (n_elem) std::copy_n(gf_k.ptr(), n_elem, gf_tau.at(Rs[ik_local]).ptr());
+            }
+            else
+            {
+#pragma omp parallel for schedule(static) if (n_elem > 4096)
+                for (int i = 0; i != n_elem; ++i)
+                    kmat.ptr()[ik_local + static_cast<size_t>(i) * nk_local] = gf_k.ptr()[i];
             }
             global::profiler.stop("gf_pack_kmat");
         }
 
         wfc_gemm_workspace.release_device_buffers();
+        if (fft)
+        {
+            global::profiler.start("gf_k_to_R_local", LIBRPA_VERBOSE_DEBUG);
+            transform_blacs_slice(*fft, iks_local, Rs, gf_tau, n_elem);
+            global::profiler.stop("gf_k_to_R_local");
+            gf.emplace(tau, std::move(gf_tau));
+            continue;
+        }
         for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
         {
             const int nR_this = n_Rs_all[pid];
             if (nR_this < 1) continue;
 
             global::profiler.start("gf_k_to_R_local", LIBRPA_VERBOSE_DEBUG);
-            Matz transmat(nR_this, nk_local, MAJOR::COL);
-            const size_t n_trans = static_cast<size_t>(nR_this) * nk_local;
-#pragma omp parallel for schedule(static) if (n_trans > 4096)
-            for (size_t i = 0; i < n_trans; ++i)
-            {
-                const int ik_local = static_cast<int>(i / nR_this);
-                const int iR = static_cast<int>(i % nR_this);
-                const auto &kf = kfrac_list[iks_local[ik_local]];
-                const int index = pid * nR_max * 3 + iR * 3;
-                const auto ang = - (kf.x * Rs_all[index] +
-                                    kf.y * Rs_all[index + 1] +
-                                    kf.z * Rs_all[index + 2]) * TWO_PI;
-                transmat.ptr()[iR + static_cast<size_t>(ik_local) * nR_this] =
-                    cplxdb{std::cos(ang), std::sin(ang)};
-            }
-
             Matz rmat(nR_this, n_elem, MAJOR::COL);
-            if (nk_local > 0 && n_elem > 0)
-            {
-                LapackConnector::gemm_f('N', 'N', nR_this, n_elem, nk_local, C_ONE,
-                                        transmat.ptr(), nR_this, kmat.ptr(), nk_local, C_ZERO,
-                                        rmat.ptr(), nR_this);
-            }
+            project_k_slice(kfrac_list, iks_local, Rs_all.data() + pid * nR_max * 3,
+                            nR_this, kmat, rmat, MAJOR::ROW);
             global::profiler.stop("gf_k_to_R_local");
 
             const size_t count = static_cast<size_t>(nR_this) * n_elem;

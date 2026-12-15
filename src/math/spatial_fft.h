@@ -3,6 +3,7 @@
 #include <array>
 #include <complex>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "matrix3.h"
@@ -27,6 +28,11 @@ public:
         q_to_r
     };
 
+    // Infer a complete Cartesian product in fractional coordinates, modulo
+    // reciprocal lattice vectors. A single common shift and any order are valid.
+    static std::optional<std::array<int, 3>> mesh_period(
+        const std::vector<Vector3_Order<double>> &points);
+
     SpatialFFT(Kind kind, const std::array<int, 3> &period, const Matrix3 &lat,
                const std::vector<Vector3_Order<double>> &qs);
     ~SpatialFFT();
@@ -49,8 +55,12 @@ public:
     // A complete tile is gathered before any scatter. The destination may
     // reuse the same distinct full blocks at identical element offsets.
     // Partial overlaps between different tiles are not supported.
+    // scale multiplies the normalized inverse (use N for preweighted input).
     void q_to_r(const Cells &rs, const std::vector<QSource> &src, const std::vector<Z *> &dst,
-                std::size_t elements);
+                std::size_t elements, double scale = 1.);
+    // Column-major BLACS staging buffers have shape (local k or R, elements).
+    void q_to_r_interleaved(const Cells &rs, const Z *src, Z *dst,
+                            std::size_t elements, double scale);
 };
 
 }  // namespace librpa_int
