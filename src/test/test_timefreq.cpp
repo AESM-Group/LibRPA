@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-#include "../core/minimax.h"
 #include "../core/timefreq.h"
+#include "../interface/greenx/gx_minimax_wrp.h"
 #include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
 #include "../mpi/global_mpi.h"
@@ -89,13 +89,14 @@ void check_minimax_rejection()
 {
     // The bundled GreenX tables have no five-point grid. Exercise both
     // wrappers and reuse their module storage after a rejected request.
-    constexpr double emin = 0.0125, emax = 10.75;
-    for (int trial = 0; trial < 2; ++trial)
+    int unsupported = 5, supported = 16;
+    double emin = 0.0125, emax = 10.75;
+    for (bool reverse_sine : {false, true})
     {
         bool rejected = false;
         try
         {
-            TFGrids grid(5);
+            TFGrids grid(unsupported);
             grid.generate_minimax(emin, emax);
         }
         catch (const std::runtime_error& error)
@@ -106,17 +107,38 @@ void check_minimax_rejection()
         if (!rejected)
             throw std::runtime_error("unsupported minimax size should be rejected");
 
-        const std::array<double, 5> marker{{-1, -2, -3, -4, -5}};
-        auto points = marker, weights = marker;
-        int ierr = 0;
-        get_minimax_grid_frequency(5, emin, emax, points.data(), weights.data(), ierr);
-        if (ierr != 1 || points != marker || weights != marker)
+        const std::vector<double> grid_marker(unsupported, -41.0);
+        const std::vector<double> transform_marker(unsupported * unsupported, -42.0);
+        const std::array<double, 3> error_marker{{-1, -2, -3}};
+        auto tau = grid_marker, tau_weights = grid_marker;
+        auto points = grid_marker, weights = grid_marker;
+        auto cos_wt = transform_marker, cos_tw = transform_marker;
+        auto sin_wt = transform_marker, sin_tw = transform_marker;
+        auto max_errors = error_marker;
+        int ierr = -1, bare = 0;
+        double regularization = 0.0, cos_error, sin_error, max_sin_error;
+        gx_minimax_grid_wrp(&unsupported, &emin, &emax, tau.data(), tau_weights.data(),
+                            points.data(), weights.data(), cos_wt.data(), cos_tw.data(),
+                            sin_wt.data(), max_errors.data(), &cos_error, &ierr, &bare,
+                            &regularization, reverse_sine ? sin_tw.data() : nullptr,
+                            &sin_error, &max_sin_error);
+        // The scalar Fortran intent(out) estimates are undefined on failure.
+        if (ierr != 1 || tau != grid_marker || tau_weights != grid_marker ||
+            points != grid_marker || weights != grid_marker || max_errors != error_marker ||
+            cos_wt != transform_marker || cos_tw != transform_marker ||
+            sin_wt != transform_marker || sin_tw != transform_marker)
+            throw std::runtime_error("failed minimax grid must leave caller buffers untouched");
+
+        ierr = -1;
+        gx_minimax_grid_frequency_wrp(&unsupported, &emin, &emax, points.data(), weights.data(), &ierr);
+        if (ierr != 1 || points != grid_marker || weights != grid_marker)
             throw std::runtime_error("failed frequency grid must leave caller buffers untouched");
 
-        TFGrids valid(16);
+        TFGrids valid(supported);
         valid.generate_minimax(emin, emax);
         std::vector<double> omega(valid.size()), weight(valid.size());
-        get_minimax_grid_frequency(16, emin, emax, omega.data(), weight.data(), ierr);
+        ierr = -1;
+        gx_minimax_grid_frequency_wrp(&supported, &emin, &emax, omega.data(), weight.data(), &ierr);
         if (ierr != 0)
             throw std::runtime_error("valid frequency grid rejected after failed request");
         if (omega != valid.get_freq_nodes() || weight != valid.get_freq_weights())
