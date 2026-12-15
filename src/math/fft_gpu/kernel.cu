@@ -76,6 +76,12 @@ std::size_t completed_gpu_batches()
 }
 #endif
 
+bool DeviceBuffer::available()
+{
+    int count = 0;
+    return FFT_RT(GetDeviceCount)(&count) == FFT_RT(Success) && count > 0;
+}
+
 DeviceBuffer::~DeviceBuffer()
 {
     if (data) (void)FFT_RT(Free)(data);

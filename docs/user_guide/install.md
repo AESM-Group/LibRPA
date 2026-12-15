@@ -12,6 +12,8 @@ To build LibRPA, you need:
 - Git or `patch`.
 
 GPU builds also need the CUDA toolkit and NCCL, or ROCm and RCCL.
+The built-in spatial FFT kernels require a device compiler for the
+selected backend. HIP builds require CMake 3.21 or newer.
 
 ## Third-party dependencies
 

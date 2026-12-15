@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <stdexcept>
 #include <type_traits>
 
 namespace librpa_int
@@ -36,7 +37,7 @@ struct SpatialFFT::Plan
     std::vector<int> permutation;
     std::unique_ptr<Value[]> buffers;
     std::size_t capacity = 0;
-#ifdef LIBRPA_ENABLE_GPU_FFT
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
     spatial::DeviceBuffer device;
     int root_count = 0;
 #endif
@@ -160,8 +161,8 @@ struct SpatialFFT::Plan
             q_index.push_back(k);
         }
         if (!prepare_axes()) return false;
-#ifdef LIBRPA_ENABLE_GPU_FFT
-        if ((n & (n - 1)) == 0 && n <= 1024)
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+        if ((n & (n - 1)) == 0 && n <= 1024 && spatial::DeviceBuffer::available())
         {
             // The longest power-of-two axis contains all smaller roots.
             const auto &roots = std::max_element(stages.begin(), stages.end(),
@@ -233,7 +234,7 @@ struct SpatialFFT::Plan
                 else
                     dst[b][e + k] = Z(scale * v[k].re, scale * v[k].im);
         };
-#ifdef LIBRPA_ENABLE_GPU_FFT
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (device.data)
         {
             for (std::size_t e = 0; e < elements; )
@@ -307,4 +308,64 @@ bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<const Z *> &src,
     return plan_ && plan_->kind == Kind::q_to_r &&
            plan_->run(rs, src, dst, elements, 1. / plan_->n);
 }
+
+bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<QSource> &src,
+                        const std::vector<Z *> &dst, std::size_t elements)
+{
+    return plan_ && plan_->kind == Kind::q_to_r &&
+           plan_->run(rs, src, dst, elements, 1. / plan_->n);
+}
+
+template <class Source, class T>
+void sum_unmatched_modes(const Matrix3 &lat, const std::vector<Vector3_Order<int>> &rs,
+                         const std::vector<Vector3_Order<double>> &qs,
+                         const std::vector<Source> &src, const std::vector<T *> &dst,
+                         std::size_t elements, double scale)
+{
+    constexpr bool inverse = std::is_same_v<Source, SpatialFFT::QSource>;
+    if (src.size() != (inverse ? qs.size() : rs.size()) ||
+        dst.size() != (inverse ? rs.size() : qs.size()))
+        throw std::invalid_argument("Inconsistent spatial transform dimensions");
+    if (!elements) return;
+#pragma omp parallel for schedule(static) if(dst.size() > 1)
+    for (std::size_t b = 0; b < dst.size(); ++b)
+    {
+        auto *out = dst[b];
+        std::fill_n(out, elements, T{});
+        for (std::size_t a = 0; a < src.size(); ++a)
+        {
+            const auto &q = qs[inverse ? a : b];
+            const auto &r = rs[inverse ? b : a];
+            const auto angle = (inverse ? -TWO_PI : TWO_PI) * (q * (r * lat));
+            const auto phase = scale * std::complex<double>(std::cos(angle), std::sin(angle));
+            if constexpr (inverse)
+            {
+                const auto [data, conjugate] = src[a];
+                if (!data) continue;
+                for (std::size_t e = 0; e < elements; ++e)
+                {
+                    const auto z = conjugate ? std::conj(data[e]) : data[e];
+                    if constexpr (std::is_same_v<T, double>)
+                        out[e] += (phase * z).real();
+                    else
+                        out[e] += phase * z;
+                }
+            }
+            else
+                for (std::size_t e = 0; e < elements; ++e) out[e] += phase * src[a][e];
+        }
+    }
+}
+
+using Z = std::complex<double>;
+using Rs = std::vector<Vector3_Order<int>>;
+using Qs = std::vector<Vector3_Order<double>>;
+template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
+    const std::vector<const double *> &, const std::vector<Z *> &, std::size_t, double);
+template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
+    const std::vector<const Z *> &, const std::vector<Z *> &, std::size_t, double);
+template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
+    const std::vector<SpatialFFT::QSource> &, const std::vector<Z *> &, std::size_t, double);
+template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
+    const std::vector<SpatialFFT::QSource> &, const std::vector<double *> &, std::size_t, double);
 }  // namespace librpa_int

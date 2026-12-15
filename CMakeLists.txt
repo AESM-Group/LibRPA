@@ -24,9 +24,6 @@ set(LIBRPA_DRIVER_NAME         "chi0_main.exe")
 # Convention:
 # - `LIBRPA_USE_` for thirdparty/external components
 # - `LIBRPA_ENABLE_` for internal components (binding, test, ...)
-option(LIBRPA_ENABLE_SPATIAL_FFT   "Enable local periodic spatial FFTs" OFF)
-option(LIBRPA_ENABLE_INPLACE_FFT   "Reuse eligible spatial FFT input storage" OFF)
-option(LIBRPA_ENABLE_GPU_FFT       "Offload supported spatial FFTs to CUDA or HIP" OFF)
 option(LIBRPA_USE_LIBRI            "Use LibRI for tensor contraction in LibRPA" ON)
 option(LIBRPA_USE_LIBRI_GPU        "Use GPU tensor contractions in LibRI" OFF)
 option(LIBRPA_USE_ELPA             "Use ELPA for distributed eigensolvers" OFF)
@@ -211,15 +208,6 @@ endif()
 set(CMAKE_REQUIRED_LIBRARIES "${_librpa_required_libraries_save}")
 unset(_librpa_required_libraries_save)
 unset(_librpa_filesystem_check_source)
-
-if(LIBRPA_ENABLE_INPLACE_FFT AND NOT LIBRPA_ENABLE_SPATIAL_FFT)
-  message(FATAL_ERROR "LIBRPA_ENABLE_INPLACE_FFT requires LIBRPA_ENABLE_SPATIAL_FFT")
-endif()
-
-if(LIBRPA_ENABLE_GPU_FFT AND
-   (NOT LIBRPA_ENABLE_SPATIAL_FFT OR NOT (LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)))
-  message(FATAL_ERROR "LIBRPA_ENABLE_GPU_FFT requires LIBRPA_ENABLE_SPATIAL_FFT and CUDA or HIP")
-endif()
 
 if(LIBRPA_USE_CUDA AND LIBRPA_USE_HIP)
   message(FATAL_ERROR "LIBRPA_USE_CUDA and LIBRPA_USE_HIP are mutually exclusive")
@@ -502,7 +490,6 @@ if(LIBRPA_USE_DDLA)
   string(APPEND LIBRPA_THIRDPARTY_SUMMARY " ")
   message(STATUS "LibDDLA source: ${_libddla_status} ${_libddla_source_dir} ${LIBDDLA_PATH}")
 endif()
-message(STATUS "Spatial FFT                    : ${LIBRPA_ENABLE_SPATIAL_FFT} (in-place: ${LIBRPA_ENABLE_INPLACE_FFT}, GPU: ${LIBRPA_ENABLE_GPU_FFT})")
 message(STATUS "Use LibDDLA                    : ${LIBRPA_USE_DDLA}")
 
 if(LIBRPA_USE_HIP)
@@ -579,7 +566,7 @@ if(LIBRPA_ENABLE_DRIVER)
   message(STATUS "LibRPA driver enabled")
 endif()
 # Enable the device language where both the kernel and its consumers can see it.
-if(LIBRPA_ENABLE_GPU_FFT)
+if(LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)
   if(LIBRPA_USE_CUDA)
     enable_language(CUDA)
   else()

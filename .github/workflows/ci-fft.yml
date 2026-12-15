@@ -31,7 +31,6 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DBLA_VENDOR=OpenBLAS -DLIBRPA_ENABLE_FORTRAN_BIND=OFF \
-            -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_INPLACE_FFT=ON \
             -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON
           cmake --build build --parallel 2 --target \
             rpa_exe test_spatial_fft test_epsilon test_conventional_chi0 \
@@ -57,7 +56,7 @@ jobs:
           grep -Eq '^chi0 delayed CT/FT enabled: (1|true) ' "$delayed"/librpa/*myid*.out
           grep -Eq "$fft" "$immediate"/librpa/*myid*.out
           grep -Eq "$fft" "$delayed"/librpa/*myid*.out
-          grep -Eq ' q_atpair_all\.size\(\)[1-9][0-9]*$' "$reduced"/librpa/*myid*.out
+          grep -Eq 'Immediate chi0 unmatched blocks: [1-9][0-9]*$' "$reduced"/librpa/*myid*.out
           if grep -Eq "$fft" "$reduced"/librpa/*myid*.out; then
             echo "Unexpected FFT on the reduced q grid"
             exit 1

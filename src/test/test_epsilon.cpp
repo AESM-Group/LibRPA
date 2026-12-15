@@ -356,13 +356,9 @@ void test_wc_fourier_single_mode()
                                  pbc, pbc.Rlist, false, "", false);
     log.check_fft("FFT dense Wc q->R batches: ");
     log.check_fft("FFT atom-pair Wc q->R blocks: ");
-#ifdef LIBRPA_ENABLE_INPLACE_FFT
     log.require("Dense Wc separate output elements: 0\n");
     for (std::size_t i = 0; i < original.size(); ++i)
         assert(original[i].lock() == atom.at(0).at(1).at(pbc.Rlist[i]).sptr());
-#else
-    for (const auto &tile : original) assert(tile.expired());
-#endif
     for (const auto &r : pbc.Rlist)
     {
         const auto &x = wr.at(0.5).at(r);
@@ -380,21 +376,39 @@ void test_wc_fourier_single_mode()
     }
 
     // Equivalent translations outside the supported FFT range must keep
-    // the packed inputs intact for the direct GEMM.
+    // the packed inputs intact for evaluation at the supplied positions.
     auto translated = pbc;
     for (auto &r : translated.Rlist) r.x += 6;
     FFTTestLog fallback;
     const auto direct = FT_Wc_freq_q(comm, dense, translated, true);
     assert(dense.empty());
-#ifdef LIBRPA_ENABLE_SPATIAL_FFT
     fallback.require("FFT dense Wc q->R batches: 0\n");
     fallback.require("Dense Wc separate output elements: 114\n");
-#endif
     for (const auto &r : translated.Rlist)
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 19; ++j)
                 assert_complex_close(direct.at(0.5).at(r)(i, j),
                                      wr.at(0.5).at({r.x - 6, r.y, r.z})(i, j), 1.e-12);
+}
+
+void test_wc_time_reversal_fft()
+{
+    const auto pbc = make_wq_reduced_pbc();
+    const AtomicBasis basis(std::vector<std::size_t>{1});
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old input;
+    const cplxdb z{0.25, 0.75};
+    add_scalar_wq_block(input, 0, 0, pbc.klist.at(0), {1., 0.});
+    add_scalar_wq_block(input, 0, 0, pbc.klist.at(1), z);
+    FFTTestLog log;
+    const auto wr = FT_Wc_q2R(global::mpi_comm_global_h, basis, {}, std::move(input),
+                              TFGrids{}, pbc, pbc.Rlist, false, "", false);
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
+    for (const auto &r : pbc.Rlist)
+    {
+        const auto phase = std::polar(1., -TWO_PI * r.x / 3.);
+        const auto expected = (1. + 2. * (z * phase).real()) / 3.;
+        assert_complex_close(wr.at(0).at(0).at(r)(0, 0), expected, 1.e-12);
+    }
 }
 
 void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
@@ -1912,6 +1926,7 @@ int main(int argc, char *argv[])
         test_head_only_trace_logdet_can_use_reduced_response(blacs_h);
         test_trace_logdet_accounts_for_complex_row_pivot(blacs_h);
         test_wc_fourier_single_mode();
+        test_wc_time_reversal_fft();
         test_wq_to_wr_symmetry_reduced_q_matches_full_bz();
         test_wq_to_wr_antiunitary_member_conjugates();
         test_wq_to_wr_symmetry_collective_handles_empty_local_rank();

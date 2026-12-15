@@ -206,7 +206,7 @@ void write_chi0_export_response(const Chi0 &chi0_export_object, const std::strin
     // These are unscreened response matrices, not epsilon, W or Wc.
     const auto chi0_rspace_atom_blocks =
         FT_Wc_q2R(chi0_export_object.comm_h, chi0_aux_basis, chi0_export_object.symmetry_context,
-                  chi0_q_atom_blocks, chi0_export_object.tfg, chi0_export_pbc,
+                  std::move(chi0_q_atom_blocks), chi0_export_object.tfg, chi0_export_pbc,
                   chi0_export_pbc.Rlist, true, "", false);
 
     // Only rank 0 writes. Its I/O error is shared with all ranks below, so a failed

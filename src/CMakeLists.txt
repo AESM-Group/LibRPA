@@ -27,18 +27,10 @@ set_target_properties(rpa_lib PROPERTIES
 
 target_link_libraries(rpa_lib PRIVATE ${LIBRPA_GREENX_TARGET})
 
-if(LIBRPA_ENABLE_SPATIAL_FFT)
-  target_sources(rpa_lib PRIVATE math/spatial_fft.cpp)
-  target_compile_definitions(rpa_lib PRIVATE LIBRPA_ENABLE_SPATIAL_FFT)
-  if(LIBRPA_ENABLE_INPLACE_FFT)
-    set_property(SOURCE core/chi0.cpp core/epsilon.cpp APPEND PROPERTY
-      COMPILE_DEFINITIONS LIBRPA_ENABLE_INPLACE_FFT)
-  endif()
-  if(LIBRPA_ENABLE_GPU_FFT)
-    add_subdirectory(math/fft_gpu)
-    target_sources(rpa_lib PRIVATE $<TARGET_OBJECTS:spatial_fft_gpu>)
-    target_compile_definitions(rpa_lib PRIVATE LIBRPA_ENABLE_GPU_FFT)
-  endif()
+target_sources(rpa_lib PRIVATE math/spatial_fft.cpp)
+if(LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)
+  add_subdirectory(math/fft_gpu)
+  target_sources(rpa_lib PRIVATE $<TARGET_OBJECTS:spatial_fft_gpu>)
 endif()
 
 if(LIBRPA_ELPA_TARGET)

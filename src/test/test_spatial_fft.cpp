@@ -43,6 +43,31 @@ void check_independent_real_fields()
         }
 }
 
+// A subset of q owners, sparse R inputs and off-grid phases cannot
+// assume a complete local mesh. Use analytic phases for both directions.
+void check_unmatched_modes()
+{
+    const std::vector<R> cells{{1,0,0}, {-1,0,0}};
+    const std::vector<Q> qs{{0.125,0,0}};
+    const double x = 2., y = -1.;
+    const Z a(2., 1.), b(-1., 3.);
+    Z result;
+    const std::vector<Z *> out{&result};
+    const auto phase = std::polar(1., TWO_PI / 8);
+    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs,
+                        std::vector<const double *>{&x, &y}, out, 1, 2.);
+    assert(std::abs(result - 2. * (x * phase + y * std::conj(phase))) < 1.e-12);
+    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs,
+                        std::vector<const Z *>{&a, &b}, out, 1, 1.);
+    assert(std::abs(result - (a * phase + b * std::conj(phase))) < 1.e-12);
+    const std::vector<SpatialFFT::QSource> input{{&a, true}};
+    Z first, second;
+    const std::vector<Z *> values{&first, &second};
+    sum_unmatched_modes(Matrix3::IDENTITY, cells, qs, input, values, 1, 0.25);
+    assert(std::abs(first - std::conj(a * phase) / 4.) < 1.e-12);
+    assert(std::abs(second - std::conj(a) * phase / 4.) < 1.e-12);
+}
+
 template <class T, int ne = 37>
 void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_batches)
 {
@@ -172,6 +197,7 @@ void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_ba
 int main()
 {
     check_independent_real_fields();
+    check_unmatched_modes();
     // The last argument is the expected number of completed GPU batches
     // per direction in a GPU build. The first case has a partial second batch.
     check<double, 1027>({2, 4, 2}, 2., 2);

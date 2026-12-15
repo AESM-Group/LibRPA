@@ -23,6 +23,7 @@ struct DeviceBuffer
     DeviceBuffer(const DeviceBuffer &) = delete;
     DeviceBuffer &operator=(const DeviceBuffer &) = delete;
     ~DeviceBuffer();
+    static bool available();
     void allocate(std::size_t capacity, const Value *roots, int root_count);
     void transform(int lanes, int nx, int ny, int nz, int root_count) const;
 };
