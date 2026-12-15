@@ -12,6 +12,7 @@
  *   Q = C† S Φ = conj(wfc) * S * Φ.
  */
 
+#include "../math/spatial_fft.h"
 #include "correlated_subspace.h"
 
 #include <algorithm>
@@ -744,21 +745,39 @@ void CorrelatedSubspace::compute_T_R()
     T_R_.resize(n_R);
 
     // T(R) = (1/Nk) Σ_k exp(-i2π k·R) Φ(k)
-    for (int iR = 0; iR < n_R; ++iR)
+    const auto mesh = SpatialFFT::mesh_period(kfrac_list_);
+    if (mesh && n_R > 1)
     {
-        T_R_[iR] = ComplexMatrix(nao_, n_corr_);
-        T_R_[iR].zero_out();
-
-        for (int ik = 0; ik < n_kpoints_; ++ik)
+        std::vector<SpatialFFT::QSource> src;
+        std::vector<std::complex<double>*> dst;
+        for (int ik = 0; ik < n_kpoints_; ++ik) src.push_back({phi_k_[ik].c, false});
+        for (auto& block : T_R_)
         {
-            const auto phase = fourier_phase(kfrac_list_[ik], R_list_[iR]);
-            const auto phase_conj = std::conj(phase);
-            for (int i = 0; i < nao_; ++i)
-                for (int j = 0; j < n_corr_; ++j) T_R_[iR](i, j) += phase_conj * phi_k_[ik](i, j);
+            block.create(nao_, n_corr_);
+            dst.push_back(block.c);
         }
+        SpatialFFT fft(SpatialFFT::Kind::q_to_r, *mesh, Matrix3::IDENTITY, kfrac_list_);
+        fft.q_to_r(R_list_, src, dst, T_R_.front().size);
+    }
+    else
+    {
+        // The duality contract also admits non-Cartesian finite grids.
+        for (int iR = 0; iR < n_R; ++iR)
+        {
+            T_R_[iR] = ComplexMatrix(nao_, n_corr_);
+            T_R_[iR].zero_out();
 
-        const double inv_nk = 1.0 / static_cast<double>(n_kpoints_);
-        for (int idx = 0; idx < T_R_[iR].size; ++idx) T_R_[iR].c[idx] *= inv_nk;
+            for (int ik = 0; ik < n_kpoints_; ++ik)
+            {
+                const auto phase = fourier_phase(kfrac_list_[ik], R_list_[iR]);
+                const auto phase_conj = std::conj(phase);
+                for (int i = 0; i < nao_; ++i)
+                    for (int j = 0; j < n_corr_; ++j) T_R_[iR](i, j) += phase_conj * phi_k_[ik](i, j);
+            }
+
+            const double inv_nk = 1.0 / static_cast<double>(n_kpoints_);
+            for (int idx = 0; idx < T_R_[iR].size; ++idx) T_R_[iR].c[idx] *= inv_nk;
+        }
     }
 
     T_valid_ = true;

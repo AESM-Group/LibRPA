@@ -38,6 +38,7 @@
 #endif
 #include "../utils/utils_mem.h"
 #include "symmetry_context.h"
+#include "bvk_fft.h"
 #include "atom.h"
 #include "atomic_basis.h"
 #include "chi0.h"
@@ -2718,6 +2719,8 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                     const RSigcMap *R_sigc;
                                 };
 
+                                const auto mesh = SpatialFFT::mesh_period(kfrac_target);
+                                std::optional<SpatialFFT> fft;
                                 std::vector<FourierSigcTask> fourier_tasks;
                                 for (const auto &[IJ, R_sigc]: it_sp_f->second)
                                 {
@@ -2728,6 +2731,15 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                         this->atbasis_wfc.get_atom_nb(static_cast<int>(I)));
                                     const int n_J = static_cast<int>(
                                         this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
+                                    if (mesh && n_target_kpoints > 1 && R_sigc.size() > 1)
+                                    {
+                                        if (!fft)
+                                            fft.emplace(SpatialFFT::Kind::complex_r_to_q, *mesh,
+                                                        Matrix3::IDENTITY, kfrac_target);
+                                        project_bvk_pair(*fft, bvk_remap, IJ, R_sigc, n_I, n_J,
+                                                         n_target_kpoints, sigc_I_Jik_mat[I]);
+                                        continue;
+                                    }
                                     for (int ik = 0; ik != n_target_kpoints; ++ik)
                                         fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_sigc});
                                 }
@@ -2735,7 +2747,7 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                 std::vector<Matz> fourier_results(fourier_tasks.size());
                                 const auto n_fourier_tasks =
                                     static_cast<std::ptrdiff_t>(fourier_tasks.size());
-                                #pragma omp parallel for schedule(dynamic)
+                                #pragma omp parallel for schedule(dynamic) if (n_fourier_tasks > 1)
                                 for (std::ptrdiff_t itask = 0; itask < n_fourier_tasks; ++itask)
                                 {
                                     const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];

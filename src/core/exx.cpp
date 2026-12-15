@@ -26,9 +26,11 @@
 #include "../utils/libri_utils.h"
 #include "../utils/profiler.h"
 #include "symmetry_context.h"
+#include "bvk_fft.h"
 #include "../utils/utils_mem.h"
 #include "atomic_basis.h"
 #include "meanfield_mpi.h"
+#include "meanfield_fft.h"
 #include "geometry.h"
 #include "librpa_enums.h"
 #include "../math/la_connector.h"
@@ -316,6 +318,13 @@ static void build_dmat_libri_kserial(
             member_kfrac_targets.clear();
         }
     }
+    std::map<Vector3_Order<int>, ComplexMatrix> density;
+    if (!restore_symmetry_kstars && !restore_symmetry_kstars_from_full_grid)
+    {
+        const auto cells = batch_mean_field_cells(map_R_IJs, kfrac_list, mf.get_n_aos());
+        if (!cells.empty())
+            density = mf.get_dmat_cplx_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list, cells);
+    }
     for (const auto &R_IJs: map_R_IJs)
     {
         const auto &R = R_IJs.first;
@@ -327,7 +336,9 @@ static void build_dmat_libri_kserial(
                                        restore_symmetry_kstars_from_full_grid
                                            ? &full_grid_kstar_representatives
                                            : nullptr)
-                : mf.get_dmat_cplx_R(ispin, ispinor_bra, ispinor_ket, kfrac_list, R);
+                : density.empty()
+                    ? mf.get_dmat_cplx_R(ispin, ispinor_bra, ispinor_ket, kfrac_list, R)
+                    : std::move(density.at(R));
         // global::ofs_myid << R << std::endl;
         // print_complex_matrix("dmat_cplx[R]", dmat_cplx, global::ofs_myid, true);
         omp_lock_t dmat_lock;
@@ -1614,6 +1625,8 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                             const RExxMap *R_exx;
                         };
 
+                        const auto mesh = SpatialFFT::mesh_period(kfrac_target);
+                        std::optional<SpatialFFT> fft;
                         std::vector<FourierExxTask> fourier_tasks;
                         for (const auto &[I_atom, J_Rexx] : exx_blocks)
                         {
@@ -1626,6 +1639,17 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                                 const ExxIJKAtomKey J = J_atom;
                                 const int n_J = static_cast<int>(
                                     this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
+                                if (mesh && n_target_kpoints > 1 && R_exx.size() > 1)
+                                {
+                                    using Block = typename RExxMap::mapped_type;
+                                    constexpr auto kind = std::is_same_v<Block, Matd>
+                                        ? SpatialFFT::Kind::real_r_to_q
+                                        : SpatialFFT::Kind::complex_r_to_q;
+                                    if (!fft) fft.emplace(kind, *mesh, Matrix3::IDENTITY, kfrac_target);
+                                    project_bvk_pair(*fft, bvk_remap, {I, J}, R_exx, n_I, n_J,
+                                                     n_target_kpoints, exx_I_Jik_mat[I]);
+                                    continue;
+                                }
                                 for (int ik = 0; ik != n_target_kpoints; ++ik)
                                     fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_exx});
                             }
@@ -1634,7 +1658,7 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                         std::vector<Matz> fourier_results(fourier_tasks.size());
                         const auto n_fourier_tasks =
                             static_cast<std::ptrdiff_t>(fourier_tasks.size());
-                        #pragma omp parallel for schedule(dynamic)
+                        #pragma omp parallel for schedule(dynamic) if (n_fourier_tasks > 1)
                         for (std::ptrdiff_t itask = 0; itask < n_fourier_tasks; ++itask)
                         {
                             const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];

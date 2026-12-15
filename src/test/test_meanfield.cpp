@@ -932,6 +932,43 @@ void test_spinor_kstar_gf_restore_zero_fills_missing_channels()
     }
 }
 
+void test_shifted_mean_field_mesh()
+{
+    using namespace librpa_int;
+    const std::vector<Vector3_Order<double>> ks{{.5,0,0}, {1./6,0,0}, {-1./6,0,0}};
+    const std::vector<Vector3_Order<int>> rs{{1,0,0}, {-1,0,0}, {0,0,0}};
+    const std::vector<bool> mask{true, false};
+    MeanField mf(1, 3, 2, 2);
+    mf.get_efermi() = 0.;
+    for (int ik = 0; ik < 3; ++ik)
+    {
+        auto &w = mf.get_eigenvectors()[0][0][ik];
+        w.create(2, 2);
+        for (int i = 0; i < 2; ++i)
+        {
+            mf.get_weight()[0](ik, i) = .2 + .05 * ik;
+            mf.get_eigenvals()[0](ik, i) = i - .5;
+            w(i, 0) = {1., .2 * ik};
+            w(i, 1) = {.1 * i, .5};
+        }
+    }
+    const auto dm = mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
+    const auto gf = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, rs, mask);
+    for (const auto &r : rs)
+    {
+        const auto ref = mf.get_dmat_cplx_R(0, 0, 0, ks, r);
+        assert((dm.at(r) - ref).get_max_abs() < 1.e-12);
+        for (const double tau : {-.7, .3})
+        {
+            ComplexMatrix expected(2, 2);
+            for (int ik = 0; ik < 3; ++ik)
+                expected += std::polar(1., -2. * std::acos(-1.) * ks[ik].x * r.x)
+                          * mf.get_gf_cplx_imagtime(0, 0, 0, ik, tau, mask);
+            assert((gf.at(tau).at(r) - expected).get_max_abs() < 1.e-12);
+        }
+    }
+}
+
 void test_gf_band_mask()
 {
     using namespace librpa_int;
@@ -1374,6 +1411,7 @@ void test_spinor_kstar_dmat_restore_unitary_matches_scalar_with_gauge()
 int main(int argc, char *argv[])
 {
     test_BCC_He_gamma_minimal_basis_aims();
+    test_shifted_mean_field_mesh();
     test_gf_band_mask();
     test_state_index_energy_bounds();
     test_find_highest_occupied_state();

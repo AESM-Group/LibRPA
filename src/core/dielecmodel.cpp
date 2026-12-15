@@ -1,3 +1,4 @@
+#include "../math/spatial_fft.h"
 #include "dielecmodel.h"
 
 #include <algorithm>
@@ -230,16 +231,49 @@ HeadwingCsIJKMap fourier_headwing_cs_to_ijk(
         }
     }
 
+    std::vector<Vector3_Order<double>> ks;
+    for (const auto &target : targets) ks.push_back(target.kfrac);
+    const auto period = SpatialFFT::mesh_period(ks);
+    std::optional<SpatialFFT> fft;
+    HeadwingCsIJKMap Cs_I_Jtarget;
     std::vector<FourierCsTask> fourier_tasks;
-    fourier_tasks.reserve(pair_blocks.size() * targets.size());
     for (std::size_t ipair = 0; ipair != pair_blocks.size(); ++ipair)
-        for (std::size_t itarget = 0; itarget != targets.size(); ++itarget)
-            fourier_tasks.push_back({ipair, itarget});
+    {
+        const auto &pair = pair_blocks[ipair];
+        if (!period || targets.size() == 1 || pair.R_blocks.size() == 1)
+        {
+            for (std::size_t itarget = 0; itarget != targets.size(); ++itarget)
+                fourier_tasks.push_back({ipair, itarget});
+            continue;
+        }
+        if (!fft) fft.emplace(SpatialFFT::Kind::real_r_to_q, *period, Matrix3::IDENTITY, ks);
+        std::vector<Vector3_Order<int>> cells;
+        std::vector<const double *> src;
+        std::vector<cplxdb *> dst;
+        const std::size_t mu = pair.n_mu, ni = pair.n_I, nj = pair.n_J;
+        for (const auto &block : pair.R_blocks)
+        {
+            cells.push_back(block.R);
+            if (!block.tensor->data || block.tensor->data->size() != mu * ni * nj)
+                throw LIBRPA_RUNTIME_ERROR("Head/wing Cs size differs from the AO and ABF bases");
+            src.push_back(std::begin(*block.tensor->data));
+        }
+        for (const auto &target : targets)
+        {
+            auto [it, inserted] = Cs_I_Jtarget[pair.I].try_emplace(
+                HeadwingIJKKey{static_cast<HeadwingIJKAtomKey>(pair.J), target.target_id},
+                RI::Tensor<cplxdb>({mu, ni, nj}));
+            if (!inserted) throw LIBRPA_RUNTIME_ERROR("Duplicate head/wing Fourier target");
+            auto &tensor = it->second;
+            dst.push_back(std::begin(*tensor.data));
+        }
+        fft->r_to_q(cells, src, dst, mu * ni * nj, 1.);
+    }
 
     std::vector<std::shared_ptr<std::valarray<complex<double>>>> fourier_results(
         fourier_tasks.size());
     const auto n_tasks = static_cast<std::ptrdiff_t>(fourier_tasks.size());
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) if (n_tasks > 1)
     for (std::ptrdiff_t itask = 0; itask < n_tasks; ++itask)
     {
         const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];
@@ -271,7 +305,6 @@ HeadwingCsIJKMap fourier_headwing_cs_to_ijk(
         fourier_results[static_cast<std::size_t>(itask)] = std::move(data);
     }
 
-    HeadwingCsIJKMap Cs_I_Jtarget;
     for (std::size_t itask = 0; itask != fourier_tasks.size(); ++itask)
     {
         const auto &task = fourier_tasks[itask];

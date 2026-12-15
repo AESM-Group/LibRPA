@@ -281,7 +281,7 @@ struct SpatialFFT::Plan
         work.resize(threads * work_size);
     }
 
-    template <int width, class Source, class Destination>
+    template <int width, bool interleaved, class Source, class Destination>
     void run(const Cells &rs, const std::vector<Source> &src, const std::vector<Destination> &dst,
              std::size_t elements, double scale)
     {
@@ -297,6 +297,7 @@ struct SpatialFFT::Plan
             {
                 const auto [data, conjugate] = src[i];
                 if (!data) return {};
+                if constexpr (interleaved) e *= nq;
                 return {data[e].real(), conjugate ? -data[e].imag() : data[e].imag()};
             }
             else if constexpr (std::is_same_v<Source, const double *>)
@@ -305,8 +306,11 @@ struct SpatialFFT::Plan
                 return {src[i][e].real(), src[i][e].imag()};
         };
 
-        const std::size_t count = std::min<std::size_t>(threads, 1 + (elements - 1) / width);
-#pragma omp parallel for schedule(static) num_threads(count)
+        // Tiny meshes cost less than a worker wake-up. Keep the same FFT
+        // and require at least one 8-cell, 16x16 block of work per worker.
+        const auto workers = std::max<std::size_t>(1, elements * n / 2048);
+        const auto count = std::min({std::size_t(threads), 1 + (elements - 1) / width, workers});
+#pragma omp parallel for schedule(static) num_threads(count) if(count > 1)
         for (std::size_t e = 0; e < elements; e += width)
         {
             const int len = std::min<std::size_t>(elements - e, width);
@@ -361,7 +365,7 @@ struct SpatialFFT::Plan
                         for (int k = 0; k < len; ++k)
                         {
                             const auto z = shifted ? multiply(v[k], w) : v[k];
-                            auto &out = dst[i][e + k];
+                            auto &out = dst[i][(e + k) * (interleaved ? rs.size() : 1)];
                             if (&grid == &grids.front()) out = {};
                             if constexpr (std::is_same_v<Destination, double *>) out += scale * z.re;
                             else out += Z(scale * z.re, scale * z.im);
@@ -379,15 +383,62 @@ struct SpatialFFT::Plan
         }
     }
 
-    template <class Source, class Destination>
+    template <bool interleaved = false, class Source, class Destination>
     void transform(Kind direction, const Cells &rs, const std::vector<Source> &src,
                    const std::vector<Destination> &dst, std::size_t elements, double scale)
     {
         if (direction != kind) throw std::invalid_argument("Inconsistent spatial FFT direction");
-        if (lanes == tile) run<tile>(rs, src, dst, elements, scale);
-        else run<1>(rs, src, dst, elements, scale);
+        if (lanes == tile) run<tile, interleaved>(rs, src, dst, elements, scale);
+        else run<1, interleaved>(rs, src, dst, elements, scale);
     }
 };
+
+std::optional<std::array<int, 3>> SpatialFFT::mesh_period(
+    const std::vector<Vector3_Order<double>> &points)
+{
+    if (points.empty() || points.size() > std::numeric_limits<int>::max()) return std::nullopt;
+    const auto origin = points.front().to_array();
+    std::array<double, 3> step{1., 1., 1.};
+    for (const auto &point : points)
+    {
+        const auto p = point.to_array();
+        for (int d = 0; d < 3; ++d)
+        {
+            const double delta = p[d] - origin[d];
+            if (!std::isfinite(delta)) return std::nullopt;
+            const double distance = std::abs(delta - std::round(delta));
+            if (distance > 1.e-12) step[d] = std::min(step[d], distance);
+        }
+    }
+    Cell dims;
+    auto remaining = points.size();
+    for (int d = 0; d < 3; ++d)
+    {
+        const double count = std::round(1. / step[d]);
+        if (count > remaining) return std::nullopt;
+        dims[d] = static_cast<int>(count);
+        if (remaining % dims[d]) return std::nullopt;
+        remaining /= dims[d];
+    }
+    if (remaining != 1) return std::nullopt;
+    std::vector<bool> seen(points.size());
+    for (const auto &point : points)
+    {
+        const auto p = point.to_array();
+        Cell mode;
+        for (int d = 0; d < 3; ++d)
+        {
+            const double delta = p[d] - origin[d];
+            const double x = (delta - std::round(delta)) * dims[d];
+            if (std::abs(x - std::round(x)) > 1.e-12) return std::nullopt;
+            mode[d] = static_cast<int>(std::round(x));
+        }
+        const auto index = index_on_grid(mode, dims);
+        if (seen[index]) return std::nullopt;
+        seen[index] = true;
+    }
+    return dims;
+}
 
 SpatialFFT::SpatialFFT(Kind kind, const Cell &period, const Matrix3 &lat,
                        const std::vector<Vector3_Order<double>> &qs)
@@ -426,8 +477,18 @@ void SpatialFFT::q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
 }
 
 void SpatialFFT::q_to_r(const Cells &rs, const std::vector<QSource> &src,
-                        const std::vector<Z *> &dst, std::size_t elements)
+                        const std::vector<Z *> &dst, std::size_t elements, double scale)
 {
-    plan_->transform(Kind::q_to_r, rs, src, dst, elements, 1. / plan_->n);
+    plan_->transform(Kind::q_to_r, rs, src, dst, elements, scale / plan_->n);
+}
+
+void SpatialFFT::q_to_r_interleaved(const Cells &rs, const Z *src, Z *dst,
+                                    std::size_t elements, double scale)
+{
+    std::vector<QSource> modes;
+    std::vector<Z *> cells;
+    for (std::size_t i = 0; i < plan_->nq; ++i) modes.push_back({src + i, false});
+    for (std::size_t i = 0; i < rs.size(); ++i) cells.push_back(dst + i);
+    plan_->transform<true>(Kind::q_to_r, rs, modes, cells, elements, scale / plan_->n);
 }
 }  // namespace librpa_int
