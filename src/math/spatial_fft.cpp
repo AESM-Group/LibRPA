@@ -302,13 +302,6 @@ bool SpatialFFT::q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
            plan_->run(rs, src, dst, elements, 1. / plan_->n);
 }
 
-bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<const Z *> &src,
-                        const std::vector<Z *> &dst, std::size_t elements)
-{
-    return plan_ && plan_->kind == Kind::q_to_r &&
-           plan_->run(rs, src, dst, elements, 1. / plan_->n);
-}
-
 bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<QSource> &src,
                         const std::vector<Z *> &dst, std::size_t elements)
 {
