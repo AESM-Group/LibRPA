@@ -80,12 +80,14 @@ module gx_minimax_wrp
     call c_f_pointer(omega_points, omega_points_fptr, [num_points])
     call c_f_pointer(omega_weights, omega_weights_fptr, [num_points])
 
-    call allocate_freq_grids(num_points) 
+    call allocate_freq_grids(num_points)
     call gx_minimax_grid_frequency(num_points, e_min, e_max, omega_points_f, omega_weights_f, ierr)
-    do ig = 1, num_points
-      omega_points_fptr(ig) = omega_points_f(ig)
-      omega_weights_fptr(ig) = omega_weights_f(ig)
-    enddo
+    if (ierr == 0) then
+      do ig = 1, num_points
+        omega_points_fptr(ig) = omega_points_f(ig)
+        omega_weights_fptr(ig) = omega_weights_f(ig)
+      enddo
+    end if
     call deallocate_freq_grids()
   
   end subroutine 
@@ -158,8 +160,6 @@ module gx_minimax_wrp
         & sinft_wt_f, max_errors_f, cosft_duality_error_f, ierr_f, &
         & flag_bare, regularization, sinft_tw_f, sinft_duality_error_f, &
         & max_errors_sin_wt_f)
-      max_error_sin_wt = max_errors_sin_wt_f
-      sinft_duality_error = sinft_duality_error_f
     else
       call gx_minimax_grid( &
         & num_points_f, e_min_f, e_max_f, tau_points_f, tau_weights_f, &
@@ -168,22 +168,27 @@ module gx_minimax_wrp
         & flag_bare, regularization)
     end if
 
-    cosft_duality_error = cosft_duality_error_f
     ierr = ierr_f
+    ! GreenX can return before allocating the intent(out) transforms
+    ! or defining the grids and error estimates.
+    if (ierr == 0) then
+      omega_points_fptr = omega_points_f
+      omega_weights_fptr = omega_weights_f
+      tau_points_fptr = tau_points_f
+      tau_weights_fptr = tau_weights_f
+      max_errors_fptr = max_errors_f
+      cosft_duality_error = cosft_duality_error_f
 
-    ! copy back the grids and weights
-    omega_points_fptr = omega_points_f
-    omega_weights_fptr = omega_weights_f
-    tau_points_fptr = tau_points_f
-    tau_weights_fptr = tau_weights_f
-    ! matrix have to be transposed to account for different majors in Fortran and C/C++
-    ! NOTE(minye): maybe it is better to do this in the C++ part?
-    cosft_wt_fptr = transpose(cosft_wt_f)
-    cosft_tw_fptr = transpose(cosft_tw_f)
-    sinft_wt_fptr = transpose(sinft_wt_f)
-    max_errors_fptr = max_errors_f
-    if (need_sinft_tw) &
-      sinft_tw_fptr = transpose(sinft_tw_f)
+      ! Transpose the Fortran matrices for the row-major C++ buffers.
+      cosft_wt_fptr = transpose(cosft_wt_f)
+      cosft_tw_fptr = transpose(cosft_tw_f)
+      sinft_wt_fptr = transpose(sinft_wt_f)
+      if (need_sinft_tw) then
+        sinft_tw_fptr = transpose(sinft_tw_f)
+        max_error_sin_wt = max_errors_sin_wt_f
+        sinft_duality_error = sinft_duality_error_f
+      end if
+    end if
 
     call deallocate_freq_grids()
     call deallocate_time_grids()
