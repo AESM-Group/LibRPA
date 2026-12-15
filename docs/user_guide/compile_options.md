@@ -81,9 +81,9 @@ It also includes selected standard CMake options for reference, but does not cov
 
 ## Spatial Fourier transforms
 
-LibRPA builds its double-precision FFT automatically. No FFT library, CMake
-option or input keyword is needed. Each rank transforms the matrix blocks it
-owns locally. The transform adds no MPI communication.
+LibRPA uses its built-in double-precision CPU FFT in all builds. No external
+FFT library, CMake option or input keyword is needed. Each rank transforms
+its local matrix blocks with OpenMP. The transform adds no MPI communication.
 
 - Both LibRI χ₀ paths use the positive phase from R to q. The spin factor
   is applied once. Real matrix elements are transformed independently.
@@ -100,11 +100,6 @@ translations, partial q coverage, off-grid points and unsupported sizes
 use the Fourier sum at the supplied coordinates. Crystal symmetry
 reconstruction retains its own rotations and data distribution.
 Floating-point summation order can change roundoff.
-
-CUDA and HIP builds use the current visible device for power-of-two
-grids of 2 to 1,024 points. Other eligible meshes use the CPU FFT, as
-do ranks without a visible device. Set device visibility per rank before
-launch. GPU batches use host staging and transfers in both directions.
 
 ## Option details
 

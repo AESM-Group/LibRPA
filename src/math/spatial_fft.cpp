@@ -1,6 +1,5 @@
 #include "spatial_fft.h"
 
-#include "fft_gpu/kernel.h"
 #include "../utils/constants.h"
 #include <omp.h>
 
@@ -17,7 +16,10 @@ namespace
 {
 constexpr int width = 32;
 constexpr std::size_t scratch_limit = 64 * 1024 * 1024;
-using spatial::Value;
+struct Value
+{
+    double re, im;
+};
 using Cell = std::array<int, 3>;
 
 int index_on_grid(Cell v, const Cell &dims)
@@ -37,10 +39,6 @@ struct SpatialFFT::Plan
     std::vector<int> permutation;
     std::unique_ptr<Value[]> buffers;
     std::size_t capacity = 0;
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-    spatial::DeviceBuffer device;
-    int root_count = 0;
-#endif
 
     struct Stage
     {
@@ -161,18 +159,6 @@ struct SpatialFFT::Plan
             q_index.push_back(k);
         }
         if (!prepare_axes()) return false;
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        if ((n & (n - 1)) == 0 && n <= 1024 && spatial::DeviceBuffer::available())
-        {
-            // The longest power-of-two axis contains all smaller roots.
-            const auto &roots = std::max_element(stages.begin(), stages.end(),
-                [](const Stage &a, const Stage &b) { return a.roots.size() < b.roots.size(); })->roots;
-            root_count = static_cast<int>(roots.size());
-            capacity = std::size_t(n) * 1024;
-            device.allocate(capacity, roots.data(), root_count);
-            return true;
-        }
-#endif
         const auto stride = std::size_t(width) * n;
         threads = std::min<std::size_t>(omp_get_max_threads(), scratch_limit / (sizeof(Value) * stride));
         if (!threads) return false;
@@ -206,8 +192,8 @@ struct SpatialFFT::Plan
         if (!elements) return true;
         // Keep each real field in its own lane. Combining unrelated fields
         // can lose a weak signal when reconstructing it by subtraction.
-        const auto pack = [&](Value *data, std::size_t e, int lanes, int len, int a) {
-            auto *target = data + permutation[from[a]] * lanes;
+        const auto pack = [&](Value *data, std::size_t e, int len, int a) {
+            auto *target = data + permutation[from[a]] * width;
             if constexpr (real)
             {
                 for (int k = 0; k < len; ++k) target[k] = {src[a][e + k], 0.};
@@ -224,41 +210,25 @@ struct SpatialFFT::Plan
                     target[k] = {z.real(), q.conjugate ? -z.imag() : z.imag()};
                 }
             }
-            std::fill(target + len, target + lanes, Value{});
+            std::fill(target + len, target + width, Value{});
         };
-        const auto unpack = [&](const Value *data, std::size_t e, int lanes, int len, int b) {
-            const auto *v = data + to[b] * lanes;
+        const auto unpack = [&](const Value *data, std::size_t e, int len, int b) {
+            const auto *v = data + to[b] * width;
             for (int k = 0; k < len; ++k)
                 if constexpr (std::is_same_v<Destination, double *>)
                     dst[b][e + k] = scale * v[k].re;
                 else
                     dst[b][e + k] = Z(scale * v[k].re, scale * v[k].im);
         };
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        if (device.data)
-        {
-            for (std::size_t e = 0; e < elements; )
-            {
-                const int len = std::min<std::size_t>(capacity / n, elements - e);
-#pragma omp parallel for schedule(static)
-                for (int a = 0; a < n; ++a) pack(device.host, e, len, len, a);
-                device.transform(len, dims[0], dims[1], dims[2], root_count);
-#pragma omp parallel for schedule(static)
-                for (int b = 0; b < n; ++b) unpack(device.host, e, len, len, b);
-                e += len;
-            }
-            return true;
-        }
-#endif
         const std::size_t count = std::min<std::size_t>(threads, 1 + (elements - 1) / width);
 #pragma omp parallel for schedule(static) num_threads(count)
         for (std::size_t e = 0; e < elements; e += width)
         {
             const int len = std::min<std::size_t>(elements - e, width);
             auto *data = buffers.get() + std::size_t(omp_get_thread_num()) * width * n;
-            for (int a = 0; a < n; ++a) pack(data, e, width, len, a);
+            for (int a = 0; a < n; ++a) pack(data, e, len, a);
             execute(data);
-            for (int b = 0; b < n; ++b) unpack(data, e, width, len, b);
+            for (int b = 0; b < n; ++b) unpack(data, e, len, b);
         }
         return true;
     }
