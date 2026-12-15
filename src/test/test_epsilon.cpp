@@ -559,6 +559,49 @@ void test_wq_to_wr_antiunitary_member_conjugates()
     assert_wq_rspace_maps_close(actual, expected);
 }
 
+// Inversion swaps the two diagonal blocks, which can live on different
+// ranks. The reversed off-diagonal comes from the conjugate upper block.
+void test_symmetry_wr_distributed_pairs_partial_cells()
+{
+    const auto pbc = make_wq_reduced_pbc();
+    const auto ctx = make_two_atom_inversion_context(pbc);
+    const auto& comm = global::mpi_comm_global_h;
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+    const std::vector<Vector3_Order<int>> cells{{1, 0, 0}, {-1, 0, 0}};
+    const std::vector<atpair_t> pairs{{0, 0}, {1, 1}, {0, 1}};
+    const std::vector<cplxdb> gamma{1.5, 1.5, 0.4};
+    const std::vector<cplxdb> plus{2.1, 1.4, {-0.7, 0.5}};
+    const std::vector<cplxdb> minus{1.4, 2.1, {-0.7, -0.5}};
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old inputs;
+    for (std::size_t p = global::myid_global; p < pairs.size(); p += comm.nprocs)
+    {
+        const auto [i, j] = pairs[p];
+        add_scalar_wq_block(inputs, i, j, pbc.klist[0], gamma[p]);
+        add_scalar_wq_block(inputs, i, j, pbc.klist[1], plus[p]);
+    }
+    const auto result = FT_Wc_q2R(comm, basis, ctx, inputs, TFGrids{}, pbc, cells, false, "", true);
+    assert(result.size() == inputs.size());
+    for (std::size_t p = 0; p < pairs.size(); ++p)
+    {
+        const auto [i, j] = pairs[p];
+        if (p % comm.nprocs != static_cast<std::size_t>(global::myid_global))
+        {
+            assert(!result.count(i) || !result.at(i).count(j));
+            continue;
+        }
+        const auto& blocks = result.at(i).at(j);
+        assert(blocks.size() == cells.size());
+        assert(inputs.at(i).at(j).at(pbc.klist[1])(0, 0) == plus[p]);
+        for (const auto& r : cells)
+        {
+            const auto phase = std::polar(1., -TWO_PI * r.x / 3.);
+            const auto expected = (gamma[p] + phase * plus[p] + std::conj(phase) * minus[p]) / 3.;
+            assert(std::abs(blocks.at(r)(0, 0) - expected) < 1e-12);
+        }
+    }
+}
+
 void test_wq_to_wr_symmetry_collective_handles_empty_local_rank()
 {
     const auto pbc_full = make_wq_full_pbc();
@@ -1928,6 +1971,7 @@ int main(int argc, char *argv[])
         test_wc_time_reversal_fft();
         test_wq_to_wr_symmetry_reduced_q_matches_full_bz();
         test_wq_to_wr_antiunitary_member_conjugates();
+        test_symmetry_wr_distributed_pairs_partial_cells();
         test_wq_to_wr_symmetry_collective_handles_empty_local_rank();
         test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(blacs_h);
 #ifdef LIBRPA_USE_DDLA

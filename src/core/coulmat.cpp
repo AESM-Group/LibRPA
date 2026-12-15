@@ -236,7 +236,6 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const bool return_ordered_atom_pair)
 {
     atpair_R_mat_t blocks_by_R_real;
-    SymmetryFFT restored;
     const auto atom_nabf = build_atom_nabf_map(basis_abf);
     const auto abf_layouts = basis_abf.build_species_basis_layouts(ctx.atom_to_type);
     if (!symmetry_species_layouts_match_atom_counts(abf_layouts, ctx.atom_to_type, atom_nabf))
@@ -246,15 +245,10 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
 
     const auto target_atom_pairs =
         build_symmetry_full_target_atom_pairs(atom_nabf, return_ordered_atom_pair);
-    const auto full_grid_member_targets =
-        build_symmetry_full_grid_kstar_member_kfrac_targets(ctx, pbc.kfrac_list);
-    const bool use_full_grid_member_targets =
-        full_grid_member_targets.size() == ctx.kstars.size();
+    SymmetryFFT restored(ctx, pbc, abf_layouts, atom_nabf, target_atom_pairs);
 
     for (const auto& star_mapping : ctx.kstar_grid_mapping)
     {
-        const auto& star = ctx.kstars.at(static_cast<std::size_t>(star_mapping.star_list_index));
-
         const auto q_ibz_internal = pbc.klist.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         auto blocks_ibz =
@@ -266,45 +260,9 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
         }
         blocks_ibz = librpa_int::symmetrize_symmetry_ibz_kspace_operator_blocks(
             ctx, abf_layouts, q_ibz_frac, blocks_ibz, atom_nabf, &target_atom_pairs);
-        if (star.members.size() != star_mapping.member_q_bz_keys.size())
-        {
-            throw std::runtime_error(
-                "Symmetry q-star mapping is inconsistent with the loaded full-q keys");
-        }
-
-        for (std::size_t imember = 0; imember < star.members.size(); ++imember)
-        {
-            const auto& member = star.members[imember];
-            const Vector3_Order<double> raw_q_bz_target_frac =
-                use_full_grid_member_targets
-                    ? full_grid_member_targets[static_cast<std::size_t>(
-                          star_mapping.star_list_index)][imember]
-                    : Vector3_Order<double>{pbc.latvec * star_mapping.member_q_bz_keys[imember]};
-            const Vector3_Order<double> q_bz_target_frac =
-                restrict_fractional_coordinate(raw_q_bz_target_frac);
-            librpa_int::symmetry_atom_block_matrix_map_t rotated_blocks;
-            try
-            {
-                rotated_blocks = librpa_int::rotate_symmetry_kspace_operator_blocks(
-                    ctx, abf_layouts, member, blocks_ibz, atom_nabf, star.k_ibz,
-                    member.time_reversal, &target_atom_pairs, &q_bz_target_frac);
-            }
-            catch (const std::exception& ex)
-            {
-                std::ostringstream oss;
-                oss << "Symmetry full-sector V(q)->V(R) accumulation failed for star="
-                    << star.star_index << ", member=" << imember
-                    << ", spatial_isym=" << member.spatial_isym
-                    << ", time_reversal=" << (member.time_reversal ? "true" : "false") << ": "
-                    << ex.what();
-                throw std::runtime_error(oss.str());
-            }
-
-            restored.append(Vector3_Order<double>{q_bz_target_frac * pbc.G},
-                            std::move(rotated_blocks));
-        }
+        restored.append(star_mapping, std::move(blocks_ibz));
     }
-    restored.transform(pbc, pbc.Rlist, target_atom_pairs, atom_nabf,
+    restored.transform(pbc.Rlist,
         [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
             blocks_by_R_real[i][j][r] = std::make_shared<matrix>(block.real());
         });

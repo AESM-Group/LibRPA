@@ -617,7 +617,7 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     const MpiCommHandler& comm_h,
     const librpa_int::SymmetryContext& ctx,
     const std::vector<SpeciesBasisLayout>& abf_layouts,
-    const abf_qspace_complex_block_map_t& Wc_q,
+    abf_qspace_complex_block_map_t Wc_q,
     const PeriodicBoundaryData& pbc,
     const std::vector<Vector3_Order<int>>& Rlist,
     const std::map<atom_t, size_t>& atom_nabf)
@@ -627,11 +627,7 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     {
         return {};
     }
-    SymmetryFFT restored;
-    const auto full_grid_member_targets =
-        build_symmetry_full_grid_kstar_member_kfrac_targets(ctx, pbc.kfrac_list);
-    const bool use_full_grid_member_targets =
-        full_grid_member_targets.size() == ctx.kstars.size();
+    SymmetryFFT restored(ctx, pbc, abf_layouts, atom_nabf, local_target_pairs);
 
     // One entry per k-star, whichever k-point form the reader supplied.
     std::vector<const SymmetryKStarGridMappingEntry*> star_entries =
@@ -671,43 +667,7 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
         if (local_target_pairs.empty()) continue;
         blocks_ibz = librpa_int::symmetrize_symmetry_ibz_kspace_operator_blocks(
             ctx, abf_layouts, q_ibz_frac, blocks_ibz, atom_nabf, &rotation_atom_pairs);
-        if (star.members.size() != star_mapping.member_q_bz_keys.size())
-        {
-            throw std::runtime_error(
-                "Symmetry q-star mapping is inconsistent with the loaded full-q keys");
-        }
-
-        for (std::size_t imember = 0; imember < star.members.size(); ++imember)
-        {
-            const auto& member = star.members[imember];
-            const Vector3_Order<double> raw_q_bz_target_frac =
-                use_full_grid_member_targets
-                    ? full_grid_member_targets[static_cast<std::size_t>(
-                          star_mapping.star_list_index)][imember]
-                    : Vector3_Order<double>{pbc.latvec * star_mapping.member_q_bz_keys[imember]};
-            const Vector3_Order<double> q_bz_target_frac =
-                restrict_fractional_coordinate(raw_q_bz_target_frac);
-            librpa_int::symmetry_atom_block_matrix_map_t rotated_blocks;
-            try
-            {
-                rotated_blocks = librpa_int::rotate_symmetry_kspace_operator_blocks(
-                    ctx, abf_layouts, member, blocks_ibz, atom_nabf, star.k_ibz,
-                    member.time_reversal, &local_target_pairs, &q_bz_target_frac);
-            }
-            catch (const std::exception& ex)
-            {
-                std::ostringstream oss;
-                oss << "Symmetry irreducible-sector W(q)->W(R) accumulation failed for star="
-                    << star.star_index << ", member=" << imember
-                    << ", spatial_isym=" << member.spatial_isym
-                    << ", time_reversal=" << member.time_reversal
-                    << ": " << ex.what();
-                throw std::runtime_error(oss.str());
-            }
-
-            restored.append(Vector3_Order<double>{q_bz_target_frac * pbc.G},
-                            std::move(rotated_blocks));
-        }
+        restored.append(star_mapping, std::move(blocks_ibz));
     }
 
     if (stars_without_blocks != 0)
@@ -719,7 +679,9 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     }
 
     abf_rspace_complex_block_map_t wr;
-    restored.transform(pbc, Rlist, local_target_pairs, atom_nabf,
+    // FT_Wc_q2R owns this map. All collective reads are complete.
+    Wc_q.clear();
+    restored.transform(Rlist,
         [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
             wr[i][j][r] = to_row_major_matrix_m(block);
         });
@@ -4931,8 +4893,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
         else
             lib_printf_root(
                 "GW symmetry restores IBZ q-stars before the Wc FFT\n");
-        Wc_R = accumulate_symmetry_full_wr_from_ibz_q(comm_h, symmetry_context, abf_layouts, Wc_q,
-                                                      pbc, Rlist, atom_nabf);
+        Wc_R = accumulate_symmetry_full_wr_from_ibz_q(
+            comm_h, symmetry_context, abf_layouts, std::move(Wc_q), pbc, Rlist, atom_nabf);
         comm_h.barrier();
         lib_printf_root("Done converting Wc q -> R\n");
         return Wc_R;
