@@ -289,8 +289,8 @@ void test_minimax(int spins, int n_bands, bool immediate = false)
         // Only the single-rank fixture guarantees ownership of every pair.
         if (f.ds.comm_h.nprocs == 1)
         {
-            log.require(immediate ? "Immediate chi0 unmatched blocks: " : "Delayed chi0 unmatched blocks: ");
-            log.check_fft("FFT chi0 R->q blocks: ");
+            log.check_fft(immediate ? "Immediate FFT chi0 R->q blocks: "
+                                    : "Delayed FFT chi0 R->q blocks: ");
         }
     }
     f.compare(2.e-5);
@@ -412,6 +412,25 @@ int main(int argc, char **argv)
     global::init_global_io();
     test_response();
     test_cs_inputs();
+    // Both local routes use the spatial FFT before the minimax cosine transform.
+    for (auto routing : {LIBRPA_ROUTING_ATOMPAIR, LIBRPA_ROUTING_RTAU})
+    {
+        Fixture f(2, routing, true);
+        f.ds.tfg.reset(16);
+        f.ds.tfg.generate_minimax(0.8, 3.0);
+        f.method = LIBRPA_METHOD_SPACE_TIME;
+        f.build();
+        const auto &comm = f.ds.comm_h;
+        const auto &qs = f.chi->active_qpoints();
+        const auto owned = routing == LIBRPA_ROUTING_RTAU
+                         ? dispatch_vector(qs, comm.myid, comm.nprocs, true) : qs;
+        if (!f.pairs.empty() && !owned.empty())
+            for (auto w : f.ds.tfg.get_freq_nodes())
+                for (const auto &q : owned)
+                    if (!f.chi->get_chi0_q().at(w).count(q))
+                        throw std::runtime_error("Missing local chi0 q block");
+        f.compare(2.e-5);
+    }
     test_minimax(1, -1);
     test_minimax(2, -1);
     test_minimax(1, 2);

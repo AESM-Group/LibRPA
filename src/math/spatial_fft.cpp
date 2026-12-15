@@ -6,15 +6,15 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <new>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace librpa_int
 {
 namespace
 {
-constexpr int width = 32;
+constexpr int tile = 32;
 constexpr std::size_t scratch_limit = 64 * 1024 * 1024;
 struct Value
 {
@@ -25,9 +25,74 @@ using Cell = std::array<int, 3>;
 int index_on_grid(Cell v, const Cell &dims)
 {
     int ix = 0;
-    for (int i = 0; i < 3; ++i) ix = ix * dims[i] + (v[i] % dims[i] + dims[i]) % dims[i];
+    for (int i = 0; i < 3; ++i)
+    {
+        const int rem = v[i] % dims[i];
+        ix = ix * dims[i] + (rem < 0 ? rem + dims[i] : rem);
+    }
     return ix;
 }
+
+// Bluestein reduces an axis with a large prime factor to a power-of-two
+// convolution. Its chirp and transformed kernel are shared by all tiles.
+struct Chirp
+{
+    using Z = std::complex<double>;
+    std::vector<Z> phase, kernel, roots;
+
+    void radix2(Z *a, bool inverse) const
+    {
+        const auto n = kernel.size();
+        for (std::size_t i = 1, j = 0; i < n; ++i)
+        {
+            auto bit = n / 2;
+            for (; j & bit; bit /= 2) j ^= bit;
+            j ^= bit;
+            if (i < j) std::swap(a[i], a[j]);
+        }
+        for (std::size_t len = 2; len <= n; len *= 2)
+            for (std::size_t base = 0; base < n; base += len)
+                for (std::size_t k = 0; k < len / 2; ++k)
+                {
+                    auto w = roots[k * (n / len)];
+                    const auto x = a[base + k];
+                    const auto y = a[base + k + len / 2] * (inverse ? std::conj(w) : w);
+                    a[base + k] = x + y;
+                    a[base + k + len / 2] = x - y;
+                }
+    }
+
+    Chirp(std::size_t length, double sign)
+    {
+        std::size_t n = 1;
+        while (n < 2 * length - 1) n *= 2;
+        kernel.resize(n);
+        for (std::size_t i = 0; i < n / 2; ++i)
+            roots.push_back(std::polar(1., -TWO_PI * i / n));
+        for (std::size_t i = 0; i < length; ++i)
+        {
+            phase.push_back(std::polar(1., sign * TWO_PI * (i * i % (2 * length)) / (2 * length)));
+            kernel[i] = std::conj(phase.back()) / double(n);
+            if (i) kernel[n - i] = kernel[i];
+        }
+        radix2(kernel.data(), false);
+    }
+
+    void apply(Value *a, std::size_t step, Z *work) const
+    {
+        for (std::size_t i = 0; i < phase.size(); ++i)
+            work[i] = Z(a[i * step].re, a[i * step].im) * phase[i];
+        std::fill(work + phase.size(), work + kernel.size(), Z{});
+        radix2(work, false);
+        for (std::size_t i = 0; i < kernel.size(); ++i) work[i] *= kernel[i];
+        radix2(work, true);
+        for (std::size_t i = 0; i < phase.size(); ++i)
+        {
+            const auto z = work[i] * phase[i];
+            a[i * step] = {z.real(), z.imag()};
+        }
+    }
+};
 }  // namespace
 
 struct SpatialFFT::Plan
@@ -35,15 +100,31 @@ struct SpatialFFT::Plan
     Kind kind;
     Cell dims;
     int n, threads = 1;
-    std::vector<int> q_index;
+    // q_frac = mode / dims + shift. A common offset needs one FFT,
+    // with a phase on the actual R representatives, before or after it.
+    struct Grid
+    {
+        std::array<double, 3> shift;
+        std::vector<std::pair<std::size_t, int>> modes;
+
+        Value phase(const Vector3_Order<int> &r, double sign) const
+        {
+            const auto angle = sign * TWO_PI * (shift[0] * r.x + shift[1] * r.y + shift[2] * r.z);
+            return {std::cos(angle), std::sin(angle)};
+        }
+    };
+    std::vector<Grid> grids;
+    std::size_t nq = 0, stride = 0, work_size = 0;
+    std::vector<Z> work;
     std::vector<int> permutation;
     std::unique_ptr<Value[]> buffers;
-    std::size_t capacity = 0;
+    int lanes = tile;
 
     struct Stage
     {
         int radix, span, step;
         std::vector<Value> roots;
+        std::unique_ptr<Chirp> chirp;
     };
     std::vector<Stage> stages;
     static constexpr int max_radix = 31;
@@ -52,7 +133,7 @@ struct SpatialFFT::Plan
 
     // Decimation in time along each axis. The input packing folds in
     // digit reversal, leaving the output in ordinary grid order.
-    bool prepare_axes()
+    void prepare_axes()
     {
         permutation.resize(n);
         const double sign = kind == Kind::q_to_r ? -1. : 1.;
@@ -60,12 +141,23 @@ struct SpatialFFT::Plan
         for (int axis = 2; axis >= 0; --axis)
         {
             const int length = dims[axis];
+            int rest = length;
+            for (int r = 2; r <= max_radix; ++r)
+                while (rest % r == 0) rest /= r;
+            if (rest > 1)
+            {
+                auto chirp = std::make_unique<Chirp>(length, sign);
+                work_size = std::max(work_size, chirp->kernel.size());
+                stages.push_back({length, 1, step, {}, std::move(chirp)});
+                for (int i = 0; i < n; ++i) permutation[i] += (i / step % length) * step;
+                step *= length;
+                continue;
+            }
             for (int span = 1; span < length; )
             {
                 int radix = 2;
-                while (radix <= max_radix && (length / span) % radix) ++radix;
-                if (radix > max_radix) return false;
-                stages.push_back({radix, span, step, {}});
+                while ((length / span) % radix) ++radix;
+                stages.push_back({radix, span, step, {}, nullptr});
                 auto &roots = stages.back().roots;
                 for (int k = 0; k < span * radix; ++k)
                 {
@@ -81,7 +173,6 @@ struct SpatialFFT::Plan
             }
             step *= length;
         }
-        return true;
     }
 
     static Value multiply(Value a, Value b)
@@ -89,6 +180,7 @@ struct SpatialFFT::Plan
         return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re};
     }
 
+    template <int width>
     static void butterfly(Value *a, Value *b, Value w)
     {
         for (int k = 0; k < width; ++k)
@@ -99,7 +191,8 @@ struct SpatialFFT::Plan
         }
     }
 
-    void execute(Value *data) const
+    template <int width>
+    void execute(Value *data, Z *scratch, int len) const
     {
         for (const auto &s : stages)
         {
@@ -109,9 +202,15 @@ struct SpatialFFT::Plan
                 {
                     const int phase = j / s.step;
                     auto *a = data + (base + j) * width;
+                    if (s.chirp)
+                    {
+                        for (int k = 0; k < len; ++k)
+                            s.chirp->apply(a + k, std::size_t(spacing) * width, scratch);
+                        continue;
+                    }
                     if (s.radix == 2)
                     {
-                        butterfly(a, a + spacing * width, s.roots[phase]);
+                        butterfly<width>(a, a + spacing * width, s.roots[phase]);
                         continue;
                     }
                     // Small odd prime factors. Combine the stage twiddle
@@ -122,7 +221,7 @@ struct SpatialFFT::Plan
                         std::copy_n(a, width, tmp[out]);
                         for (int in = 1; in < s.radix; ++in)
                         {
-                            const int k = (phase + out * s.span) * in % (s.span * s.radix);
+                            const int k = std::size_t(phase + out * s.span) * in % (s.span * s.radix);
                             const auto *b = a + in * spacing * width;
                             for (int e = 0; e < width; ++e)
                             {
@@ -138,197 +237,197 @@ struct SpatialFFT::Plan
         }
     }
 
-    bool prepare(const Matrix3 &lat, const std::vector<Vector3_Order<double>> &qs)
+    void prepare(const Matrix3 &lat, const std::vector<Vector3_Order<double>> &qs)
     {
-        std::vector<bool> seen(n);
-        for (const auto &q : qs)
+        nq = qs.size();
+        for (std::size_t i = 0; i < nq; ++i)
         {
-            const auto f = (lat * q).to_array();
+            const auto f = (lat * qs[i]).to_array();
             Cell mode;
+            std::array<double, 3> shift;
             for (int d = 0; d < 3; ++d)
             {
-                const double x = f[d] * dims[d];
-                if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<int>::max() ||
-                    std::abs(x - std::round(x)) > 1.e-12)
-                    return false;
-                mode[d] = static_cast<int>(std::round(x));
+                const auto x = f[d] * dims[d];
+                if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<int>::max())
+                    throw std::invalid_argument("Invalid spatial FFT coordinate");
+                const auto nearest = std::round(x);
+                const bool on_grid = std::abs(x - nearest) <= 1.e-12;
+                mode[d] = static_cast<int>(on_grid ? nearest : std::floor(x));
+                shift[d] = on_grid ? 0. : (x - mode[d]) / dims[d];
             }
-            int k = index_on_grid(mode, dims);
-            if (seen[k]) return false;
-            seen[k] = true;
-            q_index.push_back(k);
+            auto it = std::find_if(grids.begin(), grids.end(), [&](const Grid &g) {
+                for (int d = 0; d < 3; ++d)
+                    if (std::abs(shift[d] - g.shift[d]) * dims[d] > 1.e-12) return false;
+                return true;
+            });
+            if (it == grids.end())
+            {
+                grids.push_back({shift, {}});
+                it = grids.end() - 1;
+            }
+            it->modes.emplace_back(i, index_on_grid(mode, dims));
         }
-        if (!prepare_axes()) return false;
-        const auto stride = std::size_t(width) * n;
-        threads = std::min<std::size_t>(omp_get_max_threads(), scratch_limit / (sizeof(Value) * stride));
-        if (!threads) return false;
-        capacity = threads * stride;
-        buffers.reset(new (std::nothrow) Value[capacity]);
-        return bool(buffers);
+        if (grids.empty()) grids.push_back({});
+        prepare_axes();
+        // Different shifts contribute to the same outputs. Save a tile of q
+        // inputs before scattering the first contribution in place.
+        const auto slots = n + (kind == Kind::q_to_r && grids.size() > 1 ? nq : 0);
+        if (slots * tile * sizeof(Value) + work_size * sizeof(Z) > scratch_limit) lanes = 1;
+        stride = slots * lanes;
+        const auto bytes = stride * sizeof(Value) + work_size * sizeof(Z);
+        threads = omp_in_parallel() ? 1 : std::min<std::size_t>(
+            omp_get_max_threads(), std::max<std::size_t>(1, scratch_limit / bytes));
+        buffers.reset(new Value[threads * stride]);
+        work.resize(threads * work_size);
     }
 
-    template <class Source, class Destination>
-    bool run(const Cells &rs, const std::vector<Source> &src, const std::vector<Destination> &dst,
+    template <int width, class Source, class Destination>
+    void run(const Cells &rs, const std::vector<Source> &src, const std::vector<Destination> &dst,
              std::size_t elements, double scale)
     {
-        constexpr bool real = std::is_same_v<Source, const double *>;
-        const bool q_to_r = kind == Kind::q_to_r;
-        if (rs.size() != q_index.size() || src.size() != rs.size() || dst.size() != rs.size())
-            return false;
+        constexpr bool inverse = std::is_same_v<Source, QSource>;
+        if (src.size() != (inverse ? nq : rs.size()) || dst.size() != (inverse ? rs.size() : nq))
+            throw std::invalid_argument("Inconsistent spatial FFT dimensions");
+        if (!elements || dst.empty()) return;
         std::vector<int> r_index;
-        std::vector<bool> seen(n);
-        for (const auto &r : rs)
-        {
-            const auto cell = r.to_array();
-            for (int d = 0; d < 3; ++d)
-                if (cell[d] < -dims[d] || cell[d] > dims[d]) return false;
-            const int k = index_on_grid(cell, dims);
-            if (seen[k]) return false;
-            seen[k] = true;
-            r_index.push_back(k);
-        }
-        const auto &from = q_to_r ? q_index : r_index;
-        const auto &to = q_to_r ? r_index : q_index;
-        if (!elements) return true;
-        // Keep each real field in its own lane. Combining unrelated fields
-        // can lose a weak signal when reconstructing it by subtraction.
-        const auto pack = [&](Value *data, std::size_t e, int len, int a) {
-            auto *target = data + permutation[from[a]] * width;
-            if constexpr (real)
+        for (const auto &r : rs) r_index.push_back(index_on_grid(r.to_array(), dims));
+
+        const auto load = [&](std::size_t i, std::size_t e) -> Value {
+            if constexpr (inverse)
             {
-                for (int k = 0; k < len; ++k) target[k] = {src[a][e + k], 0.};
+                const auto [data, conjugate] = src[i];
+                if (!data) return {};
+                return {data[e].real(), conjugate ? -data[e].imag() : data[e].imag()};
             }
+            else if constexpr (std::is_same_v<Source, const double *>)
+                return {src[i][e], 0.};
             else
-            {
-                const auto q = [&]() -> QSource {
-                    if constexpr (std::is_same_v<Source, QSource>) return src[a];
-                    else return {src[a], false};
-                }();
-                for (int k = 0; k < len; ++k)
-                {
-                    const auto z = q.data ? q.data[e + k] : Z{};
-                    target[k] = {z.real(), q.conjugate ? -z.imag() : z.imag()};
-                }
-            }
-            std::fill(target + len, target + width, Value{});
+                return {src[i][e].real(), src[i][e].imag()};
         };
-        const auto unpack = [&](const Value *data, std::size_t e, int len, int b) {
-            const auto *v = data + to[b] * width;
-            for (int k = 0; k < len; ++k)
-                if constexpr (std::is_same_v<Destination, double *>)
-                    dst[b][e + k] = scale * v[k].re;
-                else
-                    dst[b][e + k] = Z(scale * v[k].re, scale * v[k].im);
-        };
+
         const std::size_t count = std::min<std::size_t>(threads, 1 + (elements - 1) / width);
 #pragma omp parallel for schedule(static) num_threads(count)
         for (std::size_t e = 0; e < elements; e += width)
         {
             const int len = std::min<std::size_t>(elements - e, width);
-            auto *data = buffers.get() + std::size_t(omp_get_thread_num()) * width * n;
-            for (int a = 0; a < n; ++a) pack(data, e, len, a);
-            execute(data);
-            for (int b = 0; b < n; ++b) unpack(data, e, len, b);
+            const auto tid = std::size_t(omp_get_thread_num());
+            auto *data = buffers.get() + tid * stride;
+            auto *saved = data + std::size_t(n) * width;
+            if (inverse && grids.size() > 1)
+                for (std::size_t i = 0; i < nq; ++i)
+                    for (int k = 0; k < len; ++k) saved[i * width + k] = load(i, e + k);
+
+            for (const auto &grid : grids)
+            {
+                const bool shifted = grid.shift != std::array<double, 3>{};
+                std::fill(data, saved, Value{});
+                // Pack independent fields. Intermediate zeros represent
+                // screened cells and modes that belong to another rank.
+                if constexpr (inverse)
+                {
+                    for (const auto &[i, mode] : grid.modes)
+                    {
+                        auto *a = data + permutation[mode] * width;
+                        for (int k = 0; k < len; ++k)
+                        {
+                            const auto z = grids.size() > 1 ? saved[i * width + k] : load(i, e + k);
+                            a[k].re += z.re;
+                            a[k].im += z.im;
+                        }
+                    }
+                }
+                else
+                {
+                    for (std::size_t i = 0; i < rs.size(); ++i)
+                    {
+                        auto *a = data + permutation[r_index[i]] * width;
+                        const auto w = shifted ? grid.phase(rs[i], 1.) : Value{1., 0.};
+                        for (int k = 0; k < len; ++k)
+                        {
+                            auto z = load(i, e + k);
+                            if (shifted) z = multiply(z, w);
+                            a[k].re += z.re;
+                            a[k].im += z.im;
+                        }
+                    }
+                }
+                execute<width>(data, work_size ? work.data() + tid * work_size : nullptr, len);
+                if constexpr (inverse)
+                {
+                    for (std::size_t i = 0; i < rs.size(); ++i)
+                    {
+                        const auto *v = data + r_index[i] * width;
+                        const auto w = shifted ? grid.phase(rs[i], -1.) : Value{1., 0.};
+                        for (int k = 0; k < len; ++k)
+                        {
+                            const auto z = shifted ? multiply(v[k], w) : v[k];
+                            auto &out = dst[i][e + k];
+                            if (&grid == &grids.front()) out = {};
+                            if constexpr (std::is_same_v<Destination, double *>) out += scale * z.re;
+                            else out += Z(scale * z.re, scale * z.im);
+                        }
+                    }
+                }
+                else
+                    for (const auto &[i, mode] : grid.modes)
+                    {
+                        const auto *v = data + mode * width;
+                        for (int k = 0; k < len; ++k)
+                            dst[i][e + k] = Z(scale * v[k].re, scale * v[k].im);
+                    }
+            }
         }
-        return true;
+    }
+
+    template <class Source, class Destination>
+    void transform(Kind direction, const Cells &rs, const std::vector<Source> &src,
+                   const std::vector<Destination> &dst, std::size_t elements, double scale)
+    {
+        if (direction != kind) throw std::invalid_argument("Inconsistent spatial FFT direction");
+        if (lanes == tile) run<tile>(rs, src, dst, elements, scale);
+        else run<1>(rs, src, dst, elements, scale);
     }
 };
 
 SpatialFFT::SpatialFFT(Kind kind, const Cell &period, const Matrix3 &lat,
                        const std::vector<Vector3_Order<double>> &qs)
 {
-    // Bound grid indices and the minimum one-thread scratch.
     int n = 1;
     for (int d : period)
     {
-        if (d <= 0 || d > int(scratch_limit / (width * sizeof(Value))) / n) return;
+        if (d <= 0 || d > std::numeric_limits<int>::max() / n)
+            throw std::invalid_argument("Invalid spatial FFT period");
         n *= d;
     }
-    if (n < 2 || qs.size() != std::size_t(n)) return;
-    auto plan = std::make_unique<Plan>(kind, period, n);
-    if (plan->prepare(lat, qs)) plan_ = std::move(plan);
+    plan_ = std::make_unique<Plan>(kind, period, n);
+    plan_->prepare(lat, qs);
 }
 SpatialFFT::~SpatialFFT() = default;
 std::size_t SpatialFFT::scratch_bytes() const
 {
-    return plan_ ? plan_->capacity * sizeof(Value) : 0;
+    return plan_->threads * (plan_->stride * sizeof(Value) + plan_->work_size * sizeof(Z));
 }
 template <class T>
-bool SpatialFFT::r_to_q(const Cells &rs, const std::vector<const T *> &src,
+void SpatialFFT::r_to_q(const Cells &rs, const std::vector<const T *> &src,
                         const std::vector<Z *> &dst, std::size_t elements, double scale)
 {
     constexpr auto kind = std::is_same_v<T, double> ? Kind::real_r_to_q : Kind::complex_r_to_q;
-    return plan_ && plan_->kind == kind && plan_->run(rs, src, dst, elements, scale);
+    plan_->transform(kind, rs, src, dst, elements, scale);
 }
-template bool SpatialFFT::r_to_q(const Cells &, const std::vector<const double *> &,
+template void SpatialFFT::r_to_q(const Cells &, const std::vector<const double *> &,
                                  const std::vector<Z *> &, std::size_t, double);
-template bool SpatialFFT::r_to_q(const Cells &, const std::vector<const Z *> &,
+template void SpatialFFT::r_to_q(const Cells &, const std::vector<const Z *> &,
                                  const std::vector<Z *> &, std::size_t, double);
 
-bool SpatialFFT::q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
+void SpatialFFT::q_to_r_real(const Cells &rs, const std::vector<QSource> &src,
                              const std::vector<double *> &dst, std::size_t elements)
 {
-    return plan_ && plan_->kind == Kind::q_to_r &&
-           plan_->run(rs, src, dst, elements, 1. / plan_->n);
+    plan_->transform(Kind::q_to_r, rs, src, dst, elements, 1. / plan_->n);
 }
 
-bool SpatialFFT::q_to_r(const Cells &rs, const std::vector<QSource> &src,
+void SpatialFFT::q_to_r(const Cells &rs, const std::vector<QSource> &src,
                         const std::vector<Z *> &dst, std::size_t elements)
 {
-    return plan_ && plan_->kind == Kind::q_to_r &&
-           plan_->run(rs, src, dst, elements, 1. / plan_->n);
+    plan_->transform(Kind::q_to_r, rs, src, dst, elements, 1. / plan_->n);
 }
-
-template <class Source, class T>
-void sum_unmatched_modes(const Matrix3 &lat, const std::vector<Vector3_Order<int>> &rs,
-                         const std::vector<Vector3_Order<double>> &qs,
-                         const std::vector<Source> &src, const std::vector<T *> &dst,
-                         std::size_t elements, double scale)
-{
-    constexpr bool inverse = std::is_same_v<Source, SpatialFFT::QSource>;
-    if (src.size() != (inverse ? qs.size() : rs.size()) ||
-        dst.size() != (inverse ? rs.size() : qs.size()))
-        throw std::invalid_argument("Inconsistent spatial transform dimensions");
-    if (!elements) return;
-#pragma omp parallel for schedule(static) if(dst.size() > 1)
-    for (std::size_t b = 0; b < dst.size(); ++b)
-    {
-        auto *out = dst[b];
-        std::fill_n(out, elements, T{});
-        for (std::size_t a = 0; a < src.size(); ++a)
-        {
-            const auto &q = qs[inverse ? a : b];
-            const auto &r = rs[inverse ? b : a];
-            const auto angle = (inverse ? -TWO_PI : TWO_PI) * (q * (r * lat));
-            const auto phase = scale * std::complex<double>(std::cos(angle), std::sin(angle));
-            if constexpr (inverse)
-            {
-                const auto [data, conjugate] = src[a];
-                if (!data) continue;
-                for (std::size_t e = 0; e < elements; ++e)
-                {
-                    const auto z = conjugate ? std::conj(data[e]) : data[e];
-                    if constexpr (std::is_same_v<T, double>)
-                        out[e] += (phase * z).real();
-                    else
-                        out[e] += phase * z;
-                }
-            }
-            else
-                for (std::size_t e = 0; e < elements; ++e) out[e] += phase * src[a][e];
-        }
-    }
-}
-
-using Z = std::complex<double>;
-using Rs = std::vector<Vector3_Order<int>>;
-using Qs = std::vector<Vector3_Order<double>>;
-template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
-    const std::vector<const double *> &, const std::vector<Z *> &, std::size_t, double);
-template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
-    const std::vector<const Z *> &, const std::vector<Z *> &, std::size_t, double);
-template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
-    const std::vector<SpatialFFT::QSource> &, const std::vector<Z *> &, std::size_t, double);
-template void sum_unmatched_modes(const Matrix3 &, const Rs &, const Qs &,
-    const std::vector<SpatialFFT::QSource> &, const std::vector<double *> &, std::size_t, double);
 }  // namespace librpa_int

@@ -32,6 +32,7 @@
 #include "../utils/profiler.h"
 #include "../utils/utils_mem.h"
 #include "symmetry_context.h"
+#include "symmetry_fft.h"
 #include "atom.h"
 #include "atomic_basis.h"
 #include "librpa_enums.h"
@@ -94,9 +95,6 @@ using abf_qspace_complex_block_map_t =
     atom_mapping<std::map<Vector3_Order<double>, matrix_m<std::complex<double>>>>::pair_t_old;
 using abf_rspace_complex_block_map_t =
     atom_mapping<std::map<Vector3_Order<int>, matrix_m<std::complex<double>>>>::pair_t_old;
-using abf_rspace_dense_block_map_t =
-    std::map<atom_t, std::map<atom_t, std::map<Vector3_Order<int>, ComplexMatrix>>>;
-
 template <class T>
 static std::vector<double> compute_gamma_s_head_vector_impl(
     const AtomicBasis &basis, const matrix_m<T> &coulomb,
@@ -269,20 +267,6 @@ static ComplexMatrix to_complex_matrix(const matrix_m<std::complex<double>>& mat
 static matrix_m<std::complex<double>> to_row_major_matrix_m(const ComplexMatrix& mat)
 {
     return matrix_m<std::complex<double>>(mat.nr, mat.nc, mat.c, MAJOR::ROW);
-}
-
-static void add_scaled_complex_matrix(ComplexMatrix& matrix_dst,
-                                      const ComplexMatrix& matrix_src,
-                                      const std::complex<double>& scale)
-{
-    if (matrix_dst.nr != matrix_src.nr || matrix_dst.nc != matrix_src.nc)
-    {
-        throw std::runtime_error("Inconsistent W(R) symmetry block dimensions");
-    }
-    for (int i = 0; i < matrix_dst.size; ++i)
-    {
-        matrix_dst.c[i] += matrix_src.c[i] * scale;
-    }
 }
 
 static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blocks_for_q(
@@ -501,54 +485,6 @@ static symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_collective(
     return result;
 }
 
-static abf_rspace_dense_block_map_t allocate_symmetry_full_wr_storage(
-    const std::set<std::pair<atom_t, atom_t>>& target_atom_pairs,
-    const std::vector<Vector3_Order<int>>& Rlist,
-    const std::map<atom_t, size_t>& atom_nabf)
-{
-    abf_rspace_dense_block_map_t blocks_by_R_dense;
-    for (const auto& atom_pair : target_atom_pairs)
-    {
-        const auto atom_i = atom_pair.first;
-        const auto atom_j = atom_pair.second;
-        const int n_i = static_cast<int>(atom_nabf.at(atom_i));
-        const int n_j = static_cast<int>(atom_nabf.at(atom_j));
-        for (const auto& R : Rlist)
-        {
-            blocks_by_R_dense[atom_i][atom_j][R] = ComplexMatrix(n_i, n_j);
-        }
-    }
-    return blocks_by_R_dense;
-}
-
-static abf_rspace_complex_block_map_t convert_dense_rspace_blocks_to_row_major(
-    const abf_rspace_dense_block_map_t& dense_blocks)
-{
-    abf_rspace_complex_block_map_t row_major_blocks;
-    for (const auto& atom_i_pair : dense_blocks)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            for (const auto& R_block : atom_j_pair.second)
-            {
-                row_major_blocks[atom_i_pair.first][atom_j_pair.first][R_block.first] =
-                    to_row_major_matrix_m(R_block.second);
-            }
-        }
-    }
-    return row_major_blocks;
-}
-
-static std::complex<double> build_ft_wq_phase(const PeriodicBoundaryData& pbc,
-                                              const Vector3_Order<double>& q_internal,
-                                              const Vector3_Order<int>& R)
-{
-    const auto q_frac = pbc.latvec * q_internal;
-    const double ang = -(q_frac * R) * TWO_PI;
-    return std::complex<double>(std::cos(ang), std::sin(ang))
-           / static_cast<double>(pbc.get_n_cells_bvk());
-}
-
 static bool symmetry_qstar_wr_uses_full_grid_kpoints(
     const librpa_int::SymmetryContext& ctx,
     const PeriodicBoundaryData& pbc)
@@ -691,8 +627,7 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     {
         return {};
     }
-    auto blocks_by_R_full =
-        allocate_symmetry_full_wr_storage(local_target_pairs, Rlist, atom_nabf);
+    SymmetryFFT restored;
     const auto full_grid_member_targets =
         build_symmetry_full_grid_kstar_member_kfrac_targets(ctx, pbc.kfrac_list);
     const bool use_full_grid_member_targets =
@@ -770,20 +705,8 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
                 throw std::runtime_error(oss.str());
             }
 
-            const Vector3_Order<double> q_internal{q_bz_target_frac * pbc.G};
-            for (const auto& atom_i_pair : rotated_blocks)
-            {
-                for (const auto& atom_j_pair : atom_i_pair.second)
-                {
-                    for (const auto& R : Rlist)
-                    {
-                        const auto phase = build_ft_wq_phase(pbc, q_internal, R);
-                        add_scaled_complex_matrix(
-                            blocks_by_R_full.at(atom_i_pair.first).at(atom_j_pair.first).at(R),
-                            atom_j_pair.second, phase);
-                    }
-                }
-            }
+            restored.append(Vector3_Order<double>{q_bz_target_frac * pbc.G},
+                            std::move(rotated_blocks));
         }
     }
 
@@ -795,7 +718,13 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
             stars_without_blocks, ctx.kstars.size());
     }
 
-    return convert_dense_rspace_blocks_to_row_major(blocks_by_R_full);
+    abf_rspace_complex_block_map_t wr;
+    restored.transform(pbc, Rlist, local_target_pairs, atom_nabf,
+        [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
+            wr[i][j][r] = to_row_major_matrix_m(block);
+        });
+    global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << local_target_pairs.size() << '\n';
+    return wr;
 }
 CorrEnergy compute_RPA_correlation_blacs_2d_gamma_only(Chi0 &chi0, atpair_k_cplx_mat_t &coulmat,
                                                        const std::vector<atpair_t> &local_atpair,
@@ -4231,10 +4160,11 @@ static void FT_Wc_freq_q_into(
     }
     std::size_t packing_bytes = gbytes;
     SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, latvec, klist_full);
+    if (fft.scratch_bytes() >= packing_bytes)
+        throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
     packing_bytes -= fft.scratch_bytes();
     std::size_t fft_batches = 0;
-    // Reserve room for a separate output only if a grid cannot use FFT.
-    const auto max_elements = packing_bytes / (2 * sizeof(cplxdb));
+    const auto max_elements = packing_bytes / sizeof(cplxdb);
     if (as_size(n_k_points) > max_elements)
         throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
     const auto size_batch_max = std::max<std::size_t>(1, std::min(max_elements / n_k_points, size));
@@ -4242,7 +4172,6 @@ static void FT_Wc_freq_q_into(
     const auto n_cells = as_size(n_k_points);
 
     std::vector<cplxdb> kmat(size ? size_batch_max * n_k_points : 0);
-    std::vector<cplxdb> rmat;
 
     for (auto it_freq = Wc_freq_q.begin(); it_freq != Wc_freq_q.end();)
     {
@@ -4330,18 +4259,9 @@ static void FT_Wc_freq_q_into(
                 src.push_back({column, false});
                 dst.push_back(column);
             }
-            auto *output = kmat.data();
-            if (fft.q_to_r(Rlist, src, dst, size_this_batch))
-                ++fft_batches;
-            else
-            {
-                rmat.resize(kmat.size());
-                output = rmat.data();
-                for (std::size_t i = 0; i < dst.size(); ++i)
-                    dst[i] = output + i * size_batch_max;
-                sum_unmatched_modes(latvec, Rlist, klist_full, src, dst,
-                                    size_this_batch, 1.0 / n_k_points);
-            }
+            fft.q_to_r(Rlist, src, dst, size_this_batch);
+            ++fft_batches;
+            const auto *output = kmat.data();
             // Add to the mapping
             if (use_real_output)
             {
@@ -4419,7 +4339,6 @@ static void FT_Wc_freq_q_into(
     }
 
     ofs_myid << "FFT dense Wc q->R batches: " << fft_batches << '\n';
-    ofs_myid << "Dense Wc separate output elements: " << rmat.size() << '\n';
     if (comm_h.is_root())
     {
         lib_printf("Done converting Wc(q,w) -> Wc(R,w)\n");
@@ -4730,7 +4649,6 @@ CT_FT_Wc_q2R_freq2time(
 
     // major of Wc_freq_q input and Wc_tau_R output
     const MAJOR major_Wc = MAJOR::ROW;
-    const int n_k_points = pbc.get_n_cells_bvk();
 
     map<double, atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_R, Wc_freq_R;
@@ -4781,65 +4699,14 @@ CT_FT_Wc_q2R_freq2time(
 
     profiler.start("Wc(q,w) -> Wc(R,w)", "Convert Wc(q,w) -> Wc(R,w)");
     vector<pair<pair<int, Vector3_Order<int>>, pair<atom_t, atom_t>>> ifreqtau_R_atpair_all;
-    // allocate Wc(R,w) before hand
-    for (auto R : Rlist)
+    for (int ifreq = 0; ifreq < ngrids; ++ifreq)
     {
-        for (int ifreq = 0; ifreq != ngrids; ifreq++)
-        {
-            auto tau = tfg.get_time_nodes()[ifreq];
-            auto freq = tfg.get_freq_nodes()[ifreq];
-            for (auto atpair_unique : atpairs_unique)
-            {
-                const auto Mu = atpair_unique.first;
-                const int n_mu = atbasis_abf[Mu];
-                const auto Nu = atpair_unique.second;
-                const int n_nu = atbasis_abf[Nu];
-                Wc_freq_R[freq][Mu][Nu][R] = matrix_m<complex<double>>(n_mu, n_nu, major_Wc);
-                ifreqtau_R_atpair_all.push_back({{ifreq, R}, atpair_unique});// ifreq is same as itauR
-            }
-        }
-    }
-
-    lib_printf_coll("Task %4d: distributing %d {I, J, R, freq} on %d threads\n",
-                    comm_h.myid, ifreqtau_R_atpair_all.size(),
-                    omp_get_max_threads());
-
-#pragma omp parallel for schedule(dynamic)
-    for (auto ifreqR_atpair : ifreqtau_R_atpair_all)
-    {
-        const auto ifreq = ifreqR_atpair.first.first;
         const auto freq = tfg.get_freq_nodes()[ifreq];
-        const auto R = ifreqR_atpair.first.second;
-        const auto Mu = ifreqR_atpair.second.first;
-        const auto Nu = ifreqR_atpair.second.second;
-        const int n_mu = atbasis_abf[Mu];
-        const int n_nu = atbasis_abf[Nu];
-
-        // thread local temporary matrix
-        matrix_m<complex<double>> WfR_temp(n_mu, n_nu, major_Wc);
-
-        if (Wc_freq_q.count(freq) == 0) continue;
-        if (Wc_freq_q.at(freq).count(Mu) == 0) continue;
-        if (Wc_freq_q.at(freq).at(Mu).count(Nu) == 0) continue;
-
-        for (auto &Wc_q : Wc_freq_q.at(freq).at(Mu).at(Nu))
-        {
-            const auto q = Wc_q.first;
-            const auto &Wc = Wc_q.second;
-            for (auto q_bz : pbc.map_irk_ks.at(q))
-            {
-                const double ang = -q_bz * (R * pbc.latvec) * TWO_PI;
-                const complex<double> weight =
-                    complex<double>(cos(ang), sin(ang)) / double(n_k_points);
-                if (q == q_bz)
-                    WfR_temp += Wc * weight;
-                else
-                    WfR_temp += conj(Wc) * weight;
-            }
-        }
-        // omp_set_lock(&lock_Wc);
-        Wc_freq_R[freq][Mu][Nu][R] += WfR_temp;
-        // omp_unset_lock(&lock_Wc);
+        Wc_freq_R[freq] = FT_Wc_q2R(comm_h, atbasis_abf, {}, std::move(Wc_freq_q.at(freq)),
+                                    tfg, pbc, Rlist, true, output_dir, false);
+        for (const auto &r : Rlist)
+            for (const auto &pair : atpairs_unique)
+                ifreqtau_R_atpair_all.push_back({{ifreq, r}, pair});
     }
     comm_h.barrier();
     // HACK: Free up Wc_freq_q to save memory, especially for large Coulomb matrix case and many
@@ -5026,7 +4893,6 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     using global::lib_printf_root;
     // major of Wc_freq_q input and Wc_tau_R output
     const MAJOR major_Wc = MAJOR::ROW;
-    const auto n_k_points = pbc.get_n_cells_bvk();
 
     atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_old Wc_R;
 
@@ -5061,10 +4927,10 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     {
         if (symmetry_qstar_wr_uses_full_grid_kpoints(symmetry_context, pbc))
             lib_printf_root(
-                "GW symmetry accumulates full `W(R)` from full-BZ k input via IBZ q-stars\n");
+                "GW symmetry restores q-stars from full-BZ input before the Wc FFT\n");
         else
             lib_printf_root(
-                "GW symmetry accumulates full `W(R)` directly from IBZ q-stars\n");
+                "GW symmetry restores IBZ q-stars before the Wc FFT\n");
         Wc_R = accumulate_symmetry_full_wr_from_ibz_q(comm_h, symmetry_context, abf_layouts, Wc_q,
                                                       pbc, Rlist, atom_nabf);
         comm_h.barrier();
@@ -5117,28 +4983,22 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             }
             const auto elements = as_size(rows) * cols;
             vector<cplxdb *> dst;
-            if (reuse && fft->available())
-            {
+            if (reuse)
                 for (auto &[q, block] : inputs) dst.push_back(block.ptr());
-                if (fft->q_to_r(Rlist, src, dst, elements))
-                {
-                    auto it = inputs.begin();
-                    for (const auto &r : Rlist) blocks.emplace(r, std::move((it++)->second));
-                    ++fft_pairs;
-                    continue;
-                }
-                dst.clear();
-            }
-            for (const auto &r : Rlist)
-            {
-                auto &block = blocks[r];
-                block = Matz(rows, cols, major_Wc);
-                dst.push_back(block.ptr());
-            }
-            if (fft->q_to_r(Rlist, src, dst, elements))
-                ++fft_pairs;
             else
-                sum_unmatched_modes(pbc.latvec, Rlist, plan_qs, src, dst, elements, 1.0 / n_k_points);
+                for (const auto &r : Rlist)
+                {
+                    auto &block = blocks[r];
+                    block = Matz(rows, cols, major_Wc);
+                    dst.push_back(block.ptr());
+                }
+            fft->q_to_r(Rlist, src, dst, elements);
+            if (reuse)
+            {
+                auto it = inputs.begin();
+                for (const auto &r : Rlist) blocks.emplace(r, std::move((it++)->second));
+            }
+            ++fft_pairs;
         }
     global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << fft_pairs << '\n';
     comm_h.barrier();

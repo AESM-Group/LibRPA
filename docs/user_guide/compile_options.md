@@ -83,9 +83,11 @@ It also includes selected standard CMake options for reference, but does not cov
 
 LibRPA uses its built-in double-precision CPU FFT in all builds. No external
 FFT library, CMake option or input keyword is needed. Each rank transforms
-its local matrix blocks with OpenMP. The transform adds no MPI communication.
+its local matrix blocks with OpenMP. The FFT adds no MPI communication.
+The minimax time and frequency transforms still use their original quadrature
+weights and sine or cosine matrices.
 
-- Both LibRI χ₀ paths use the positive phase from R to q. The spin factor
+- Space-time χ₀ uses the positive phase from R to q. The spin factor
   is applied once. Real matrix elements are transformed independently.
 - Wc and the Coulomb matrix V use the negative phase and the full-grid
   normalization 1/N from q to R. Dense Wc reuses its packed buffer.
@@ -94,12 +96,14 @@ its local matrix blocks with OpenMP. The transform adds no MPI communication.
 - χ₀ releases R blocks after their last use. Its complex q output has
   separate storage. The Coulomb transform preserves V(q) for screening.
 
-The CPU FFT supports complete unshifted grids with axis prime factors up
-to 31 and at most 64 MiB of transform buffers per active plan. Missing
-translations, partial q coverage, off-grid points and unsupported sizes
-use the Fourier sum at the supplied coordinates. Crystal symmetry
-reconstruction retains its own rotations and data distribution.
-Floating-point summation order can change roundoff.
+Missing R or q inputs contribute zero on the full Born–von Karman grid.
+Each rank reads out only its requested points. For a shifted mesh, the FFT
+applies the shift as a phase on the actual R coordinates. Different shifts
+require separate FFTs. Crystal symmetry rotations and time reversal restore
+q-star members before the inverse FFT. A one-point transform is the identity.
+
+The FFT uses mixed radices and Bluestein’s algorithm for axes with prime
+factors above 31. Floating-point summation order can change roundoff.
 
 ## Option details
 

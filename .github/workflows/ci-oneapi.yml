@@ -98,16 +98,9 @@ jobs:
           delayed=g0w0_band_abacus_BN_soc_libri
           reduced=g0w0_band_abacus_BN_headwing_sym_kpara_shrink_v1_libri
           grep -Eq '^FFT Coulomb q->R blocks: [1-9][0-9]*$' "$exchange"/librpa/*myid*.out
-          fft='^FFT chi0 R->q blocks: [1-9][0-9]*$'
-          grep -Eq '^chi0 delayed CT/FT enabled: (0|false) ' "$immediate"/librpa/*myid*.out
-          grep -Eq '^chi0 delayed CT/FT enabled: (1|true) ' "$delayed"/librpa/*myid*.out
-          grep -Eq "$fft" "$immediate"/librpa/*myid*.out
-          grep -Eq "$fft" "$delayed"/librpa/*myid*.out
-          grep -Eq 'Immediate chi0 unmatched blocks: [1-9][0-9]*$' "$reduced"/librpa/*myid*.out
-          if grep -Eq "$fft" "$reduced"/librpa/*myid*.out; then
-            echo "Unexpected FFT on the reduced q grid"
-            exit 1
-          fi
+          grep -Eq '^Immediate FFT chi0 R->q blocks: [1-9][0-9]*$' "$immediate"/librpa/*myid*.out
+          grep -Eq '^Delayed FFT chi0 R->q blocks: [1-9][0-9]*$' "$delayed"/librpa/*myid*.out
+          grep -Eq '^Immediate FFT chi0 R->q blocks: [1-9][0-9]*$' "$reduced"/librpa/*myid*.out
       - name: Analytic continuation selection and resampling
         run: |
           source /opt/intel/oneapi/setvars.sh
