@@ -27,12 +27,6 @@ set_target_properties(rpa_lib PROPERTIES
 
 target_link_libraries(rpa_lib PRIVATE ${LIBRPA_GREENX_TARGET})
 
-target_sources(rpa_lib PRIVATE math/spatial_fft.cpp)
-if(LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)
-  add_subdirectory(math/fft_gpu)
-  target_sources(rpa_lib PRIVATE $<TARGET_OBJECTS:spatial_fft_gpu>)
-endif()
-
 if(LIBRPA_ELPA_TARGET)
   # Public LibRPA headers include ELPA declarations, so consumers need the
   # selected ELPA target's include directories as part of the interface.
@@ -181,6 +175,7 @@ list(APPEND lib_sources
         math/matrix.cpp
         math/matrix3.cpp
         math/rsh.cpp
+        math/spatial_fft.cpp
         math/symmetry.cpp
         math/utils_matrix_mpi.cpp
         math/vector3_order.cpp

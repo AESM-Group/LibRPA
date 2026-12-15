@@ -59,7 +59,7 @@ Actions API cannot verify an earlier success, the build runs again.
 
 The GPU checks use the NVIDIA HPC SDK CUDA 12.6 and ROCm 5.7 containers,
 with explicit `sm_70` and `gfx90a` compilation targets so configuration does
-not need a visible GPU. Both enable LibRI GPU contractions, spatial FFT kernels, managed LibDDLA,
+not need a visible GPU. Both enable LibRI GPU contractions, managed LibDDLA,
 the driver, C++ tests and Fortran bindings. They build shared libraries,
 install them, link a consumer against installed headers/libraries, and check
 installed dynamic dependencies. They do not run CTest, the driver, or the

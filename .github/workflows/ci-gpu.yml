@@ -102,7 +102,6 @@ jobs:
               args+=(
                 -DLIBRPA_USE_CUDA=OFF -DLIBRPA_USE_HIP=ON
                 "-DCMAKE_PREFIX_PATH=$ROCM_PATH" "-DROCM_PATH=$ROCM_PATH"
-                "-DCMAKE_HIP_COMPILER=$ROCM_PATH/llvm/bin/clang++"
                 "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$ROCM_PATH"
                 -DCMAKE_HIP_ARCHITECTURES=gfx90a
               )
