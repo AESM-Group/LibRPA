@@ -289,7 +289,7 @@ void test_minimax(int spins, int n_bands, bool immediate = false)
         // Only the single-rank fixture guarantees ownership of every pair.
         if (f.ds.comm_h.nprocs == 1)
         {
-            log.require(immediate ? "q_atpair_all.size()" : "delayed_ft_Rq_tasks.size()");
+            log.require(immediate ? "Immediate chi0 unmatched blocks: " : "Delayed chi0 unmatched blocks: ");
             log.check_fft("FFT chi0 R->q blocks: ");
         }
     }

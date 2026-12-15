@@ -300,6 +300,19 @@ void test_ordered_vq_with_time_reversal()
     const Vector3_Order<double> shifted{0.125, 0, 0};
     pbc.map_irk_ks[shifted] = {shifted};
     assert_full_vr_matches_full(transform(true, false), explicit_vr);
+
+    // For a shifted mode at the even boundary, -R and its periodic
+    // representative differ in phase. Check the missing reverse explicitly.
+    vq.clear();
+    vq[0][1][shifted] = v;
+    const auto off_grid = transform(true, false);
+    for (const auto &r : pbc.Rlist)
+    {
+        const auto phase = std::polar(0.25, -TWO_PI * shifted.x * r.x);
+        const auto z = (*v)(1, 2);
+        assert(std::abs((*off_grid.at(0).at(1).at(r))(1, 2) - (z * phase).real()) < 1.e-12);
+        assert(std::abs((*off_grid.at(1).at(0).at(r))(2, 1) - (std::conj(z) * phase).real()) < 1.e-12);
+    }
 }
 
 }  // namespace

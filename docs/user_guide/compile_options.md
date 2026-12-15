@@ -36,9 +36,6 @@ It also includes selected standard CMake options for reference, but does not cov
 
 | Option                                                      | Type              | Default    |
 |-------------------------------------------------------------|-------------------|------------|
-| [`LIBRPA_ENABLE_SPATIAL_FFT`](#librpa-enable-spatial-fft) | bool | `OFF` |
-| [`LIBRPA_ENABLE_INPLACE_FFT`](#librpa-enable-inplace-fft) | bool | `OFF` |
-| [`LIBRPA_ENABLE_GPU_FFT`](#librpa-enable-gpu-fft) | bool | `OFF` |
 | [`LIBRPA_USE_LIBRI`](#librpa-use-libri)                     | bool              | `ON`       |
 | [`LIBRPA_USE_LIBRI_GPU`](#librpa-use-libri-gpu)             | bool              | `OFF`      |
 | [`LIBRPA_USE_CUDA`](#librpa-use-cuda)                       | bool              | `OFF`      |
@@ -82,71 +79,34 @@ It also includes selected standard CMake options for reference, but does not cov
 | [`LAPACK_LIBRARIES`](#lapack-libraries) | library list | detected |
 | [`BLAS_LIBRARIES`](#blas-libraries) | library list | detected |
 
-## Option details
+## Spatial Fourier transforms
 
-(librpa-enable-spatial-fft)=
-### `LIBRPA_ENABLE_SPATIAL_FFT`
+LibRPA builds its double-precision FFT automatically. No FFT library, CMake
+option or input keyword is needed. Each rank transforms the matrix blocks it
+owns locally. The transform adds no MPI communication.
 
-Enable LibRPA's built-in double-precision FFT with
-`cmake -B build -DLIBRPA_ENABLE_SPATIAL_FFT=ON`. No FFT library is required.
-The default is off. This option covers both LibRI response paths (χ₀ from R
-to q), dense and atom-pair Wc, and the full or truncated Coulomb matrix V
-used in standalone EXX and GW (q to R). The response keeps its positive
-phase and spin weights. Each real matrix element has its own transform,
-so adjacent elements with very different magnitudes stay independent.
-Wc and V keep the negative phase and factor 1/N.
+- Both LibRI χ₀ paths use the positive phase from R to q. The spin factor
+  is applied once. Real matrix elements are transformed independently.
+- Wc and the Coulomb matrix V use the negative phase and the full-grid
+  normalization 1/N from q to R. Dense Wc reuses its packed buffer.
+  Atom-pair Wc reuses exclusively owned full-grid matrices. Shared inputs
+  and expanded symmetry partners use separate output storage.
+- χ₀ releases R blocks after their last use. Its complex q output has
+  separate storage. The Coulomb transform preserves V(q) for screening.
 
-Each rank transforms its local matrix elements on a complete, unshifted
-mesh. The FFT introduces no inter-rank communication. Dense Wc restores
-the full grid before the transform. For V, a screened block contributes
-zero on the mesh and time-reversed q points use complex conjugation.
-Space-group reconstruction keeps its existing symmetry path.
-
-The OpenMP implementation factors each axis into primes up to 31 and
-uses at most 64 MiB of transform buffers per active plan. Gamma-only,
-incomplete, shifted or unsupported grids retain the existing sums.
+The CPU FFT supports complete unshifted grids with axis prime factors up
+to 31 and at most 64 MiB of transform buffers per active plan. Missing
+translations, partial q coverage, off-grid points and unsupported sizes
+use the Fourier sum at the supplied coordinates. Crystal symmetry
+reconstruction retains its own rotations and data distribution.
 Floating-point summation order can change roundoff.
 
-(librpa-enable-inplace-fft)=
-### `LIBRPA_ENABLE_INPLACE_FFT`
+CUDA and HIP builds use the current visible device for power-of-two
+grids of 2 to 1,024 points. Other eligible meshes use the CPU FFT, as
+do ranks without a visible device. Set device visibility per rank before
+launch. GPU batches use host staging and transfers in both directions.
 
-Reduce peak host memory during spatial transforms. This option defaults to
-off and requires `LIBRPA_ENABLE_SPATIAL_FFT`. It works with CPU, CUDA and HIP.
-
-```sh
-cmake -B build -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_INPLACE_FFT=ON
-```
-
-- Dense Wc reuses the packed full-grid buffer for FFT output. The original
-  q matrices follow the caller's retention policy. Direct matrix multiplication
-  still uses a separate output buffer.
-- Atom-pair Wc reuses the q matrices for R when the grid is complete and
-  the transform owns all buffers for the pair exclusively. Shared inputs,
-  symmetry reconstruction and direct sums keep separate output storage.
-- χ₀ releases completed R blocks after their last use. Its complex q matrices
-  still need separate storage. Inputs needed by other q owners remain available.
-- The Coulomb transform preserves V(q) for subsequent screening.
-
-The FFT still uses temporary tiles and GPU transfers. Savings depend on the
-local matrix sizes, grid coverage and ownership on each rank.
-
-(librpa-enable-gpu-fft)=
-### `LIBRPA_ENABLE_GPU_FFT`
-
-Offload local FFTs to the current CUDA or HIP device. Enable
-`LIBRPA_ENABLE_SPATIAL_FFT` and one GPU backend. For example,
-
-```sh
-cmake -B build-cuda -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_GPU_FFT=ON -DLIBRPA_USE_CUDA=ON
-cmake -B build-hip -DLIBRPA_ENABLE_SPATIAL_FFT=ON -DLIBRPA_ENABLE_GPU_FFT=ON -DLIBRPA_USE_HIP=ON
-```
-
-The HIP kernel requires CMake 3.21 or newer. Set device visibility per
-rank before launch. The kernel handles power-of-two grid sizes up to
-1,024 total points. Other eligible meshes use the CPU FFT. Packing and
-unpacking run on the host and each batch crosses the device link twice.
-Measure with representative matrix sizes before enabling GPU offload.
-Leave this option off to use the CPU FFT in a GPU build.
+## Option details
 
 (librpa-use-libri)=
 ### `LIBRPA_USE_LIBRI`
