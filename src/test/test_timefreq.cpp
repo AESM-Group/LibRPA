@@ -3,8 +3,10 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "../core/minimax.h"
 #include "../core/timefreq.h"
 #include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
@@ -80,6 +82,45 @@ void check_gauss_grids()
         assert(std::fabs(split_freq[i] - split_ref_freq[i]) < tol);
         assert(std::fabs(split_weight[i] - split_ref_weight[i]) < tol);
         if (i > 0) assert(split_freq[i - 1] < split_freq[i]);
+    }
+}
+
+void check_minimax_rejection()
+{
+    // The bundled GreenX tables have no five-point grid. Exercise both
+    // wrappers and reuse their module storage after a rejected request.
+    constexpr double emin = 0.0125, emax = 10.75;
+    for (int trial = 0; trial < 2; ++trial)
+    {
+        bool rejected = false;
+        try
+        {
+            TFGrids grid(5);
+            grid.generate_minimax(emin, emax);
+        }
+        catch (const std::runtime_error& error)
+        {
+            const std::string why(error.what());
+            rejected = why.find("unsupported minimax grids size: 5") != std::string::npos;
+        }
+        if (!rejected)
+            throw std::runtime_error("unsupported minimax size should be rejected");
+
+        const std::array<double, 5> marker{{-1, -2, -3, -4, -5}};
+        auto points = marker, weights = marker;
+        int ierr = 0;
+        get_minimax_grid_frequency(5, emin, emax, points.data(), weights.data(), ierr);
+        if (ierr != 1 || points != marker || weights != marker)
+            throw std::runtime_error("failed frequency grid must leave caller buffers untouched");
+
+        TFGrids valid(16);
+        valid.generate_minimax(emin, emax);
+        std::vector<double> omega(valid.size()), weight(valid.size());
+        get_minimax_grid_frequency(16, emin, emax, omega.data(), weight.data(), ierr);
+        if (ierr != 0)
+            throw std::runtime_error("valid frequency grid rejected after failed request");
+        if (omega != valid.get_freq_nodes() || weight != valid.get_freq_weights())
+            throw std::runtime_error("minimax wrappers disagree after failed request");
     }
 }
 
@@ -257,6 +298,7 @@ int main (int argc, char **argv)
 
     check_initialize();
     check_gauss_grids();
+    check_minimax_rejection();
     check_minimax_narrow_transition_interval();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();
