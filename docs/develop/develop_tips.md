@@ -43,8 +43,7 @@ event triggers.
 | `scheduler.yml` | Controls event triggers, concurrency, path filtering, and job dependencies |
 | `checks.yml` | Checks the runtime option definitions, the Fortran stub module, and the Python scripts |
 | `risk-tier.yml` | Gives the minimum risk tier and checks the PR description. See "Risk tiers" |
-| `ci-oneapi.yml` | Builds LibRPA with oneAPI and runs the unit tests and the regression tests |
-| `ci-fft.yml` | Builds the Linux CPU driver with FFT and LibRI and checks spatial transforms against direct sums and He, AlAs and BN regression data |
+| `ci-oneapi.yml` | Builds LibRPA with oneAPI, runs unit and regression tests, and checks FFT use in the four-rank LibRI regressions |
 | `ci-gpu.yml` | Builds and installs CPU+CUDA and CPU+HIP in toolkit containers; compiles tests and links an installed consumer without GPU execution |
 | `deploy-ghpages-doc.yml` | Builds the documentation independently |
 
@@ -53,7 +52,7 @@ CI build jobs are skipped. A push to `master` skips Risk tier because it has no
 PR description. Editing a PR description
 runs the checks again and can start the build after the tier is corrected.
 For a description edit, Build selection reuses a successful run only when
-oneAPI, FFT, both macOS builds and both GPU build/install jobs passed for
+oneAPI, both macOS builds and both GPU build/install jobs passed for
 the same PR head and merge commit. A changed base therefore needs a new build.
 Skipped, failed, and cancelled jobs do not count as successful builds. If the
 Actions API cannot verify an earlier success, the build runs again.

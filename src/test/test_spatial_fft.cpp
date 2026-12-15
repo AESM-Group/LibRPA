@@ -104,7 +104,7 @@ void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_ba
     std::vector<std::array<T, ne>> field(n);
     std::vector<std::array<Z, ne>> modes(n), back(n);
     std::vector<const T*> input;
-    std::vector<const Z*> freq;
+    std::vector<SpatialFFT::QSource> freq;
     std::vector<Z*> result, real_space;
     for (std::size_t i = 0; i < n; ++i)
     {
@@ -118,7 +118,7 @@ void check(Cell dims, double scale, [[maybe_unused]] std::size_t expected_gpu_ba
         }
         input.push_back(field[i].data());
         result.push_back(modes[i].data());
-        freq.push_back(modes[i].data());
+        freq.push_back({modes[i].data(), false});
         real_space.push_back(back[i].data());
     }
     constexpr auto kind = std::is_same_v<T, double> ? SpatialFFT::Kind::real_r_to_q

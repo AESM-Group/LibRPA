@@ -90,6 +90,24 @@ jobs:
           cmake --build $BUILDDIR --target test
           cd regression_tests && ./run_regression.py full ../$BUILDDIR/chi0_main.exe -d workspace_libri_np4 --use-libri -n 4 | tee test_libri_np4.log
           ./run_regression.py full ../$BUILDDIR/chi0_main.exe -d workspace_libri_si_np1 --use-libri -n 1 --only g0w0_aims_Si_sym_libri | tee test_libri_si_np1.log
+      - name: Check spatial FFT paths in four-rank LibRI regressions
+        working-directory: regression_tests/workspace_libri_np4/testcases
+        run: |
+          exchange=exx_aims_bccHe_k_parallel_libri
+          immediate=g0w0_band_abacus_AlAs_headwing_shrink_soc_libri
+          delayed=g0w0_band_abacus_BN_soc_libri
+          reduced=g0w0_band_abacus_BN_headwing_sym_kpara_shrink_v1_libri
+          grep -Eq '^FFT Coulomb q->R blocks: [1-9][0-9]*$' "$exchange"/librpa/*myid*.out
+          fft='^FFT chi0 R->q blocks: [1-9][0-9]*$'
+          grep -Eq '^chi0 delayed CT/FT enabled: (0|false) ' "$immediate"/librpa/*myid*.out
+          grep -Eq '^chi0 delayed CT/FT enabled: (1|true) ' "$delayed"/librpa/*myid*.out
+          grep -Eq "$fft" "$immediate"/librpa/*myid*.out
+          grep -Eq "$fft" "$delayed"/librpa/*myid*.out
+          grep -Eq 'Immediate chi0 unmatched blocks: [1-9][0-9]*$' "$reduced"/librpa/*myid*.out
+          if grep -Eq "$fft" "$reduced"/librpa/*myid*.out; then
+            echo "Unexpected FFT on the reduced q grid"
+            exit 1
+          fi
       - name: Analytic continuation selection and resampling
         run: |
           source /opt/intel/oneapi/setvars.sh
