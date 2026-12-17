@@ -14,6 +14,8 @@ import os
 import re
 import sys
 from docutils import nodes
+from markdown_it import MarkdownIt
+from mdit_py_plugins.dollarmath import dollarmath_plugin
 from pybtex.plugin import register_plugin
 from pybtex.style.formatting.alpha import Style as AlphaStyle
 from pybtex.style.labels import BaseLabelStyle
@@ -97,6 +99,7 @@ myst_enable_extensions = [
 ]
 
 numfig = True
+math_numfig = False
 
 # -- Options for todo extension -------------------------------------------------
 # todo_include_todos = True
@@ -135,6 +138,48 @@ mathjax3_config = {
         'displayMath': [['$$', '$$'], ['\\[', '\\]']],
     }
 }
+
+
+def separate_display_math(text):
+    """Let a display equation follow prose without a blank line in Markdown."""
+    if "$$" not in text:
+        return text
+
+    lines = text.splitlines(keepends=True)
+
+    # Let $$ interrupt a paragraph in this block-only pass. The dollar math
+    # plugin then finds the opening lines, skipping code and closing delimiters.
+    def math_start(state, start, end, silent):
+        return silent and lines[start].lstrip().startswith("$$")
+
+    parser = MarkdownIt("commonmark").disable("inline").use(dollarmath_plugin)
+    parser.block.ruler.before("paragraph", "math_start", math_start, {"alt": ["paragraph"]})
+    for token in parser.parse(text):
+        if token.type in ("math_block", "math_block_label"):
+            start = token.map[0]
+            if start and lines[start - 1].strip():
+                lines[start] = "\n" + lines[start]
+    return "".join(lines)
+
+
+def prepare_markdown(app, docname, source):
+    if str(app.env.doc2path(docname)).endswith(".md"):
+        source[0] = separate_display_math(source[0])
+
+
+def mark_math_continuations(app, doctree):
+    """Mark display equations followed by prose on the very next source line."""
+    for math in doctree.findall(nodes.math_block):
+        if math.line is None or not str(math.source).endswith(".md"):
+            continue
+        following = math.next_node(descend=False, siblings=True)
+        if not isinstance(following, nodes.paragraph) or following.source != math.source:
+            continue
+
+        # MyST retains the newlines between the opening and closing $$.
+        closing_line = math.line + math.rawsource.count("\n")
+        if following.line == closing_line + 1:
+            math["classes"].append("math-continued")
 
 
 def add_changelog_heading_ids(app, relative_path, parent_docname, content):
@@ -195,6 +240,8 @@ def set_sidebar_defaults(app, pagename, templatename, context, doctree):
 
 
 def setup(app):
+    app.connect("source-read", prepare_markdown)
+    app.connect("doctree-read", mark_math_continuations)
     app.connect("html-page-context", enable_bibliography_math, priority=400)
     # The theme installs generate_toctree_html at the default priority (500).
     app.connect("html-page-context", set_sidebar_defaults, priority=501)
