@@ -42,7 +42,17 @@
     vertical-align: middle;
 }
 
-/* The preceding paragraph already supplies the space above the equation. */
+/* The preceding paragraph supplies the space above the equation. */
 .bd-article p + div.math > mjx-container[display="true"] {
     margin-block: 0 1rem;
+}
+
+.bd-article p:has(+ div.math) {
+    margin-bottom: 0.775rem;
+}
+
+/* Allow for the theme's bottom padding and the space below the math glyphs
+   when the sentence continues immediately after the equation. */
+.bd-article div.math.math-continued > mjx-container[display="true"] {
+    margin-bottom: 0.4rem;
 }
