@@ -6,6 +6,10 @@ on different atom pairs. These relations allow both Brillouin-zone
 (BZ) sums and real-space contractions to be reduced to an irreducible
 set of points or pairs {cite:p}`CaoY25`.
 
+## Translational symmetry
+
+TBA
+
 ## Stars of k and q points
 
 The **star** of $\mathbf K$ consists of all distinct mesh points
