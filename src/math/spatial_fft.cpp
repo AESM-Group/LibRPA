@@ -42,10 +42,10 @@ struct Chirp
 
     void radix2(Z *a, bool inverse) const
     {
-        const auto n = kernel.size();
+        const std::size_t n = kernel.size();
         for (std::size_t i = 1, j = 0; i < n; ++i)
         {
-            auto bit = n / 2;
+            std::size_t bit = n / 2;
             for (; j & bit; bit /= 2) j ^= bit;
             j ^= bit;
             if (i < j) std::swap(a[i], a[j]);
@@ -54,9 +54,9 @@ struct Chirp
             for (std::size_t base = 0; base < n; base += len)
                 for (std::size_t k = 0; k < len / 2; ++k)
                 {
-                    auto w = roots[k * (n / len)];
-                    const auto x = a[base + k];
-                    const auto y = a[base + k + len / 2] * (inverse ? std::conj(w) : w);
+                    Z w = roots[k * (n / len)];
+                    const Z x = a[base + k];
+                    const Z y = a[base + k + len / 2] * (inverse ? std::conj(w) : w);
                     a[base + k] = x + y;
                     a[base + k + len / 2] = x - y;
                 }
@@ -88,7 +88,7 @@ struct Chirp
         radix2(work, true);
         for (std::size_t i = 0; i < phase.size(); ++i)
         {
-            const auto z = work[i] * phase[i];
+            const Z z = work[i] * phase[i];
             a[i * step] = {z.real(), z.imag()};
         }
     }
@@ -109,7 +109,7 @@ struct SpatialFFT::Plan
 
         Value phase(const Vector3_Order<int> &r, double sign) const
         {
-            const auto angle = sign * TWO_PI * (shift[0] * r.x + shift[1] * r.y + shift[2] * r.z);
+            const double angle = sign * TWO_PI * (shift[0] * r.x + shift[1] * r.y + shift[2] * r.z);
             return {std::cos(angle), std::sin(angle)};
         }
     };
@@ -146,7 +146,7 @@ struct SpatialFFT::Plan
                 while (rest % r == 0) rest /= r;
             if (rest > 1)
             {
-                auto chirp = std::make_unique<Chirp>(length, sign);
+                std::unique_ptr<Chirp> chirp = std::make_unique<Chirp>(length, sign);
                 work_size = std::max(work_size, chirp->kernel.size());
                 stages.push_back({length, 1, step, {}, std::move(chirp)});
                 for (int i = 0; i < n; ++i) permutation[i] += (i / step % length) * step;
@@ -158,7 +158,7 @@ struct SpatialFFT::Plan
                 int radix = 2;
                 while ((length / span) % radix) ++radix;
                 stages.push_back({radix, span, step, {}, nullptr});
-                auto &roots = stages.back().roots;
+                std::vector<Value> &roots = stages.back().roots;
                 for (int k = 0; k < span * radix; ++k)
                 {
                     const double angle = sign * TWO_PI * k / (span * radix);
@@ -194,14 +194,14 @@ struct SpatialFFT::Plan
     template <int width>
     void execute(Value *data, Z *scratch, int len) const
     {
-        for (const auto &s : stages)
+        for (const Stage &s : stages)
         {
             const int spacing = s.span * s.step;
             for (int base = 0; base < n; base += spacing * s.radix)
                 for (int j = 0; j < spacing; ++j)
                 {
                     const int phase = j / s.step;
-                    auto *a = data + (base + j) * width;
+                    Value *a = data + (base + j) * width;
                     if (s.chirp)
                     {
                         for (int k = 0; k < len; ++k)
@@ -222,10 +222,10 @@ struct SpatialFFT::Plan
                         for (int in = 1; in < s.radix; ++in)
                         {
                             const int k = std::size_t(phase + out * s.span) * in % (s.span * s.radix);
-                            const auto *b = a + in * spacing * width;
+                            const Value *b = a + in * spacing * width;
                             for (int e = 0; e < width; ++e)
                             {
-                                const auto z = multiply(b[e], s.roots[k]);
+                                const Value z = multiply(b[e], s.roots[k]);
                                 tmp[out][e].re += z.re;
                                 tmp[out][e].im += z.im;
                             }
@@ -242,20 +242,20 @@ struct SpatialFFT::Plan
         nq = qs.size();
         for (std::size_t i = 0; i < nq; ++i)
         {
-            const auto f = (lat * qs[i]).to_array();
+            const std::array<double, 3> f = (lat * qs[i]).to_array();
             Cell mode;
             std::array<double, 3> shift;
             for (int d = 0; d < 3; ++d)
             {
-                const auto x = f[d] * dims[d];
+                const double x = f[d] * dims[d];
                 if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<int>::max())
                     throw std::invalid_argument("Invalid spatial FFT coordinate");
-                const auto nearest = std::round(x);
+                const double nearest = std::round(x);
                 const bool on_grid = std::abs(x - nearest) <= 1.e-12;
                 mode[d] = static_cast<int>(on_grid ? nearest : std::floor(x));
                 shift[d] = on_grid ? 0. : (x - mode[d]) / dims[d];
             }
-            auto it = std::find_if(grids.begin(), grids.end(), [&](const Grid &g) {
+            std::vector<Grid>::iterator it = std::find_if(grids.begin(), grids.end(), [&](const Grid &g) {
                 for (int d = 0; d < 3; ++d)
                     if (std::abs(shift[d] - g.shift[d]) * dims[d] > 1.e-12) return false;
                 return true;
@@ -271,10 +271,10 @@ struct SpatialFFT::Plan
         prepare_axes();
         // Different shifts contribute to the same outputs. Save a tile of q
         // inputs before scattering the first contribution in place.
-        const auto slots = n + (kind == Kind::q_to_r && grids.size() > 1 ? nq : 0);
+        const std::size_t slots = n + (kind == Kind::q_to_r && grids.size() > 1 ? nq : 0);
         if (slots * tile * sizeof(Value) + work_size * sizeof(Z) > scratch_limit) lanes = 1;
         stride = slots * lanes;
-        const auto bytes = stride * sizeof(Value) + work_size * sizeof(Z);
+        const std::size_t bytes = stride * sizeof(Value) + work_size * sizeof(Z);
         threads = omp_in_parallel() ? 1 : std::min<std::size_t>(
             omp_get_max_threads(), std::max<std::size_t>(1, scratch_limit / bytes));
         buffers.reset(new Value[threads * stride]);
@@ -290,38 +290,47 @@ struct SpatialFFT::Plan
             throw std::invalid_argument("Inconsistent spatial FFT dimensions");
         if (!elements || dst.empty()) return;
         std::vector<int> r_index;
-        for (const auto &r : rs) r_index.push_back(index_on_grid(r.to_array(), dims));
+        for (const Vector3_Order<int> &r : rs)
+            r_index.push_back(index_on_grid(r.to_array(), dims));
 
-        const auto load = [&](std::size_t i, std::size_t e) -> Value {
-            if constexpr (inverse)
+        struct Loader
+        {
+            const std::vector<Source> &src;
+            std::size_t nq;
+            Value operator()(std::size_t i, std::size_t e) const
             {
-                const auto [data, conjugate] = src[i];
-                if (!data) return {};
-                if constexpr (interleaved) e *= nq;
-                return {data[e].real(), conjugate ? -data[e].imag() : data[e].imag()};
+                if constexpr (std::is_same_v<Source, QSource>)
+                {
+                    const QSource &entry = src[i];
+                    if (!entry.data) return {};
+                    if constexpr (interleaved) e *= nq;
+                    return {entry.data[e].real(),
+                            entry.conjugate ? -entry.data[e].imag() : entry.data[e].imag()};
+                }
+                else if constexpr (std::is_same_v<Source, const double *>)
+                    return {src[i][e], 0.};
+                else
+                    return {src[i][e].real(), src[i][e].imag()};
             }
-            else if constexpr (std::is_same_v<Source, const double *>)
-                return {src[i][e], 0.};
-            else
-                return {src[i][e].real(), src[i][e].imag()};
         };
+        const Loader load{src, nq};
 
         // Tiny meshes cost less than a worker wake-up. Keep the same FFT
         // and require at least one 8-cell, 16x16 block of work per worker.
-        const auto workers = std::max<std::size_t>(1, elements * n / 2048);
-        const auto count = std::min({std::size_t(threads), 1 + (elements - 1) / width, workers});
+        const std::size_t workers = std::max<std::size_t>(1, elements * n / 2048);
+        const std::size_t count = std::min({std::size_t(threads), 1 + (elements - 1) / width, workers});
 #pragma omp parallel for schedule(static) num_threads(count) if(count > 1)
         for (std::size_t e = 0; e < elements; e += width)
         {
             const int len = std::min<std::size_t>(elements - e, width);
-            const auto tid = std::size_t(omp_get_thread_num());
-            auto *data = buffers.get() + tid * stride;
-            auto *saved = data + std::size_t(n) * width;
+            const std::size_t tid = std::size_t(omp_get_thread_num());
+            Value *data = buffers.get() + tid * stride;
+            Value *saved = data + std::size_t(n) * width;
             if (inverse && grids.size() > 1)
                 for (std::size_t i = 0; i < nq; ++i)
                     for (int k = 0; k < len; ++k) saved[i * width + k] = load(i, e + k);
 
-            for (const auto &grid : grids)
+            for (const Grid &grid : grids)
             {
                 const bool shifted = grid.shift != std::array<double, 3>{};
                 std::fill(data, saved, Value{});
@@ -329,12 +338,14 @@ struct SpatialFFT::Plan
                 // screened cells and modes that belong to another rank.
                 if constexpr (inverse)
                 {
-                    for (const auto &[i, mode] : grid.modes)
+                    for (const std::pair<std::size_t, int> &mode_entry : grid.modes)
                     {
-                        auto *a = data + permutation[mode] * width;
+                        const std::size_t i = mode_entry.first;
+                        const int mode = mode_entry.second;
+                        Value *a = data + permutation[mode] * width;
                         for (int k = 0; k < len; ++k)
                         {
-                            const auto z = grids.size() > 1 ? saved[i * width + k] : load(i, e + k);
+                            const Value z = grids.size() > 1 ? saved[i * width + k] : load(i, e + k);
                             a[k].re += z.re;
                             a[k].im += z.im;
                         }
@@ -344,11 +355,11 @@ struct SpatialFFT::Plan
                 {
                     for (std::size_t i = 0; i < rs.size(); ++i)
                     {
-                        auto *a = data + permutation[r_index[i]] * width;
-                        const auto w = shifted ? grid.phase(rs[i], 1.) : Value{1., 0.};
+                        Value *a = data + permutation[r_index[i]] * width;
+                        const Value w = shifted ? grid.phase(rs[i], 1.) : Value{1., 0.};
                         for (int k = 0; k < len; ++k)
                         {
-                            auto z = load(i, e + k);
+                            Value z = load(i, e + k);
                             if (shifted) z = multiply(z, w);
                             a[k].re += z.re;
                             a[k].im += z.im;
@@ -360,12 +371,13 @@ struct SpatialFFT::Plan
                 {
                     for (std::size_t i = 0; i < rs.size(); ++i)
                     {
-                        const auto *v = data + r_index[i] * width;
-                        const auto w = shifted ? grid.phase(rs[i], -1.) : Value{1., 0.};
+                        const Value *v = data + r_index[i] * width;
+                        const Value w = shifted ? grid.phase(rs[i], -1.) : Value{1., 0.};
                         for (int k = 0; k < len; ++k)
                         {
-                            const auto z = shifted ? multiply(v[k], w) : v[k];
-                            auto &out = dst[i][(e + k) * (interleaved ? rs.size() : 1)];
+                            const Value z = shifted ? multiply(v[k], w) : v[k];
+                            typename std::remove_pointer<Destination>::type &out =
+                                dst[i][(e + k) * (interleaved ? rs.size() : 1)];
                             if (&grid == &grids.front()) out = {};
                             if constexpr (std::is_same_v<Destination, double *>) out += scale * z.re;
                             else out += Z(scale * z.re, scale * z.im);
@@ -373,9 +385,11 @@ struct SpatialFFT::Plan
                     }
                 }
                 else
-                    for (const auto &[i, mode] : grid.modes)
+                    for (const std::pair<std::size_t, int> &mode_entry : grid.modes)
                     {
-                        const auto *v = data + mode * width;
+                        const std::size_t i = mode_entry.first;
+                        const int mode = mode_entry.second;
+                        const Value *v = data + mode * width;
                         for (int k = 0; k < len; ++k)
                             dst[i][e + k] = Z(scale * v[k].re, scale * v[k].im);
                     }
@@ -397,11 +411,11 @@ std::optional<std::array<int, 3>> SpatialFFT::mesh_period(
     const std::vector<Vector3_Order<double>> &points)
 {
     if (points.empty() || points.size() > std::numeric_limits<int>::max()) return std::nullopt;
-    const auto origin = points.front().to_array();
+    const std::array<double, 3> origin = points.front().to_array();
     std::array<double, 3> step{1., 1., 1.};
-    for (const auto &point : points)
+    for (const Vector3_Order<double> &point : points)
     {
-        const auto p = point.to_array();
+        const std::array<double, 3> p = point.to_array();
         for (int d = 0; d < 3; ++d)
         {
             const double delta = p[d] - origin[d];
@@ -411,7 +425,7 @@ std::optional<std::array<int, 3>> SpatialFFT::mesh_period(
         }
     }
     Cell dims;
-    auto remaining = points.size();
+    std::size_t remaining = points.size();
     for (int d = 0; d < 3; ++d)
     {
         const double count = std::round(1. / step[d]);
@@ -422,9 +436,9 @@ std::optional<std::array<int, 3>> SpatialFFT::mesh_period(
     }
     if (remaining != 1) return std::nullopt;
     std::vector<bool> seen(points.size());
-    for (const auto &point : points)
+    for (const Vector3_Order<double> &point : points)
     {
-        const auto p = point.to_array();
+        const std::array<double, 3> p = point.to_array();
         Cell mode;
         for (int d = 0; d < 3; ++d)
         {
@@ -433,7 +447,7 @@ std::optional<std::array<int, 3>> SpatialFFT::mesh_period(
             if (std::abs(x - std::round(x)) > 1.e-12) return std::nullopt;
             mode[d] = static_cast<int>(std::round(x));
         }
-        const auto index = index_on_grid(mode, dims);
+        const int index = index_on_grid(mode, dims);
         if (seen[index]) return std::nullopt;
         seen[index] = true;
     }
@@ -462,7 +476,7 @@ template <class T>
 void SpatialFFT::r_to_q(const Cells &rs, const std::vector<const T *> &src,
                         const std::vector<Z *> &dst, std::size_t elements, double scale)
 {
-    constexpr auto kind = std::is_same_v<T, double> ? Kind::real_r_to_q : Kind::complex_r_to_q;
+    constexpr Kind kind = std::is_same_v<T, double> ? Kind::real_r_to_q : Kind::complex_r_to_q;
     plan_->transform(kind, rs, src, dst, elements, scale);
 }
 template void SpatialFFT::r_to_q(const Cells &, const std::vector<const double *> &,

@@ -682,7 +682,7 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     // FT_Wc_q2R owns this map. All collective reads are complete.
     Wc_q.clear();
     restored.transform(Rlist,
-        [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
+        [&](atom_t i, atom_t j, const Vector3_Order<int> &r, const ComplexMatrix &block) {
             wr[i][j][r] = to_row_major_matrix_m(block);
         });
     global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << local_target_pairs.size() << '\n';
@@ -4126,12 +4126,12 @@ static void FT_Wc_freq_q_into(
         throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
     packing_bytes -= fft.scratch_bytes();
     std::size_t fft_batches = 0;
-    const auto max_elements = packing_bytes / sizeof(cplxdb);
+    const std::size_t max_elements = packing_bytes / sizeof(cplxdb);
     if (as_size(n_k_points) > max_elements)
         throw LIBRPA_RUNTIME_ERROR("Wc Fourier grid exceeds the packing budget");
     const auto size_batch_max = std::max<std::size_t>(1, std::min(max_elements / n_k_points, size));
     const auto n_data_batches = ceil_div(size, size_batch_max);
-    const auto n_cells = as_size(n_k_points);
+    const std::size_t n_cells = as_size(n_k_points);
 
     std::vector<cplxdb> kmat(size ? size_batch_max * n_k_points : 0);
 
@@ -4174,13 +4174,14 @@ static void FT_Wc_freq_q_into(
                 #pragma omp parallel for schedule(dynamic)
                 for (int iq = 0; iq < n_k_points; iq++)
                 {
-                    const auto& q = klist_full[static_cast<std::size_t>(iq)];
-                    const auto it = find_matching_internal_qpoint(map_q_mat, pbc, q);
+                    const Vector3_Order<double>& q = klist_full[static_cast<std::size_t>(iq)];
+                    const std::map<Vector3_Order<double>, Matz>::const_iterator it =
+                        find_matching_internal_qpoint(map_q_mat, pbc, q);
                     if (it == map_q_mat.end())
                     {
                         continue;
                     }
-                    const auto& mat = it->second;
+                    const Matz& mat = it->second;
                     memcpy(kmat.data() + static_cast<std::size_t>(iq) * size_batch_max,
                            mat.ptr() + displ_data, size_this_batch * sizeof(cplxdb));
                 }
@@ -4190,13 +4191,13 @@ static void FT_Wc_freq_q_into(
                 #pragma omp parallel for schedule(dynamic)
                 for (size_t iq = 0; iq < pbc.klist_coul.size(); iq++)
                 {
-                    const auto &q = pbc.klist_coul[iq];
-                    auto it = map_q_mat.find(q);
+                    const Vector3_Order<double> &q = pbc.klist_coul[iq];
+                    std::map<Vector3_Order<double>, Matz>::const_iterator it = map_q_mat.find(q);
                     if (it == map_q_mat.end()) continue;
-                    const auto &mat = it->second;
-                    for (const auto &q_fbz: pbc.map_irk_ks.at(q))
+                    const Matz &mat = it->second;
+                    for (const Vector3_Order<double> &q_fbz: pbc.map_irk_ks.at(q))
                     {
-                        const auto iq = pbc.get_k_index_full(q_fbz);
+                        const int iq = pbc.get_k_index_full(q_fbz);
                         if (q_fbz == q)
                         {
                             memcpy(kmat.data() + iq * size_batch_max,
@@ -4204,7 +4205,7 @@ static void FT_Wc_freq_q_into(
                         }
                         else // assume q_fbz = -q: mat(-q) = conjgate(mat(q))
                         {
-                            const auto *source = mat.ptr() + displ_data;
+                            const cplxdb *source = mat.ptr() + displ_data;
                             std::transform(source, source + size_this_batch,
                                            kmat.data() + iq * size_batch_max,
                                            [](cplxdb value) { return std::conj(value); });
@@ -4217,13 +4218,13 @@ static void FT_Wc_freq_q_into(
             std::vector<cplxdb *> dst;
             for (int i = 0; i < n_k_points; ++i)
             {
-                auto *column = kmat.data() + i * size_batch_max;
+                cplxdb *column = kmat.data() + i * size_batch_max;
                 src.push_back({column, false});
                 dst.push_back(column);
             }
             fft.q_to_r(Rlist, src, dst, size_this_batch);
             ++fft_batches;
-            const auto *output = kmat.data();
+            const cplxdb *output = kmat.data();
             // Add to the mapping
             if (use_real_output)
             {
@@ -4241,11 +4242,11 @@ static void FT_Wc_freq_q_into(
                 #pragma omp parallel for schedule(static)
                 for (size_t ir = 0; ir < n_cells; ir++)
                 {
-                    const auto *source = output + size_batch_max * ir;
-                    auto *target = dest_ptrs[ir];
+                    const cplxdb *source = output + size_batch_max * ir;
+                    double *target = dest_ptrs[ir];
                     for (std::size_t i = 0; i != size_this_batch; ++i)
                     {
-                        const auto value = source[i];
+                        const cplxdb value = source[i];
                         target[i] = value.real();
                         if (!std::isfinite(value.real()) || !std::isfinite(value.imag()))
                         {
@@ -4666,8 +4667,8 @@ CT_FT_Wc_q2R_freq2time(
         const auto freq = tfg.get_freq_nodes()[ifreq];
         Wc_freq_R[freq] = FT_Wc_q2R(comm_h, atbasis_abf, {}, std::move(Wc_freq_q.at(freq)),
                                     tfg, pbc, Rlist, true, output_dir, false);
-        for (const auto &r : Rlist)
-            for (const auto &pair : atpairs_unique)
+        for (const Vector3_Order<int> &r : Rlist)
+            for (const atpair_t &pair : atpairs_unique)
                 ifreqtau_R_atpair_all.push_back({{ifreq, r}, pair});
     }
     comm_h.barrier();
@@ -4865,10 +4866,13 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     for (const auto &[left, rights] : Wc_q)
         for (const auto &[right, qs] : rights)
         {
-            for (const auto &[q, block] : qs)
+            for (const std::pair<const Vector3_Order<double>, Matz> &q_entry : qs)
+            {
+                const Matz &block = q_entry.second;
                 if (block.nr() != atbasis_abf[left] || block.nc() != atbasis_abf[right] ||
                     block.major() != major_Wc)
                     coverage[2] = 1;
+            }
             if (qs.size() == pbc.get_n_cells_bvk())
                 coverage[0] = 1;
             else if (!qs.empty())
@@ -4903,14 +4907,17 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     std::unique_ptr<SpatialFFT> fft;
     vector<Vector3_Order<double>> plan_qs;
     std::size_t fft_pairs = 0;
-    for (auto &[mu, row] : Wc_q)
-        for (auto &[nu, inputs] : row)
+    for (std::pair<const atom_t, std::unordered_map<atom_t, std::map<Vector3_Order<double>, Matz>>> &mu_entry : Wc_q)
+        for (std::pair<const atom_t, std::map<Vector3_Order<double>, Matz>> &nu_entry : mu_entry.second)
         {
+            const atom_t mu = mu_entry.first;
+            std::map<Vector3_Order<double>, Matz> &inputs = nu_entry.second;
+            const atom_t nu = nu_entry.first;
             const int rows = atbasis_abf[mu], cols = atbasis_abf[nu];
-            auto &blocks = Wc_R[mu][nu];
+            std::map<Vector3_Order<int>, Matz> &blocks = Wc_R[mu][nu];
             if (!rows || !cols || inputs.empty())
             {
-                for (const auto &r : Rlist) blocks[r] = Matz(rows, cols, major_Wc);
+                for (const Vector3_Order<int> &r : Rlist) blocks[r] = Matz(rows, cols, major_Wc);
                 continue;
             }
             vector<Vector3_Order<double>> qs;
@@ -4918,8 +4925,10 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             // A copied map or a symmetry partner can share an input tile.
             // sptr() itself adds one temporary owner.
             bool reuse = has_full_q && inputs.size() == Rlist.size();
-            for (const auto &[q, block] : inputs)
+            for (const std::pair<const Vector3_Order<double>, Matz> &q_entry : inputs)
             {
+                const Vector3_Order<double> &q = q_entry.first;
+                const Matz &block = q_entry.second;
                 reuse = reuse && block.sptr().use_count() == 2;
                 if (has_full_q)
                 {
@@ -4927,14 +4936,14 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                     src.push_back({block.ptr(), false});
                 }
                 else
-                    for (const auto &member : pbc.map_irk_ks.at(q))
+                    for (const Vector3_Order<double> &member : pbc.map_irk_ks.at(q))
                     {
                         qs.push_back(member);
                         src.push_back({block.ptr(), !(member == q)});
                     }
             }
             if (!fft || !std::equal(qs.begin(), qs.end(), plan_qs.begin(), plan_qs.end(),
-                                    [](const auto &a, const auto &b) {
+                                    [](const Vector3_Order<double> &a, const Vector3_Order<double> &b) {
                                         return a.to_array() == b.to_array();
                                     }))
             {
@@ -4943,22 +4952,24 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                                                    pbc.latvec, qs);
                 plan_qs = std::move(qs);
             }
-            const auto elements = as_size(rows) * cols;
+            const std::size_t elements = as_size(rows) * cols;
             vector<cplxdb *> dst;
             if (reuse)
-                for (auto &[q, block] : inputs) dst.push_back(block.ptr());
+                for (std::pair<const Vector3_Order<double>, Matz> &q_entry : inputs)
+                    dst.push_back(q_entry.second.ptr());
             else
-                for (const auto &r : Rlist)
+                for (const Vector3_Order<int> &r : Rlist)
                 {
-                    auto &block = blocks[r];
+                    Matz &block = blocks[r];
                     block = Matz(rows, cols, major_Wc);
                     dst.push_back(block.ptr());
                 }
             fft->q_to_r(Rlist, src, dst, elements);
             if (reuse)
             {
-                auto it = inputs.begin();
-                for (const auto &r : Rlist) blocks.emplace(r, std::move((it++)->second));
+                std::map<Vector3_Order<double>, Matz>::iterator it = inputs.begin();
+                for (const Vector3_Order<int> &r : Rlist)
+                    blocks.emplace(r, std::move((it++)->second));
             }
             ++fft_pairs;
         }

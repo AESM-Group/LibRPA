@@ -17,16 +17,18 @@ void project_bvk_pair(SpatialFFT &fft, const AtomPairBvKRemap<atom_t> &remap,
     std::vector<Vector3_Order<int>> cells;
     std::vector<const typename Matrix::type *> src;
     std::vector<Matrix> converted;
-    for (const auto &[r, block] : blocks)
+    for (const std::pair<const Vector3_Order<int>, Matrix> &entry : blocks)
     {
+        const Vector3_Order<int> &r = entry.first;
+        const Matrix &block = entry.second;
         if (block.nr() != ni || block.nc() != nj)
             throw std::invalid_argument("BvK matrix shape differs from the AO block");
-        const auto *images = remap.find_R_bvk(ij, r);
-        const auto count = images && !images->empty() ? images->size() : 1;
-        const auto *data = block.ptr();
+        const typename AtomPairBvKRemap<atom_t>::R_remap_type *images = remap.find_R_bvk(ij, r);
+        const std::size_t count = images && !images->empty() ? images->size() : 1;
+        const typename Matrix::type *data = block.ptr();
         if (block.is_col_major() || count > 1)
         {
-            auto &copy = converted.emplace_back(block.copy());
+            Matrix &copy = converted.emplace_back(block.copy());
             copy.swap_to_row_major();
             if (count > 1) copy *= 1. / count;
             data = copy.ptr();
@@ -40,7 +42,7 @@ void project_bvk_pair(SpatialFFT &fft, const AtomPairBvKRemap<atom_t> &remap,
     std::vector<cplxdb *> dst;
     for (int ik = 0; ik < nk; ++ik)
     {
-        auto &block = out[{ij.second, ik}];
+        Matz &block = out[{ij.second, ik}];
         block = Matz(ni, nj, MAJOR::ROW);
         dst.push_back(block.ptr());
     }

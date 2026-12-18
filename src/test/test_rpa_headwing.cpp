@@ -1857,7 +1857,7 @@ void test_headwing_world_fourier_uses_all_R_blocks_at_nonzero_k()
     assert_complex_close(blocks.at({0, 1})(0, 0, 0), {3.0, 3.0}, 1e-12);
 
     // Complete shifted mesh, with target IDs independent of the input order.
-    const auto shifted = librpa_int::fourier_headwing_cs_to_ijk(
+    const librpa_int::HeadwingCsIJKMap shifted = librpa_int::fourier_headwing_cs_to_ijk(
         Cs_data, basis_wfc, basis_abf, {{7, 0, {.25, 0., 0.}}, {3, 1, {-.25, 0., 0.}}});
     assert_complex_close(shifted.at(0).at({0, 7})(0, 0, 0), {3., 3.}, 1e-12);
     assert_complex_close(shifted.at(0).at({0, 3})(0, 0, 0), {3., -3.}, 1e-12);

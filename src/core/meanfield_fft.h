@@ -16,7 +16,8 @@ inline std::vector<Vector3_Order<int>> batch_mean_field_cells(
         ks.size() > max_values / nao / nao || !SpatialFFT::mesh_period(ks))
         return {};
     std::vector<Vector3_Order<int>> cells;
-    for (const auto &request : requests) cells.push_back(request.first);
+    for (const std::pair<const Vector3_Order<int>, std::vector<atpair_t>> &request : requests)
+        cells.push_back(request.first);
     return cells;
 }
 }  // namespace librpa_int

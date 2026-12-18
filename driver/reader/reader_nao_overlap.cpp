@@ -383,13 +383,15 @@ std::vector<librpa_int::ComplexMatrix> fourier_nao_overlap(
     using librpa_int::SpatialFFT;
     if (kfrac_list.size() > 1 && overlap.blocks.size() > 1)
     {
-        if (const auto period = SpatialFFT::mesh_period(kfrac_list))
+        if (const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(kfrac_list))
         {
             std::vector<librpa_int::Vector3_Order<int>> cells;
             std::vector<const std::complex<double>*> src;
             std::vector<std::complex<double>*> dst;
-            for (const auto& [r, sr] : overlap.blocks)
+            for (const std::pair<const librpa_int::Vector3_Order<int>, librpa_int::ComplexMatrix>& entry : overlap.blocks)
             {
+                const librpa_int::Vector3_Order<int>& r = entry.first;
+                const librpa_int::ComplexMatrix& sr = entry.second;
                 if (sr.nr != overlap.dimension || sr.nc != overlap.dimension)
                     throw std::invalid_argument("NAO overlap R block has inconsistent dimensions");
                 cells.push_back(r);

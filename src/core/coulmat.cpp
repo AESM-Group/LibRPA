@@ -263,7 +263,7 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
         restored.append(star_mapping, std::move(blocks_ibz));
     }
     restored.transform(pbc.Rlist,
-        [&](atom_t i, atom_t j, const auto &r, const ComplexMatrix &block) {
+        [&](atom_t i, atom_t j, const Vector3_Order<int> &r, const ComplexMatrix &block) {
             blocks_by_R_real[i][j][r] = std::make_shared<matrix>(block.real());
         });
     global::ofs_myid << "FFT Coulomb q->R blocks: " << target_atom_pairs.size() << '\n';
@@ -303,51 +303,62 @@ static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_c
 {
     if (vq.empty()) return 0;
     std::vector<Vector3_Order<double>> qs;
-    for (const auto &[q, members] : pbc.map_irk_ks)
-        qs.insert(qs.end(), members.begin(), members.end());
+    for (const std::pair<const Vector3_Order<double>, std::vector<Vector3_Order<double>>> &q_entry : pbc.map_irk_ks)
+        qs.insert(qs.end(), q_entry.second.begin(), q_entry.second.end());
     SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, pbc.latvec, qs);
     // Gather both R and -R from the same transform. On a shifted mesh
     // the phase at -R can differ from that at its periodic image.
-    auto both = pbc.Rlist;
-    for (const auto &r : pbc.Rlist) both.push_back(-r);
+    std::vector<Vector3_Order<int>> both = pbc.Rlist;
+    for (const Vector3_Order<int> &r : pbc.Rlist) both.push_back(-r);
     std::size_t transformed = 0;
     std::vector<SpatialFFT::QSource> src;
     std::vector<double *> dst;
-    for (const auto &[i, row] : vq)
-        for (const auto &[j, blocks] : row)
+    for (const std::pair<const atom_t, std::unordered_map<atom_t, std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>>> &i_entry : vq)
+        for (const std::pair<const atom_t, std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>> &j_entry : i_entry.second)
         {
+            const atom_t i = i_entry.first;
+            const atom_t j = j_entry.first;
+            const std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>> &blocks = j_entry.second;
             const int ni = basis[i], nj = basis[j];
-            for (const auto &[q, v] : blocks)
+            for (const std::pair<const Vector3_Order<double>, std::shared_ptr<ComplexMatrix>> &q_entry : blocks)
+            {
+                const Vector3_Order<double> &q = q_entry.first;
+                const std::shared_ptr<ComplexMatrix> &v = q_entry.second;
                 if (!pbc.map_irk_ks.count(q) || !v || v->nr != ni || v->nc != nj)
                     throw std::invalid_argument("Invalid EXX Coulomb q block");
-            src.clear();
-            for (const auto &[q, members] : pbc.map_irk_ks)
-            {
-                const auto it = blocks.find(q);
-                const auto *v = it == blocks.end() ? nullptr : it->second->c;
-                for (const auto &member : members) src.push_back({v, !(member == q)});
             }
-            auto &forward = vr[i][j];
-            dst.clear();
-            for (const auto &r : pbc.Rlist)
+            src.clear();
+            for (const std::pair<const Vector3_Order<double>, std::vector<Vector3_Order<double>>> &q_entry : pbc.map_irk_ks)
             {
-                auto &block = forward[r];
+                const Vector3_Order<double> &q = q_entry.first;
+                const std::vector<Vector3_Order<double>> &members = q_entry.second;
+                const std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>::const_iterator it = blocks.find(q);
+                const std::complex<double> *vdata = it == blocks.end() ? nullptr : it->second->c;
+                for (const Vector3_Order<double> &member : members)
+                    src.push_back({vdata, !(member == q)});
+            }
+            std::map<Vector3_Order<int>, std::shared_ptr<matrix>> &forward = vr[i][j];
+            dst.clear();
+            for (const Vector3_Order<int> &r : pbc.Rlist)
+            {
+                std::shared_ptr<matrix> &block = forward[r];
                 block = std::make_shared<matrix>(ni, nj, false);
                 dst.push_back(block->c);
             }
             const bool mirror = ordered && i != j && (!vq.count(j) || !vq.at(j).count(i));
             if (mirror)
-                for (const auto &r : pbc.Rlist)
+                for (const Vector3_Order<int> &r : pbc.Rlist)
                 {
-                    auto &block = vr[j][i][r];
+                    std::shared_ptr<matrix> &block = vr[j][i][r];
                     block = std::make_shared<matrix>(ni, nj, false);
                     dst.push_back(block->c);
                 }
-            const auto elements = std::size_t(ni) * nj;
+            const std::size_t elements = std::size_t(ni) * nj;
             fft.q_to_r_real(mirror ? both : pbc.Rlist, src, dst, elements);
             // Re FT[V(q)^H](R) = Re FT[V(q)](-R)^T.
             if (mirror)
-                for (auto &[r, block] : vr[j][i]) *block = transpose(*block);
+                for (std::pair<const Vector3_Order<int>, std::shared_ptr<matrix>> &entry : vr[j][i])
+                    *entry.second = transpose(*entry.second);
             if (elements) ++transformed;
         }
     return transformed;
@@ -377,7 +388,7 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
             return_ordered_atom_pair);
     }
 
-    const auto transformed =
+    const std::size_t transformed =
         fft_coulomb_blocks(basis_abf, coulmat_k, pbc, return_ordered_atom_pair, coulmat_R);
     if (transformed)
         global::ofs_myid << "FFT Coulomb q->R blocks: " << transformed << '\n';
