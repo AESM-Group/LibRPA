@@ -745,13 +745,13 @@ void CorrelatedSubspace::compute_T_R()
     T_R_.resize(n_R);
 
     // T(R) = (1/Nk) Σ_k exp(-i2π k·R) Φ(k)
-    const auto mesh = SpatialFFT::mesh_period(kfrac_list_);
+    const std::optional<std::array<int, 3>> mesh = SpatialFFT::mesh_period(kfrac_list_);
     if (mesh && n_R > 1)
     {
         std::vector<SpatialFFT::QSource> src;
         std::vector<std::complex<double>*> dst;
         for (int ik = 0; ik < n_kpoints_; ++ik) src.push_back({phi_k_[ik].c, false});
-        for (auto& block : T_R_)
+        for (ComplexMatrix &block : T_R_)
         {
             block.create(nao_, n_corr_);
             dst.push_back(block.c);
@@ -769,8 +769,8 @@ void CorrelatedSubspace::compute_T_R()
 
             for (int ik = 0; ik < n_kpoints_; ++ik)
             {
-                const auto phase = fourier_phase(kfrac_list_[ik], R_list_[iR]);
-                const auto phase_conj = std::conj(phase);
+                const std::complex<double> phase = fourier_phase(kfrac_list_[ik], R_list_[iR]);
+                const std::complex<double> phase_conj = std::conj(phase);
                 for (int i = 0; i < nao_; ++i)
                     for (int j = 0; j < n_corr_; ++j) T_R_[iR](i, j) += phase_conj * phi_k_[ik](i, j);
             }

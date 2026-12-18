@@ -797,7 +797,7 @@ static void project_k_slice(const std::vector<Vector3_Order<double>> &ks,
     const std::size_t pairs = iks.size() * nr;
     if (pairs >= 32 * ks.size())
     {
-        if (const auto period = SpatialFFT::mesh_period(ks))
+        if (const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(ks))
         {
             std::vector<Vector3_Order<double>> local;
             std::vector<Vector3_Order<int>> cells;
@@ -826,11 +826,11 @@ static void project_k_slice(const std::vector<Vector3_Order<double>> &ks,
 #pragma omp parallel for schedule(static) if (pairs > 4096)
     for (int ir = 0; ir < nr; ++ir)
     {
-        const auto *r = coordinates + 3 * ir;
+        const int *r = coordinates + 3 * ir;
         for (int ik = 0; ik < nk; ++ik)
         {
-            const auto &k = ks[iks[ik]];
-            const auto angle = -(k.x * r[0] + k.y * r[1] + k.z * r[2]) * TWO_PI;
+            const Vector3_Order<double> &k = ks[iks[ik]];
+            const double angle = -(k.x * r[0] + k.y * r[1] + k.z * r[2]) * TWO_PI;
             phases(ik, ir) = cplxdb{std::cos(angle), std::sin(angle)};
         }
     }
@@ -871,7 +871,8 @@ std::map<Vector3_Order<int>, ComplexMatrix> get_dmat_cplx_Rs_kpara(
 
     if (local_mesh(comm_h, kfrac_list, Rs, nk_local))
     {
-        auto result = mf.get_dmat_cplx_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list, Rs);
+        std::map<Vector3_Order<int>, ComplexMatrix> result =
+            mf.get_dmat_cplx_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list, Rs);
         global::profiler.stop(__FUNCTION__);
         return result;
     }
@@ -1022,7 +1023,7 @@ static void transform_blacs_slice(SpatialFFT &fft, const std::vector<int> &iks,
     std::vector<cplxdb *> dst;
     for (std::size_t i = 0; i < rs.size(); ++i)
     {
-        auto *data = blocks.at(rs[i]).ptr();
+        cplxdb *data = blocks.at(rs[i]).ptr();
         src.at(iks[i]) = {data, false};
         dst.push_back(data);
     }
@@ -1089,7 +1090,8 @@ std::map<Vector3_Order<int>, Matz> get_dmat_cplx_Rs_kblacs_para(
                   kblacs_ctxt.comm_kpoint_h.comm);
     if (nk_sum != n_kpoints)
         throw LIBRPA_RUNTIME_ERROR("k-point BLACS context has inconsistent k-point distribution");
-    const auto period = local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
+    const std::optional<std::array<int, 3>> period =
+        local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
     std::optional<SpatialFFT> fft;
     if (period) fft.emplace(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, kfrac_list);
     Matz kmat;
@@ -1571,7 +1573,8 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
     Matz gf_k(desc_dm.m_loc(), desc_dm.n_loc(), MAJOR::COL);
     auto wfc_gemm_workspace = create_wfc_gemm_workspace(desc_wfc, desc_dm,
                                                         kblacs_ctxt.blacs_h);
-    const auto period = local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
+    const std::optional<std::array<int, 3>> period =
+        local_mesh(kblacs_ctxt.comm_kpoint_h, kfrac_list, Rs, nk_local);
     std::optional<SpatialFFT> fft;
     if (period) fft.emplace(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, kfrac_list);
     Matz kmat;

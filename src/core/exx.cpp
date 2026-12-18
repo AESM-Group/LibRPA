@@ -321,7 +321,8 @@ static void build_dmat_libri_kserial(
     std::map<Vector3_Order<int>, ComplexMatrix> density;
     if (!restore_symmetry_kstars && !restore_symmetry_kstars_from_full_grid)
     {
-        const auto cells = batch_mean_field_cells(map_R_IJs, kfrac_list, mf.get_n_aos());
+        const std::vector<Vector3_Order<int>> cells =
+            batch_mean_field_cells(map_R_IJs, kfrac_list, mf.get_n_aos());
         if (!cells.empty())
             density = mf.get_dmat_cplx_Rs(ispin, ispinor_bra, ispinor_ket, kfrac_list, cells);
     }
@@ -1625,7 +1626,8 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                             const RExxMap *R_exx;
                         };
 
-                        const auto mesh = SpatialFFT::mesh_period(kfrac_target);
+                        const std::optional<std::array<int, 3>> mesh =
+                            SpatialFFT::mesh_period(kfrac_target);
                         std::optional<SpatialFFT> fft;
                         std::vector<FourierExxTask> fourier_tasks;
                         for (const auto &[I_atom, J_Rexx] : exx_blocks)
@@ -1642,7 +1644,7 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                                 if (mesh && n_target_kpoints > 1 && R_exx.size() > 1)
                                 {
                                     using Block = typename RExxMap::mapped_type;
-                                    constexpr auto kind = std::is_same_v<Block, Matd>
+                                    constexpr SpatialFFT::Kind kind = std::is_same_v<Block, Matd>
                                         ? SpatialFFT::Kind::real_r_to_q
                                         : SpatialFFT::Kind::complex_r_to_q;
                                     if (!fft) fft.emplace(kind, *mesh, Matrix3::IDENTITY, kfrac_target);

@@ -1288,32 +1288,35 @@ static void build_gf_Rt_libri_serial(
     if (gf_cplx_R.empty() && band_selection.empty() && tau != 0 &&
         (!use_soc || nspins * mf.get_n_spinor() == 2))
     {
-        const auto cells = batch_mean_field_cells(map_R_IJs, kfrac_list, naos);
+        const std::vector<Vector3_Order<int>> cells =
+            batch_mean_field_cells(map_R_IJs, kfrac_list, naos);
         if (!cells.empty())
         {
-            auto batch = mf.get_gf_cplx_imagtimes_Rs(
-                ispin, isoc1, isoc2, kfrac_list, {tau}, cells, band_mask);
+            std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> batch =
+                mf.get_gf_cplx_imagtimes_Rs(
+                    ispin, isoc1, isoc2, kfrac_list, {tau}, cells, band_mask);
             gf_cplx_R = std::move(batch.at(tau));
         }
     }
     if (!gf_cplx_R.empty())
     {
-        for (const auto &R_IJs : map_R_IJs)
+        for (const std::pair<const Vector3_Order<int>, std::vector<atpair_t>> &R_IJs : map_R_IJs)
         {
-            const auto &R = R_IJs.first;
-            const auto IJs = R_IJs.second;
+            const Vector3_Order<int> &R = R_IJs.first;
+            const std::vector<atpair_t> IJs = R_IJs.second;
             const std::array<int,3> Ra{R.x,R.y,R.z};
-            const auto &gf_cplx = gf_cplx_R.at(R);
+            const ComplexMatrix &gf_cplx = gf_cplx_R.at(R);
             omp_lock_t gf_lock;
             omp_init_lock(&gf_lock);
 #pragma omp parallel for schedule(dynamic)
-            for (const auto &IJ : IJs)
+            for (const atpair_t &IJ : IJs)
             {
-                const auto &I = IJ.first;
-                const auto &J = IJ.second;
-                const auto nI = atbasis_wfc[I];
-                const auto nJ = atbasis_wfc[J];
-                auto ptr = std::make_shared<std::valarray<Tdata>>(nI * nJ);
+                const atom_t &I = IJ.first;
+                const atom_t &J = IJ.second;
+                const std::size_t nI = atbasis_wfc[I];
+                const std::size_t nJ = atbasis_wfc[J];
+                std::shared_ptr<std::valarray<Tdata>> ptr =
+                    std::make_shared<std::valarray<Tdata>>(nI * nJ);
                 for (size_t i = 0; i != nI; i++)
                 {
                     size_t i_glo = atbasis_wfc.get_global_index(I, i);
@@ -1641,42 +1644,50 @@ static void transform_chi0_pairs(
     map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &out,
     double scale, bool last_use, bool immediate)
 {
-    for (const auto &q : qs) out.try_emplace(q);
+    for (const Vector3_Order<double> &q : qs) out.try_emplace(q);
     if (pairs.empty() || qs.empty()) return;
-    constexpr auto kind = std::is_same_v<Tdata, double> ? SpatialFFT::Kind::real_r_to_q
-                                                       : SpatialFFT::Kind::complex_r_to_q;
+    constexpr SpatialFFT::Kind kind =
+        std::is_same_v<Tdata, double> ? SpatialFFT::Kind::real_r_to_q
+                                      : SpatialFFT::Kind::complex_r_to_q;
     SpatialFFT fft(kind, pbc.period_array, pbc.latvec, qs);
     std::size_t transformed = 0;
-    for (const auto &[i, j] : pairs)
+    for (const atpair_t &pair : pairs)
     {
+        const atom_t i = pair.first;
+        const atom_t j = pair.second;
         vector<Vector3_Order<int>> cells;
         vector<const Tdata *> src;
-        const auto it = input.find(as_int(i));
+        std::map<int, std::map<Chi0BlockKey, RI::Tensor<Tdata>>>::iterator it =
+            input.find(as_int(i));
         if (it != input.end())
-            for (const auto &[jr, tensor] : it->second)
+            for (const std::pair<const Chi0BlockKey, RI::Tensor<Tdata>> &entry : it->second)
+            {
+                const Chi0CollectKey &jr = entry.first;
+                const RI::Tensor<Tdata> &tensor = entry.second;
                 if (jr.first == as_int(j))
                 {
                     cells.emplace_back(jr.second);
                     src.push_back(tensor.ptr());
                 }
+            }
         // The immediate shrink expects explicit zero blocks for screened pairs.
         if (cells.empty() && !immediate) continue;
         vector<complex<double> *> dst;
-        for (const auto &q : qs)
+        for (const Vector3_Order<double> &q : qs)
         {
-            auto &block = out[q][i][j];
+            ComplexMatrix &block = out[q][i][j];
             if (!block.size) block.create(basis[i], basis[j]);
             dst.push_back(block.c);
         }
         if (cells.empty()) continue;
 
-        const auto elements = basis[i] * basis[j];
+        const std::size_t elements = basis[i] * basis[j];
         fft.r_to_q(cells, src, dst, elements, scale);
         ++transformed;
         // The R tensors and complex q matrices have different owners. A
         // split q distribution reads the same tensors for multiple owners.
         if (last_use)
-            for (const auto &cell : cells)
+            for (const Vector3_Order<int> &cell : cells)
                 it->second.erase({as_int(j), cell.to_array()});
     }
     global::ofs_myid << (immediate ? "Immediate" : "Delayed")
@@ -2625,26 +2636,27 @@ void Chi0::build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs
 {
     assert(!Cs.use_libri);
     const bool split_cells = routing == LIBRPA_ROUTING_RTAU;
-    const auto timer = split_cells ? "R_tau_routing" : "atom_pair_routing";
+    const char *timer = split_cells ? "R_tau_routing" : "atom_pair_routing";
     global::profiler.start(timer, split_cells ? "Loop over R-tau" : "Loop over atom pairs");
 
-    const auto &qs = active_qpoints();
+    const std::vector<Vector3_Order<double>> &qs = active_qpoints();
     const int nfreq = as_int(tfg.size());
-    const auto nspin = mf.get_n_spins(), nspinor = mf.get_n_spinor();
+    const int nspin = mf.get_n_spins(), nspinor = mf.get_n_spinor();
     // Keep the original (tau,R) assignment. Missing cells on this rank
     // contribute zero, and the q owner receives the same MPI sum as before.
     vector<vector<Vector3_Order<int>>> local_cells(nfreq);
     if (split_cells)
-        for (const auto &[it, ir] : dispatcher(0, nfreq, 0, Rlist_gf.size(), comm_h.myid,
-                                              comm_h.nprocs, true, false))
-            local_cells[it].push_back(Rlist_gf[ir]);
+        for (const std::pair<int, int> &task : dispatcher(0, nfreq, 0, Rlist_gf.size(), comm_h.myid,
+                                                          comm_h.nprocs, true, false))
+            local_cells[task.first].push_back(Rlist_gf[task.second]);
 
     Chi0QMap partial;
-    auto &out = split_cells ? partial : chi0_q;
-    for (const auto freq : tfg.get_freq_nodes())
-        for (const auto &q : qs)
-            for (const auto &[i, j] : pairs)
-                out[freq][q][i][j].create(atbasis_abf[i], atbasis_abf[j]);
+    Chi0QMap &out = split_cells ? partial : chi0_q;
+    for (const double freq : tfg.get_freq_nodes())
+        for (const Vector3_Order<double> &q : qs)
+            for (const atpair_t &pair : pairs)
+                out[freq][q][pair.first][pair.second].create(atbasis_abf[pair.first],
+                                                             atbasis_abf[pair.second]);
 
     const bool parallel_pairs = pairs.size() >= as_size(omp_get_max_threads());
 #pragma omp parallel if(parallel_pairs)
@@ -2653,27 +2665,28 @@ void Chi0::build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs
 #pragma omp for schedule(dynamic)
         for (std::size_t ip = 0; ip < pairs.size(); ++ip)
         {
-            const auto i = pairs[ip].first;
-            const auto j = pairs[ip].second;
+            const atom_t i = pairs[ip].first;
+            const atom_t j = pairs[ip].second;
             const int nr = as_int(atbasis_abf[i]), nc = as_int(atbasis_abf[j]);
             vector<ComplexMatrix> modes(qs.size());
             vector<complex<double> *> dst;
-            for (auto &block : modes)
+            for (ComplexMatrix &block : modes)
             {
                 block.create(nr, nc);
                 dst.push_back(block.c);
             }
             for (int it = 0; it < nfreq; ++it)
             {
-                const auto &cells = split_cells ? local_cells[it] : Rlist_gf;
+                const std::vector<Vector3_Order<int>> &cells =
+                    split_cells ? local_cells[it] : Rlist_gf;
                 if (cells.empty()) continue;
-                const auto tau = tfg.get_time_nodes()[it];
+                const double tau = tfg.get_time_nodes()[it];
                 vector<matrix> field(cells.size());
                 vector<const double *> src(cells.size());
 #pragma omp parallel for if(!parallel_pairs) schedule(dynamic)
                 for (std::size_t ir = 0; ir < cells.size(); ++ir)
                 {
-                    auto &block = field[ir];
+                    matrix &block = field[ir];
                     block.create(nr, nc);
                     for (int spin = 0; spin < nspin; ++spin)
                         for (int a = 0; a < nspinor; ++a)
@@ -2686,8 +2699,9 @@ void Chi0::build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs
                 // The minimax time grid still uses the cosine transform.
                 for (int iw = 0; iw < nfreq; ++iw)
                 {
-                    auto &by_q = out.at(tfg.get_freq_nodes()[iw]);
-                    const auto weight = tfg.get_costrans_t2f()(iw, it);
+                    std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &by_q =
+                        out.at(tfg.get_freq_nodes()[iw]);
+                    const double weight = tfg.get_costrans_t2f()(iw, it);
                     for (std::size_t k = 0; k < qs.size(); ++k)
                         by_q.at(qs[k]).at(i).at(j) += modes[k] * weight;
                 }
@@ -2698,12 +2712,14 @@ void Chi0::build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs
     {
         map<Vector3_Order<double>, int> owners;
         for (int rank = 0; rank < comm_h.nprocs; ++rank)
-            for (const auto &q : dispatch_vector(qs, rank, comm_h.nprocs, true))
+            for (const Vector3_Order<double> &q : dispatch_vector(qs, rank, comm_h.nprocs, true))
                 owners.emplace(q, rank);
-        for (auto freq : tfg.get_freq_nodes())
-            for (const auto &q : qs)
-                for (const auto &[i, j] : pairs)
+        for (double freq : tfg.get_freq_nodes())
+            for (const Vector3_Order<double> &q : qs)
+                for (const atpair_t &pair : pairs)
                 {
+                    const atom_t i = pair.first;
+                    const atom_t j = pair.second;
                     const int owner = owners.at(q);
                     ComplexMatrix received(atbasis_abf[i], atbasis_abf[j]);
                     reduce_ComplexMatrix(partial.at(freq).at(q).at(i).at(j), received, owner, comm_h.comm);

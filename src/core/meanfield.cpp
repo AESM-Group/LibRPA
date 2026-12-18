@@ -1083,17 +1083,19 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
 {
     std::map<Vector3_Order<int>, ComplexMatrix> result;
     if (rs.empty()) return result;
-    for (const auto &r : rs) result.try_emplace(r);
+    for (const Vector3_Order<int> &r : rs) result.try_emplace(r);
     if (result.size() == ks.size() && ks.size() == static_cast<std::size_t>(nk) && nk > 1)
     {
-        if (const auto period = SpatialFFT::mesh_period(ks))
+        if (const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(ks))
         {
             std::vector<Vector3_Order<int>> cells;
             std::vector<SpatialFFT::QSource> src;
             std::vector<cplxdb *> dst;
             int ik = 0;
-            for (auto &[r, block] : result)
+            for (std::pair<const Vector3_Order<int>, ComplexMatrix> &entry : result)
             {
+                const Vector3_Order<int> &r = entry.first;
+                ComplexMatrix &block = entry.second;
                 block = build(ik++);
                 cells.push_back(r);
                 src.push_back({block.c, false});
@@ -1108,9 +1110,11 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
     // Stream k blocks for local R subsets and nonuniform sampling.
     for (int ik = 0; ik < nk; ++ik)
     {
-        const auto block = build(ik);
-        for (auto &[r, out] : result)
+        const ComplexMatrix block = build(ik);
+        for (std::pair<const Vector3_Order<int>, ComplexMatrix> &entry : result)
         {
+            const Vector3_Order<int> &r = entry.first;
+            ComplexMatrix &out = entry.second;
             if (!ik) out.create(block.nr, block.nc);
             out += std::polar(1., -TWO_PI * (ks[ik] * r)) * block;
         }
@@ -1171,7 +1175,7 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> MeanField::get_gf_
         throw LIBRPA_RUNTIME_ERROR("Green's-function band mask has inconsistent size");
 
     std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf_tau_R;
-    for (const auto tau : imagtimes)
+    for (const double tau : imagtimes)
         gf_tau_R[tau] = transform_mean_field(n_kpoints, kfrac_list, Rs, [&](int ik) {
             return get_gf_cplx_imagtime(ispin, ispinor_bra, ispinor_ket, ik, tau, band_mask);
         });

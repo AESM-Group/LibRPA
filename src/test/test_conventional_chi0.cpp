@@ -272,13 +272,13 @@ void test_minimax(int spins, int n_bands, bool immediate = false)
     f.build();
     f.compare();
 #ifdef LIBRPA_USE_LIBRI
-    const auto conventional = f.chi->take_chi0_q();
+    const Chi0QMap conventional = f.chi->take_chi0_q();
     // Identity compression selects the immediate transform without changing
     // the expected response. The two spins have different transition energies.
     if (immediate)
-        for (const auto &q : f.chi->active_qpoints())
+        for (const Vector3_Order<double> &q : f.chi->active_qpoints())
         {
-            auto &u = f.sinvS[q];
+            ComplexMatrix &u = f.sinvS[q];
             u.create(3, 3);
             u.set_as_identity_matrix();
         }
@@ -413,20 +413,21 @@ int main(int argc, char **argv)
     test_response();
     test_cs_inputs();
     // Both local routes use the spatial FFT before the minimax cosine transform.
-    for (auto routing : {LIBRPA_ROUTING_ATOMPAIR, LIBRPA_ROUTING_RTAU})
+    for (LibrpaParallelRouting routing : {LIBRPA_ROUTING_ATOMPAIR, LIBRPA_ROUTING_RTAU})
     {
         Fixture f(2, routing, true);
         f.ds.tfg.reset(16);
         f.ds.tfg.generate_minimax(0.8, 3.0);
         f.method = LIBRPA_METHOD_SPACE_TIME;
         f.build();
-        const auto &comm = f.ds.comm_h;
-        const auto &qs = f.chi->active_qpoints();
-        const auto owned = routing == LIBRPA_ROUTING_RTAU
-                         ? dispatch_vector(qs, comm.myid, comm.nprocs, true) : qs;
+        const MpiCommHandler &comm = f.ds.comm_h;
+        const std::vector<Vector3_Order<double>> &qs = f.chi->active_qpoints();
+        const std::vector<Vector3_Order<double>> owned =
+            routing == LIBRPA_ROUTING_RTAU
+                ? dispatch_vector(qs, comm.myid, comm.nprocs, true) : qs;
         if (!f.pairs.empty() && !owned.empty())
-            for (auto w : f.ds.tfg.get_freq_nodes())
-                for (const auto &q : owned)
+            for (double w : f.ds.tfg.get_freq_nodes())
+                for (const Vector3_Order<double> &q : owned)
                     if (!f.chi->get_chi0_q().at(w).count(q))
                         throw std::runtime_error("Missing local chi0 q block");
         f.compare(2.e-5);

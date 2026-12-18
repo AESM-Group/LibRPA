@@ -232,14 +232,14 @@ HeadwingCsIJKMap fourier_headwing_cs_to_ijk(
     }
 
     std::vector<Vector3_Order<double>> ks;
-    for (const auto &target : targets) ks.push_back(target.kfrac);
-    const auto period = SpatialFFT::mesh_period(ks);
+    for (const HeadwingFourierTarget &target : targets) ks.push_back(target.kfrac);
+    const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(ks);
     std::optional<SpatialFFT> fft;
     HeadwingCsIJKMap Cs_I_Jtarget;
     std::vector<FourierCsTask> fourier_tasks;
     for (std::size_t ipair = 0; ipair != pair_blocks.size(); ++ipair)
     {
-        const auto &pair = pair_blocks[ipair];
+        const CsPairBlocks &pair = pair_blocks[ipair];
         if (!period || targets.size() == 1 || pair.R_blocks.size() == 1)
         {
             for (std::size_t itarget = 0; itarget != targets.size(); ++itarget)
@@ -251,20 +251,23 @@ HeadwingCsIJKMap fourier_headwing_cs_to_ijk(
         std::vector<const double *> src;
         std::vector<cplxdb *> dst;
         const std::size_t mu = pair.n_mu, ni = pair.n_I, nj = pair.n_J;
-        for (const auto &block : pair.R_blocks)
+        for (const CsRBlock &block : pair.R_blocks)
         {
             cells.push_back(block.R);
             if (!block.tensor->data || block.tensor->data->size() != mu * ni * nj)
                 throw LIBRPA_RUNTIME_ERROR("Head/wing Cs size differs from the AO and ABF bases");
             src.push_back(std::begin(*block.tensor->data));
         }
-        for (const auto &target : targets)
+        for (const HeadwingFourierTarget &target : targets)
         {
-            auto [it, inserted] = Cs_I_Jtarget[pair.I].try_emplace(
-                HeadwingIJKKey{static_cast<HeadwingIJKAtomKey>(pair.J), target.target_id},
-                RI::Tensor<cplxdb>({mu, ni, nj}));
-            if (!inserted) throw LIBRPA_RUNTIME_ERROR("Duplicate head/wing Fourier target");
-            auto &tensor = it->second;
+            std::map<HeadwingIJKKey, RI::Tensor<cplxdb>> &target_blocks = Cs_I_Jtarget[pair.I];
+            std::pair<std::map<HeadwingIJKKey, RI::Tensor<cplxdb>>::iterator, bool> inserted_result =
+                target_blocks.try_emplace(
+                    HeadwingIJKKey{static_cast<HeadwingIJKAtomKey>(pair.J), target.target_id},
+                    RI::Tensor<cplxdb>({mu, ni, nj}));
+            if (!inserted_result.second)
+                throw LIBRPA_RUNTIME_ERROR("Duplicate head/wing Fourier target");
+            RI::Tensor<cplxdb> &tensor = inserted_result.first->second;
             dst.push_back(std::begin(*tensor.data));
         }
         fft->r_to_q(cells, src, dst, mu * ni * nj, 1.);

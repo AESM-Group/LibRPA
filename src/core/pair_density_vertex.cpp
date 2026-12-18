@@ -288,9 +288,10 @@ SitePairDensityVertex build_site_pair_density_vertex_from_T(
                     global::profiler.start(mixed_timer.get(), LIBRPA_VERBOSE_DEBUG);
                 }
 
-                auto [it_D, inserted] = D_by_atom[I].try_emplace(iA, npair, n_mu);
-                auto &D = it_D->second;
-                (void)inserted;
+                std::pair<std::map<std::size_t, ComplexMatrix>::iterator, bool> inserted_result =
+                    D_by_atom[I].try_emplace(iA, npair, n_mu);
+                std::map<std::size_t, ComplexMatrix>::iterator it_D = inserted_result.first;
+                ComplexMatrix &D = it_D->second;
                 for (int a = 0; a != site.n_orbitals; ++a)
                     for (int b = 0; b != site.n_orbitals; ++b)
                     {
@@ -345,27 +346,31 @@ SitePairDensityVertex build_site_pair_density_vertex_from_T(
     // D(q) is the unnormalized negative-sign transform. Evaluate the
     // positive-sign forward FFT at -q, retaining the original q keys.
     std::vector<Vector3_Order<double>> minus_q;
-    for (const auto &q : qpoints) minus_q.push_back(-q);
+    for (const Vector3_Order<double> &q : qpoints) minus_q.push_back(-q);
     SpatialFFT fft(SpatialFFT::Kind::complex_r_to_q, pbc.period.to_array(), pbc.latvec, minus_q);
     double max_abs_D = 0.0;
-    for (const auto &[I, blocks] : D_by_atom)
+    for (const std::pair<const int, std::map<std::size_t, ComplexMatrix>> &entry : D_by_atom)
     {
+        const int I = entry.first;
+        const std::map<std::size_t, ComplexMatrix> &blocks = entry.second;
         std::vector<Vector3_Order<int>> cells;
         std::vector<const Complex *> src;
         std::vector<Complex *> dst;
-        const auto &shape = blocks.begin()->second;
-        for (const auto &[iA, D] : blocks)
+        const ComplexMatrix &shape = blocks.begin()->second;
+        for (const std::pair<const std::size_t, ComplexMatrix> &block_entry : blocks)
         {
+            const std::size_t iA = block_entry.first;
+            const ComplexMatrix &D = block_entry.second;
             cells.push_back(pbc.Rlist[iA]);
             src.push_back(D.c);
         }
-        for (const auto &q : qpoints)
+        for (const Vector3_Order<double> &q : qpoints)
             dst.push_back(result.q_blocks[q].try_emplace(I, shape.nr, shape.nc).first->second.c);
         fft.r_to_q(cells, src, dst, shape.size, 1.);
-        for (const auto *data : dst)
+        for (const Complex *data : dst)
             for (int i = 0; i < shape.size; ++i)
             {
-                const auto magnitude = std::abs(data[i]);
+                const double magnitude = std::abs(data[i]);
                 if (!std::isfinite(magnitude))
                     throw LIBRPA_RUNTIME_ERROR("Non-finite pair-density vertex");
                 max_abs_D = std::max(max_abs_D, magnitude);

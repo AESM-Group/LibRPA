@@ -936,7 +936,7 @@ void test_shifted_mean_field_mesh()
     mf.get_efermi() = 0.;
     for (int ik = 0; ik < 3; ++ik)
     {
-        auto &w = mf.get_eigenvectors()[0][0][ik];
+        ComplexMatrix &w = mf.get_eigenvectors()[0][0][ik];
         w.create(2, 2);
         for (int i = 0; i < 2; ++i)
         {
@@ -946,11 +946,13 @@ void test_shifted_mean_field_mesh()
             w(i, 1) = {.1 * i, .5};
         }
     }
-    const auto dm = mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
-    const auto gf = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, rs, mask);
-    for (const auto &r : rs)
+    const std::map<Vector3_Order<int>, ComplexMatrix> dm =
+        mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
+    const std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf =
+        mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, rs, mask);
+    for (const Vector3_Order<int> &r : rs)
     {
-        const auto ref = mf.get_dmat_cplx_R(0, 0, 0, ks, r);
+        const ComplexMatrix ref = mf.get_dmat_cplx_R(0, 0, 0, ks, r);
         assert((dm.at(r) - ref).get_max_abs() < 1.e-12);
         for (const double tau : {-.7, .3})
         {

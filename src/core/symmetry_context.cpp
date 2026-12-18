@@ -1968,7 +1968,7 @@ static KSpaceRotationPlan prepare_operator_rotation(
     const Vector3_Order<double>* k_bz_target,
     const char* label)
 {
-    auto plan = build_kspace_rotation_plan_skeleton(
+    KSpaceRotationPlan plan = build_kspace_rotation_plan_skeleton(
         ctx, member, atom_counts, use_time_reversal, k_bz_target, label);
 
     // Convert input coefficients to the IBZ label used for the cached blocks
@@ -1983,9 +1983,9 @@ static ComplexMatrix operator_atom_rotation(const SymmetryContext& ctx,
                                             const std::vector<SpeciesBasisLayout>& layouts,
                                             const KSpaceRotationPlan& plan, atom_t atom)
 {
-    const auto& rotation = *plan.rotations_by_from[atom];
-    const auto& layout = get_symmetry_species_layout(layouts, rotation.atom_type);
-    auto matrix = build_symmetry_rotation_matrix(layout, rotation.bloch_rsh_rotations);
+    const SymmetryKAtomRotation& rotation = *plan.rotations_by_from[atom];
+    const SpeciesBasisLayout& layout = get_symmetry_species_layout(layouts, rotation.atom_type);
+    ComplexMatrix matrix = build_symmetry_rotation_matrix(layout, rotation.bloch_rsh_rotations);
     if (plan.source_shift != Vector3_Order<int>{0, 0, 0})
         matrix *= build_symmetry_reciprocal_gauge_phase(
             plan.source_shift, rotation.atom_to, ctx.input_coord_frac, ctx.basis_convention);
@@ -2002,8 +2002,8 @@ static KSpaceRotationPlan build_operator_block_kspace_rotation_plan(
     const Vector3_Order<double>* k_bz_target,
     const char* label)
 {
-    auto plan = prepare_operator_rotation(ctx, member, atom_counts, k_ibz, use_time_reversal,
-                                          k_bz_target, label);
+    KSpaceRotationPlan plan = prepare_operator_rotation(ctx, member, atom_counts, k_ibz, use_time_reversal,
+                                                        k_bz_target, label);
     plan.atom_M_blocks.reserve(atom_counts.size());
     for (atom_t atom = 0; atom < atom_counts.size(); ++atom)
         plan.atom_M_blocks.push_back(operator_atom_rotation(ctx, layouts, plan, atom));
@@ -2014,15 +2014,15 @@ static KSpaceRotationPlan build_operator_block_kspace_rotation_plan(
 static const ComplexMatrix* get_block_or_hermitian(const symmetry_atom_block_matrix_map_t& blocks,
                                                     atom_t i, atom_t j, ComplexMatrix& scratch)
 {
-    const auto row = blocks.find(i);
+    const std::map<atom_t, std::map<atom_t, ComplexMatrix>>::const_iterator row = blocks.find(i);
     if (row != blocks.end())
     {
-        const auto block = row->second.find(j);
+        const std::map<atom_t, ComplexMatrix>::const_iterator block = row->second.find(j);
         if (block != row->second.end()) return &block->second;
     }
-    const auto reverse = blocks.find(j);
+    const std::map<atom_t, std::map<atom_t, ComplexMatrix>>::const_iterator reverse = blocks.find(j);
     if (reverse == blocks.end()) return nullptr;
-    const auto block = reverse->second.find(i);
+    const std::map<atom_t, ComplexMatrix>::const_iterator block = reverse->second.find(i);
     if (block == reverse->second.end()) return nullptr;
     scratch = transpose(block->second, true);
     return &scratch;
@@ -2033,12 +2033,12 @@ static ComplexMatrix rotate_operator_pair(
     const symmetry_atom_block_matrix_map_t& blocks_ibz, const std::map<atom_t, size_t>& atom_nbasis,
     atom_t atom_i, atom_t atom_j, const ComplexMatrix& M_i, const ComplexMatrix& M_j)
 {
-    const auto* rot_i = plan.rotations_by_from[atom_i];
-    const auto* rot_j = plan.rotations_by_from[atom_j];
-    const auto source_i = static_cast<atom_t>(rot_i->atom_to);
-    const auto source_j = static_cast<atom_t>(rot_j->atom_to);
+    const SymmetryKAtomRotation* rot_i = plan.rotations_by_from[atom_i];
+    const SymmetryKAtomRotation* rot_j = plan.rotations_by_from[atom_j];
+    const atom_t source_i = static_cast<atom_t>(rot_i->atom_to);
+    const atom_t source_j = static_cast<atom_t>(rot_j->atom_to);
     ComplexMatrix scratch;
-    const auto* source = get_block_or_hermitian(blocks_ibz, source_i, source_j, scratch);
+    const ComplexMatrix* source = get_block_or_hermitian(blocks_ibz, source_i, source_j, scratch);
     if (!source)
     {
         std::ostringstream oss;
@@ -2050,7 +2050,7 @@ static ComplexMatrix rotate_operator_pair(
         throw LIBRPA_RUNTIME_ERROR(oss.str());
     }
 
-    const auto& block_ibz = *source;
+    const ComplexMatrix& block_ibz = *source;
     if (block_ibz.nr != static_cast<int>(atom_nbasis.at(source_i))
         || block_ibz.nc != static_cast<int>(atom_nbasis.at(source_j)))
     {
@@ -2073,8 +2073,8 @@ static ComplexMatrix rotate_operator_pair(
     }
     if (plan.apply_target_gauge)
     {
-        const auto left_phase = plan.atom_target_phases[atom_i];
-        const auto right_phase = plan.atom_target_phases[atom_j];
+        const std::complex<double> left_phase = plan.atom_target_phases[atom_i];
+        const std::complex<double> right_phase = plan.atom_target_phases[atom_j];
         block_rotated *= left_phase * std::conj(right_phase);
     }
     return block_rotated;
@@ -2111,34 +2111,38 @@ SymmetryFFT::~SymmetryFFT() = default;
 void SymmetryFFT::append(const SymmetryKStarGridMappingEntry& mapping,
                          symmetry_atom_block_matrix_map_t&& blocks)
 {
-    const auto& star = ctx.kstars.at(mapping.star_list_index);
+    const SymmetryKStar& star = ctx.kstars.at(mapping.star_list_index);
     if (star.members.size() != mapping.member_q_bz_keys.size())
         throw std::runtime_error("Symmetry q-star mapping is inconsistent with the loaded full-q keys");
 
     stars.push_back({&star, qs.size(), std::move(blocks), {}, {}});
-    auto& entry = stars.back();
+    SymmetryFFT::Star& entry = stars.back();
     entry.plans.reserve(star.members.size());
     for (std::size_t k = 0; k < star.members.size(); ++k)
     {
-        const auto& member = star.members[k];
-        const auto target = restrict_fractional_coordinate(
+        const SymmetryKStarMember& member = star.members[k];
+        const Vector3_Order<double> target = restrict_fractional_coordinate(
             targets.size() == ctx.kstars.size() ? targets.at(mapping.star_list_index).at(k)
                 : Vector3_Order<double>{pbc.latvec * mapping.member_q_bz_keys[k]});
         qs.emplace_back(target * pbc.G);
         entry.plans.push_back(prepare_operator_rotation(
             ctx, member, sizes, star.k_ibz, member.time_reversal, &target, "K-space rotation"));
-        for (const auto& [i, j] : pairs)
-            ++entry.remaining[Star::source(entry.plans.back(), i, j)];
+        for (const atpair_t& pair : pairs)
+            ++entry.remaining[Star::source(entry.plans.back(), pair.first, pair.second)];
     }
     // The little-group average can need a larger closure than the local FFT.
-    for (auto& [i, row] : entry.blocks)
-        for (auto it = row.begin(); it != row.end();)
+    for (std::pair<const atom_t, std::map<atom_t, ComplexMatrix>>& row_entry : entry.blocks)
+    {
+        const atom_t i = row_entry.first;
+        std::map<atom_t, ComplexMatrix>& row = row_entry.second;
+        for (std::map<atom_t, ComplexMatrix>::iterator it = row.begin(); it != row.end();)
         {
             if (!entry.remaining.count(canonicalize_symmetry_upper_atom_pair(i, it->first)))
                 it = row.erase(it);
             else
                 ++it;
         }
+    }
 }
 
 void SymmetryFFT::transform(const std::vector<Vector3_Order<int>>& cells,
@@ -2150,7 +2154,7 @@ void SymmetryFFT::transform(const std::vector<Vector3_Order<int>>& cells,
     std::vector<ComplexMatrix> blocks(std::max(qs.size(), cells.size()));
     std::vector<SpatialFFT::QSource> src(qs.size());
     std::vector<std::complex<double>*> dst(cells.size());
-    for (const auto& pair : pairs)
+    for (const atpair_t& pair : pairs)
     {
         const atom_t i = pair.first, j = pair.second;
         const int nr = sizes.at(i), nc = sizes.at(j);
@@ -2161,27 +2165,28 @@ void SymmetryFFT::transform(const std::vector<Vector3_Order<int>>& cells,
         #pragma omp parallel for schedule(static) if(stars.size() > 1 && !omp_in_parallel())
         for (std::size_t index = 0; index < stars.size(); ++index)
         {
-            auto& entry = stars[index];
+            SymmetryFFT::Star& entry = stars[index];
             std::size_t k = 0;
             try
             {
                 for (; k < entry.plans.size(); ++k)
                 {
-                    const auto& plan = entry.plans[k];
+                    const KSpaceRotationPlan& plan = entry.plans[k];
                     // Keep dense shell rotations local to the active atom pair.
-                    const auto left = operator_atom_rotation(ctx, layouts, plan, i);
-                    const auto right = i == j ? ComplexMatrix{} :
-                                               operator_atom_rotation(ctx, layouts, plan, j);
-                    const auto q = entry.offset + k;
+                    const ComplexMatrix left = operator_atom_rotation(ctx, layouts, plan, i);
+                    const ComplexMatrix right = i == j ? ComplexMatrix{} :
+                                                       operator_atom_rotation(ctx, layouts, plan, j);
+                    const std::size_t q = entry.offset + k;
                     blocks[q] = rotate_operator_pair(plan, entry.star->members[k], entry.blocks,
                                                       sizes, i, j, left, i == j ? left : right);
                     if (blocks[q].nr != nr || blocks[q].nc != nc)
                         throw std::invalid_argument("Inconsistent q-star block dimensions");
                     src[q] = {blocks[q].c, false};
-                    const auto source = Star::source(plan, i, j);
+                    const atpair_t source = Star::source(plan, i, j);
                     if (--entry.remaining.at(source) == 0)
                     {
-                        const auto [a, b] = source;
+                        const atom_t a = source.first;
+                        const atom_t b = source.second;
                         if (entry.blocks.count(a)) entry.blocks.at(a).erase(b);
                         if (a != b && entry.blocks.count(b)) entry.blocks.at(b).erase(a);
                     }
@@ -2205,8 +2210,8 @@ void SymmetryFFT::transform(const std::vector<Vector3_Order<int>>& cells,
             try { std::rethrow_exception(error); }
             catch (const std::exception& ex)
             {
-                const auto& star = *stars[failed_star].star;
-                const auto& member = star.members[failed_member];
+                const SymmetryKStar& star = *stars[failed_star].star;
+                const SymmetryKStarMember& member = star.members[failed_member];
                 std::ostringstream oss;
                 oss << "Symmetry q->R rotation failed for star=" << star.star_index
                     << ", member=" << failed_member << ", spatial_isym=" << member.spatial_isym
@@ -2255,7 +2260,7 @@ static symmetry_atom_block_matrix_map_t rotate_symmetry_kspace_operator_blocks_i
                     continue;
                 }
                 ComplexMatrix scratch;
-                const auto* block = get_block_or_hermitian(blocks_ibz, atom_i, atom_j, scratch);
+                const ComplexMatrix* block = get_block_or_hermitian(blocks_ibz, atom_i, atom_j, scratch);
                 if (!block)
                     throw LIBRPA_RUNTIME_ERROR("Missing atom block while rotating the q-space operator");
                 identity_blocks[atom_i][atom_j] = *block;

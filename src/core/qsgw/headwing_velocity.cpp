@@ -255,7 +255,7 @@ HamiltonianReconstructionResult reconstruct_qsgw_hamiltonian(
                     residues.emplace_back(ix, iy, iz);
         for (int ik = 0; ik < nk; ++ik)
         {
-            auto& input = preserve_native ? correction[ik] : h[ik];
+            Matz &input = preserve_native ? correction[ik] : h[ik];
             input.swap_to_row_major();
             src.push_back({input.ptr(), false});
             if (!preserve_native) correction.push_back(zero_matrix(n));
@@ -265,17 +265,18 @@ HamiltonianReconstructionResult reconstruct_qsgw_hamiltonian(
         fft.q_to_r(residues, src, dst, h.front().size());
         for (int i = 0; i < nk; ++i)
         {
-            const auto& r0 = residues[i];
-            const auto xs = images(r0.x, period.x), ys = images(r0.y, period.y),
-                       zs = images(r0.z, period.z);
-            auto& block = correction[i];
+            const Vector3_Order<int> &r0 = residues[i];
+            const std::vector<int> xs = images(r0.x, period.x);
+            const std::vector<int> ys = images(r0.y, period.y);
+            const std::vector<int> zs = images(r0.z, period.z);
+            Matz &block = correction[i];
             block *= 1. / (xs.size() * ys.size() * zs.size());
             for (const int x : xs)
                 for (const int y : ys)
                     for (const int z : zs)
                     {
                         const Vector3_Order<int> r(x, y, z);
-                        const auto found = hr.find(r);
+                        const std::map<Vector3_Order<int>, Matz>::iterator found = hr.find(r);
                         if (found == hr.end())
                             hr.emplace(r, x == xs.front() && y == ys.front() && z == zs.front()
                                               ? block : block.copy());

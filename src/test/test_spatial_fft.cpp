@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -67,9 +68,9 @@ void check_bvk_projection()
                                          {4,1,1}, Matrix3::IDENTITY);
     assert(remap.at({0,0}).at(rs.back()).size() == 2);
     std::map<R, Matrix> blocks;
-    for (const auto &r : rs)
+    for (const R &r : rs)
     {
-        auto &block = blocks[r];
+        Matrix &block = blocks[r];
         block = Matrix(3, 13, r.x ? MAJOR::COL : MAJOR::ROW);
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 13; ++j)
@@ -78,23 +79,24 @@ void check_bvk_projection()
                 if constexpr (std::is_same_v<Matrix, Matz>) block(i,j) += Z(0., i - r.x);
             }
     }
-    const auto boundary = blocks.at(rs.back()).copy();
-    constexpr auto kind = std::is_same_v<Matrix, Matd> ? SpatialFFT::Kind::real_r_to_q
-                                                        : SpatialFFT::Kind::complex_r_to_q;
+    const Matrix boundary = blocks.at(rs.back()).copy();
+    constexpr SpatialFFT::Kind kind =
+        std::is_same_v<Matrix, Matd> ? SpatialFFT::Kind::real_r_to_q
+                                     : SpatialFFT::Kind::complex_r_to_q;
     SpatialFFT fft(kind, *SpatialFFT::mesh_period(ks), Matrix3::IDENTITY, ks);
     std::map<std::pair<atom_t, int>, Matz> result;
     project_bvk_pair(fft, remap, {0,0}, blocks, 3, 13, 4, result);
     for (int ik = 0; ik < 4; ++ik)
     {
-        const auto &out = result.at({0,ik});
+        const Matz &out = result.at({0,ik});
         assert(out.is_row_major());
-        const auto angle = TWO_PI * ks[ik].x;
+        const double angle = TWO_PI * ks[ik].x;
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 13; ++j)
             {
                 assert(blocks.at(rs.back())(i,j) == boundary(i,j));
-                const auto ref = blocks.at(rs[0])(i,j) + std::polar(1., angle) * blocks.at(rs[1])(i,j)
-                               + std::cos(2 * angle) * boundary(i,j);
+                const Z ref = blocks.at(rs[0])(i,j) + std::polar(1., angle) * blocks.at(rs[1])(i,j)
+                            + std::cos(2 * angle) * boundary(i,j);
                 assert(std::abs(out(i,j) - ref) < 1.e-12);
             }
     }
@@ -115,7 +117,7 @@ void check_independent_real_fields()
     for (int k = 0; k < 4; ++k)
         for (int e = 0; e < 7; ++e)
         {
-            const auto expected = origin[e] + std::polar(shifted[e], TWO_PI * qs[k].x);
+            const Z expected = origin[e] + std::polar(shifted[e], TWO_PI * qs[k].x);
             assert(std::abs(modes[k][e] - expected) <= 1.e-12 * std::abs(expected));
         }
 }
@@ -130,7 +132,7 @@ void check_sparse_shifted_fft()
     const Z a(2., 1.), b(-1., 3.);
     Z result;
     const std::vector<Z *> out{&result};
-    const auto phase = std::polar(1., TWO_PI / 8);
+    const Z phase = std::polar(1., TWO_PI / 8);
     SpatialFFT real(SpatialFFT::Kind::real_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
     real.r_to_q(cells, std::vector<const double *>{&x, &y}, out, 1, 2.);
     assert(std::abs(result - 2. * (x * phase + y * std::conj(phase))) < 1.e-12);
@@ -170,13 +172,13 @@ void check(Cell dims, double scale)
     std::shuffle(cells.begin(), cells.end(), gen);
     // Solve lat * q_cart = q_frac explicitly. The reference phases below use
     // the original fractional coordinates, independent of the matrix routines.
-    for (const auto &f : fractional)
+    for (const Q &f : fractional)
         qs.emplace_back((12 * f.x - 4 * f.y + f.z) / 25, (f.x + 8 * f.y - 2 * f.z) / 25,
                         (-3 * f.x + f.y + 6 * f.z) / 25);
-    const auto n = qs.size();
-    const auto angle = [&](std::size_t k, std::size_t r) {
-        const auto &f = fractional[k];
-        const auto &cell = cells[r];
+    const std::size_t n = qs.size();
+    std::function<double(std::size_t, std::size_t)> angle = [&](std::size_t k, std::size_t r) {
+        const Q &f = fractional[k];
+        const R &cell = cells[r];
         return TWO_PI * (f.x * cell.x + f.y * cell.y + f.z * cell.z);
     };
     std::vector<std::array<T, ne>> field(n);
@@ -188,7 +190,7 @@ void check(Cell dims, double scale)
     {
         for (int e = 0; e < ne; ++e)
         {
-            auto sample = [&]() { return 2. * gen() / gen.max() - 1.; };
+            std::function<double()> sample = [&]() { return 2. * gen() / gen.max() - 1.; };
             if constexpr (std::is_same_v<T, double>)
                 field[i][e] = sample();
             else
@@ -199,8 +201,9 @@ void check(Cell dims, double scale)
         freq.push_back({modes[i].data(), false});
         real_space.push_back(back[i].data());
     }
-    constexpr auto kind = std::is_same_v<T, double> ? SpatialFFT::Kind::real_r_to_q
-                                                    : SpatialFFT::Kind::complex_r_to_q;
+    constexpr SpatialFFT::Kind kind =
+        std::is_same_v<T, double> ? SpatialFFT::Kind::real_r_to_q
+                                  : SpatialFFT::Kind::complex_r_to_q;
     SpatialFFT forward(kind, dims, lat, qs);
     forward.r_to_q(cells, input, result, ne, scale);
     for (std::size_t k = 0; k < n; ++k)
@@ -208,7 +211,7 @@ void check(Cell dims, double scale)
         std::array<Z, ne> expected{};
         for (std::size_t r = 0; r < n; ++r)
         {
-            const auto phase = std::polar(scale, angle(k, r));
+            const Z phase = std::polar(scale, angle(k, r));
             for (int e = 0; e < ne; ++e) expected[e] += phase * field[r][e];
         }
         for (int e = 0; e < ne; ++e) assert(std::abs(expected[e] - modes[k][e]) < 3.e-12);
@@ -220,7 +223,7 @@ void check(Cell dims, double scale)
         std::array<Z, ne> expected{};
         for (std::size_t k = 0; k < n; ++k)
         {
-            const auto phase = std::polar(1. / n, -angle(k, r));
+            const Z phase = std::polar(1. / n, -angle(k, r));
             for (int e = 0; e < ne; ++e) expected[e] += phase * modes[k][e];
         }
         for (int e = 0; e < ne; ++e)
@@ -253,7 +256,7 @@ void check_mixed_offsets()
     const std::vector<R> cells{{0,0,0}, {1,0,0}, {-2,0,0}, {7,0,0}};
     const std::vector<Q> qs{{0,0,0}, {0.125,0,0}, {-0.375,0,0}, {0.17,0,0}};
     Z input[] = {{2.,-1.}, {-1.,3.}, {4.,1.}, {-3.,0.}};
-    const auto phase = [](Q q, R r) { return std::polar(1., TWO_PI * q.x * r.x); };
+    std::function<Z(Q, R)> phase = [](Q q, R r) { return std::polar(1., TWO_PI * q.x * r.x); };
     Z forward[4], inverse[4];
     SpatialFFT ft(SpatialFFT::Kind::complex_r_to_q, {4,1,1}, Matrix3::IDENTITY, qs);
     ft.r_to_q(cells, std::vector<const Z*>{input, input+1, input+2, input+3},
