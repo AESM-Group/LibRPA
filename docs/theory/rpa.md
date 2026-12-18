@@ -1,359 +1,653 @@
-# Correlation energy from RPA
+# ACFDT-RPA correlation energy
 
-The Kohn–Sham (KS) system reproduces the ground-state density of
-the interacting system. The two systems generally differ, however,
-in how density fluctuations at two points are correlated. In the
-random-phase approximation (RPA), we can calculate the correlation
-energy from the density response of the KS system and the bare
-Coulomb interaction $V$.
+By construction, the exact Kohn–Sham (KS) system reproduces the
+ground-state density of the interacting system. The two systems
+generally differ, however, in how density fluctuations at two
+points are correlated. The adiabatic-connection fluctuation–dissipation
+theory (ACFDT) relates these fluctuations to the density response
+and provides an exact expression for the correlation energy {cite:p}`RenX12JMS`.
+Within this framework, the random-phase approximation (RPA)
+allows us to evaluate the correlation energy using only the
+density response of the KS system and the Coulomb interaction.
 
-## From the density response to the correlation energy
+## Adiabatic-connection fluctuation–dissipation theory
 
-Along the adiabatic connection, the electron–electron interaction
-$\lambda V$ increases from zero to its full strength. The external
-potential is adjusted at each $\lambda$ to keep the ground-state
-density fixed. Let $\langle V\rangle_\lambda$ denote the expectation
-value of the bare interaction in the ground state at coupling
-strength $\lambda$. At $\lambda=0$, the KS determinant gives
-$\langle V\rangle_0=E_{\rm H}+E_{\rm x}$. The correlation energy
-is the coupling-strength average of the change from this reference
-{cite:p}`GunnarssonO76`,
+The adiabatic connection expresses the correlation energy as an
+integral over the strength of the electron–electron interaction, and
+the fluctuation–dissipation theorem allows us to express
+the integrand in terms of the density response.
+For simplicity, here we consider a time-reversal-invariant system
+with collinear spins at zero temperature and assume a gapped KS reference.
 
+### Adiabatic connection
+
+The **adiabatic connection** is a continuous path from the
+noninteracting KS system to the fully interacting system along
+which the ground-state density $n$ remains fixed {cite:p}`GunnarssonO76`.
+We construct this path using a family of Hamiltonians
 $$
-E_{\rm c}=\int_0^1 d\lambda\,
-\big(\langle V\rangle_\lambda-\langle V\rangle_0\big).
+\hat H_\lambda
+=\hat T+\hat V_{\rm ext}
++\lambda\hat V_{\rm ee}+\hat U_\lambda,
+\qquad 0\leq\lambda\leq 1,
+$$
+where $\hat T$ is the kinetic energy operator, $\hat V_{\rm ext}$
+is the physical external potential, and $\hat V_{\rm ee}$ is
+the electron–electron interaction.
+The additional local potential $\hat U_\lambda$ is adjusted
+at each coupling strength $\lambda$ to preserve the ground-state
+density. At $\lambda=0$, it is the sum of the exact Hartree and
+exchange-correlation potentials, whereas at $\lambda=1$ it vanishes.
+
+Let $E_\lambda$ denote the ground-state energy of $\hat H_\lambda$
+and $\langle\cdot\rangle_\lambda$ the expectation value in its
+ground state. By the Hellmann–Feynman theorem,
+$$
+\frac{dE_\lambda}{d\lambda}
+=\left\langle\frac{\partial\hat H_\lambda}{\partial\lambda}
+\right\rangle_\lambda
+=\langle\hat V_{\rm ee}\rangle_\lambda
++\int d\mathbf r\,n(\mathbf r)
+\frac{\partial u_\lambda(\mathbf r)}{\partial\lambda},
+$$
+where $u_\lambda(\mathbf r)$ is the local potential associated with $\hat U_\lambda$.
+The sum of the kinetic and interaction energies is denoted by
+$$
+F_\lambda
+:=\langle\hat T+\lambda\hat V_{\rm ee}\rangle_\lambda
+=E_\lambda-\int d\mathbf r\,n(\mathbf r)
+[v_{\rm ext}(\mathbf r)+u_\lambda(\mathbf r)].
+$$
+At the two endpoints, the KS energy decomposition gives
+$$
+\begin{aligned}
+F_0 =& T_s, \\
+F_1 =& T_s+E_{\rm H}+E_{\rm x}+E_{\rm c},
+\end{aligned}
+$$
+where $T_s$ is the KS kinetic energy and $E_{\rm H}$,
+$E_{\rm x}$, and $E_{\rm c}$ are the Hartree, exchange,
+and correlation energies, respectively.
+Since the density remains fixed along the adiabatic connection,
+differentiating $F_\lambda$ with respect to $\lambda$ gives
+$$
+\frac{dF_\lambda}{d\lambda}
+=\frac{dE_\lambda}{d\lambda}
+-\int d\mathbf r\,n(\mathbf r)
+\frac{\partial u_\lambda(\mathbf r)}{\partial\lambda}
+=\langle\hat V_{\rm ee}\rangle_\lambda.
+$$
+For the KS Slater determinant, the expectation value of the
+electron–electron interaction is
+$\langle\hat V_{\rm ee}\rangle_0=E_{\rm H}+E_{\rm x}$.
+Integrating over $\lambda$, we therefore obtain
+$$
+\begin{aligned}
+E_{\rm c}
+&=F_1-F_0-\langle\hat V_{\rm ee}\rangle_0\\
+&=\int_0^1 d\lambda\,
+\big(\langle\hat V_{\rm ee}\rangle_\lambda
+    -\langle\hat V_{\rm ee}\rangle_0\big).
+\end{aligned}
+$$ (rpa-adiabatic-connection)
+
+### Density fluctuations and linear response
+
+To evaluate the difference in Eq. {eq}`rpa-adiabatic-connection`,
+we decompose the density operator into its ground-state expectation value
+and a fluctuation,
+$$
+\hat n(\mathbf r) = n(\mathbf r)+ \delta\hat n(\mathbf r), \qquad
+\langle\delta\hat n(\mathbf r)\rangle_\lambda=0.
+$$
+In terms of the electron positions $\mathbf r_i$, the density
+operator is
+$$
+\hat n(\mathbf r)=\sum_i\delta(\mathbf r-\mathbf r_i).
+$$
+Separating the terms with $i=j$ from those with $i\ne j$,
+we obtain
+$$
+\begin{aligned}
+\hat n(\mathbf r)\hat n(\mathbf r')
+&=\sum_{ij}\delta(\mathbf r-\mathbf r_i)
+             \delta(\mathbf r'-\mathbf r_j)\\
+&=\sum_{i\ne j}\delta(\mathbf r-\mathbf r_i)
+                \delta(\mathbf r'-\mathbf r_j)
+ +\hat n(\mathbf r)\delta(\mathbf r-\mathbf r').
+\end{aligned}
+$$
+Only the first term contributes to the electron–electron
+interaction, and each pair occurs twice.
+With the Coulomb interaction $v(\mathbf r,\mathbf r')=1/|\mathbf r-\mathbf r'|$,
+we have
+$$
+\begin{aligned}
+\langle\hat V_{\rm ee}\rangle_\lambda
+&=\frac12\iint d\mathbf r\,d\mathbf r'\,v(\mathbf r,\mathbf r')
+\left[\langle\hat n(\mathbf r)\hat n(\mathbf r')\rangle_\lambda
+-n(\mathbf r)\delta(\mathbf r-\mathbf r')\right]\\
+&=\frac12\iint d\mathbf r\,d\mathbf r'\,v(\mathbf r,\mathbf r')
+\left[n(\mathbf r)n(\mathbf r')+S_\lambda(\mathbf r,\mathbf r')
+-n(\mathbf r)\delta(\mathbf r-\mathbf r')\right],
+\end{aligned}
+$$
+where we define the density fluctuation correlation function
+$$
+S_\lambda(\mathbf r,\mathbf r')
+=\langle\delta\hat n(\mathbf r)\,\delta\hat n(\mathbf r')\rangle_\lambda.
+$$
+Since the ground-state density remains fixed along the adiabatic connection,
+both $n(\mathbf r)n(\mathbf r')$ and $n(\mathbf r)\delta(\mathbf r-\mathbf r')$ are independent of $\lambda$.
+They therefore cancel in the difference in Eq. {eq}`rpa-adiabatic-connection`, leaving
+$$
+\langle\hat V_{\rm ee}\rangle_\lambda-\langle\hat V_{\rm ee}\rangle_0
+=\frac12\iint d\mathbf r\,d\mathbf r'\,v(\mathbf r,\mathbf r')
+\left[S_\lambda(\mathbf r,\mathbf r')-S_0(\mathbf r,\mathbf r')\right].
 $$
 
-At fixed density, the Hartree energy cancels in this difference.
-What remains depends on how the interaction changes the correlations
-between density fluctuations. The fluctuation–dissipation theorem
-relates these correlations to the density response $\chi_\lambda$
-on the imaginary frequency axis. Here $\chi_\lambda$ describes how
-the density changes under an additional weak perturbation,
-$\delta n=\chi_\lambda\delta v_{\rm ext}$. For a periodic system,
-we thus obtain the adiabatic-connection fluctuation–dissipation
-formula for the correlation energy per primitive cell
-{cite:p}`ShiR24,ShiR25`,
+To evaluate the correlation energy, we therefore need the
+correlation of density fluctuations $S_\lambda$ at each coupling
+strength $\lambda$.
+The **fluctuation–dissipation theorem** allows us to obtain $S_\lambda$ from
+the linear response of the density to a weak time-dependent external perturbation.
 
+At each fixed $\lambda$, we perturb $\hat H_\lambda$ by an additional local potential $\delta v_{\rm ext}(\mathbf r,t)$.
+To first order in the perturbation, the induced density change is
+$$
+\delta n(\mathbf r,t)
+=\int_{-\infty}^t dt'\int d\mathbf r'\,
+\chi_\lambda(\mathbf r,\mathbf r';t-t')
+\,\delta v_{\rm ext}(\mathbf r',t'),
+$$
+where $\chi_\lambda$ is the **density response function**.
+Since the unperturbed system is stationary, the response depends
+only on the time difference $t-t'$. The upper integration limit
+expresses causality: the density at time $t$ cannot respond to
+a perturbation applied at a later time.
+
+For a perturbation proportional to $e^{-izt}$, with complex
+frequency $z$ in the upper half-plane, the induced density
+change has the same time dependence.
+Substituting
+$$
+\begin{aligned}
+\delta v_{\rm ext}(\mathbf r,t)
+&=\delta v_{\rm ext}(\mathbf r,z)e^{-izt},\\
+\delta n(\mathbf r,t)
+&=\delta n(\mathbf r,z)e^{-izt}
+\end{aligned}
+$$
+and changing the integration variable to $s=t-t'$ gives
+$$
+\delta n(\mathbf r,z)
+=\int d\mathbf r'\,\chi_\lambda(\mathbf r,\mathbf r';z)
+\,\delta v_{\rm ext}(\mathbf r',z),
+$$
+where
+$$
+\chi_\lambda(\mathbf r,\mathbf r';z)
+=\int_0^\infty ds\,e^{izs}
+\chi_\lambda(\mathbf r,\mathbf r';s).
+$$
+In particular, at imaginary frequencies $z=i\omega$ with
+$\omega>0$, the oscillatory factor becomes a decaying exponential,
+$$
+\chi_\lambda(\mathbf r,\mathbf r';i\omega)
+=\int_0^\infty ds\,e^{-\omega s}
+\chi_\lambda(\mathbf r,\mathbf r';s).
+$$
+
+We assume that time-reversal symmetry is preserved along the
+adiabatic connection. The charge response is then reciprocal,
+$$
+\chi_\lambda(\mathbf r,\mathbf r';i\omega)
+=\chi_\lambda(\mathbf r',\mathbf r;i\omega).
+$$
+For this response, the zero-temperature fluctuation–dissipation
+theorem gives {cite:p}`RenX12JMS`
+$$
+S_\lambda(\mathbf r,\mathbf r')
+=-\frac{1}{\pi}\int_0^\infty d\omega\,
+\chi_\lambda(\mathbf r,\mathbf r';i\omega).
+$$
+Since $v$ is symmetric, we can interchange the spatial arguments
+of the response functions under the integral to write
+$$
+\begin{aligned}
+\operatorname{Tr}\!\left[v(\chi_\lambda-\chi_0)\right]
+&\quad=\iint d\mathbf r\,d\mathbf r'\,v(\mathbf r,\mathbf r')
+\left[\chi_\lambda(\mathbf r',\mathbf r;i\omega)
+-\chi_0(\mathbf r',\mathbf r;i\omega)\right].
+\end{aligned}
+$$
+Combining the pair-counting factor $1/2$ with $-1/\pi$ gives
+the general expression for the correlation energy within ACFDT,
+$$
+E_{\rm c}=-\int_0^\infty\frac{d\omega}{2\pi}\int_0^1 d\lambda\,
+\operatorname{Tr}\!\left[v\big(\chi_\lambda(i\omega)-\chi_0(i\omega)\big)\right].
+$$ (ec-general-acfd)
+
+### Correlation energy in periodic systems
+
+We now apply Eq. {eq}`ec-general-acfd` to periodic systems
+and derive an expression for the correlation energy per unit cell.
+Consider a Born–von Karman supercell containing $N_k$ unit cells.
+Let $A$ denote a translationally invariant operator, such as
+the Coulomb interaction $v$ or the density response $\chi_\lambda$.
+By [translational symmetry](symmetry.md), its kernel depends on
+the cell indices of its two spatial arguments only through their
+relative displacement $\mathbf R$.
+Fixing the first spatial argument in the reference cell,
+we define the lattice Fourier transform
+$$
+A_{\mathbf q}(\mathbf r,\mathbf r')
+=\sum_{\mathbf R}e^{i\mathbf q\cdot\mathbf R}
+ A(\mathbf r,\mathbf r'+\mathbf R),
+$$
+where $\mathbf r$ and $\mathbf r'$ lie in the reference cell,
+and the sum over $\mathbf R$ runs over the $N_k$ cells of the supercell.
+The inverse transform reads
+$$
+A(\mathbf r,\mathbf r'+\mathbf R)
+=\frac{1}{N_k}\sum_{\mathbf q}e^{-i\mathbf q\cdot\mathbf R}
+ A_{\mathbf q}(\mathbf r,\mathbf r').
+$$
+The momentum transfer $\mathbf q$ runs over the corresponding
+uniform mesh of $N_q=N_k$ points in the first Brillouin zone.
+
+The lattice Fourier transform decomposes each operator into
+independent blocks labeled by $\mathbf q$. In particular, a
+perturbation with momentum transfer $\mathbf q$ induces a density
+change with the same $\mathbf q$. Products of translationally
+invariant operators $A$ and $B$ can therefore be evaluated
+independently within each block,
+$$
+(AB)_{\mathbf q}=A_{\mathbf q}B_{\mathbf q}.
+$$
+Similarly, the trace of an operator can be evaluated independently within each block.
+To see this, we write the trace of $A$ over the supercell as
+$$
+\operatorname{Tr}A
+=\sum_{\mathbf R}\int_{\rm cell}d\mathbf r\,
+ A(\mathbf r+\mathbf R,\mathbf r+\mathbf R)
+=N_k\int_{\rm cell}d\mathbf r\,A(\mathbf r,\mathbf r),
+$$
+where the second equality follows from translational invariance.
+Setting $\mathbf R=\mathbf 0$ and $\mathbf r'=\mathbf r$ in
+the inverse Fourier transform gives
+$$
+A(\mathbf r,\mathbf r)
+=\frac{1}{N_k}\sum_{\mathbf q}A_{\mathbf q}(\mathbf r,\mathbf r).
+$$
+Substituting this expression into the trace, we obtain
+$$
+\operatorname{Tr}A
+=\sum_{\mathbf q}\int_{\rm cell}d\mathbf r\,
+ A_{\mathbf q}(\mathbf r,\mathbf r)
+=\sum_{\mathbf q}\operatorname{Tr}A_{\mathbf q}.
+$$
+Here the trace of each $\mathbf q$ block is taken over one unit cell.
+
+For the operator product in Eq. {eq}`ec-general-acfd`,
+the trace decomposition gives
+$$
+\operatorname{Tr}
+\left[v\big(\chi_\lambda(i\omega)-\chi_0(i\omega)\big)\right]
+=\sum_{\mathbf q}\operatorname{Tr}
+\left[v_{\mathbf q}
+\big(\chi_{\lambda,\mathbf q}(i\omega)
+-\chi_{0,\mathbf q}(i\omega)\big)\right].
+$$
+Substituting this result into Eq. {eq}`ec-general-acfd` and
+dividing by the number of unit cells, we obtain the correlation
+energy per unit cell,
 $$
 E_{\rm c}=-\sum_{\mathbf q} w_{\mathbf q}
 \int_0^\infty\frac{d\omega}{2\pi}\int_0^1 d\lambda\,
-\operatorname{Tr}\!\left[V(\mathbf q)
-\big(\chi_\lambda(\mathbf q,i\omega)-\chi_0(\mathbf q,i\omega)\big)\right].
-$$ (rpa-acfd)
+\operatorname{Tr}\!\left[v_{\mathbf q}
+\big(\chi_{\lambda,\mathbf q}(i\omega)
+-\chi_{0,\mathbf q}(i\omega)\big)\right].
+$$ (ec-periodic-acfd)
+On the full uniform mesh, dividing by the number of unit cells gives $w_{\mathbf q}=1/N_k=1/N_q$.
+When space-group symmetry is used to reduce the mesh,
+each representative carries the sum of the weights of its symmetry-equivalent points,
+so that $\sum_{\mathbf q}w_{\mathbf q}=1$ in either case.
 
-Here $\mathbf q$ is the momentum transfer and the Brillouin-zone
-weights satisfy $\sum_{\mathbf q}w_{\mathbf q}=1$. The KS orbitals
-and their energies determine the independent-particle response
-$\chi_0$. To evaluate Eq. {eq}`rpa-acfd`, we still need the
-interacting response $\chi_\lambda$ at each coupling strength.
+## Random-phase approximation
 
-In RPA, the independent particles respond to the sum of the external
-perturbation and the induced Hartree potential $\lambda V\delta n$.
-Since the latter depends on the density change itself, we obtain a
-self-consistent equation for the response,
+### Density response in RPA
 
+Equation {eq}`ec-periodic-acfd` is exact. The KS orbitals and their energies
+determine the independent-particle response $\chi_0$.
+To evaluate the integral, we still need the interacting response $\chi_\lambda$
+at each coupling strength.
+
+The **random-phase approximation** (RPA) originated in the
+collective description of the electron gas developed by
+Bohm and Pines {cite:p}`PinesD52,BohmD53`.
+The name reflects the assumption that contributions with
+uncorrelated phases largely cancel, whereas coherent contributions
+give rise to collective density oscillations.
+A historical overview and a discussion of the different
+formulations of RPA can be found in {cite:t}`RenX12JMS`.
+Within time-dependent density functional theory (TDDFT),
+RPA can be formulated as an approximation to the variation
+of the effective KS potential.
+In the following, we suppress the frequency argument and use
+operator notation, with spatial integrations implied.
+
+The interacting system and its time-dependent KS counterpart
+reproduce the same induced density change,
 $$
-\delta n=\chi_0(\delta v_{\rm ext}+\lambda V\delta n),
-\qquad
+\delta n
+=\chi_\lambda\delta v_{\rm ext}
+=\chi_0\delta v_{\rm KS}.
+$$
+Since the ground-state density remains fixed along the adiabatic
+connection, the same KS reference and hence the same $\chi_0$
+apply at every coupling strength $\lambda$.
+The variation of the effective KS potential consists of the
+external perturbation and the induced Hartree and
+exchange-correlation potentials,
+$$
+\delta v_{\rm KS}
+=\delta v_{\rm ext}
++\lambda v\delta n
++f_{\rm xc}^\lambda\delta n,
+$$
+where $f_{\rm xc}^\lambda$ is the exchange-correlation kernel
+at coupling strength $\lambda$. It describes the linear response
+of the exchange-correlation potential to a change in density.
+Substituting this expression into the KS density response gives
+$$
+\delta n=\chi_0
+\left[\delta v_{\rm ext}
++(\lambda v+f_{\rm xc}^\lambda)\delta n\right].
+$$
+Using $\delta n=\chi_\lambda\delta v_{\rm ext}$ and noting
+that the external perturbation is arbitrary, we obtain the
+exact Dyson equation for the density response,
+$$
+\chi_\lambda
+=\chi_0+\chi_0(\lambda v+f_{\rm xc}^\lambda)\chi_\lambda.
+$$
+
+In RPA, we neglect the exchange-correlation kernel,
+$f_{\rm xc}^\lambda=0$, while retaining the induced Hartree
+potential. The Dyson equation then reduces to
+$$
+\chi_\lambda=\chi_0+\lambda\chi_0 v\chi_\lambda.
+$$ (rpa-dyson)
+From here on, $\chi_\lambda$ denotes the RPA approximation
+to the interacting response.
+Iterating Eq. {eq}`rpa-dyson` gives the formal expansion
+$$
+\chi_\lambda
+=\chi_0+\lambda\chi_0 v\chi_0
++\lambda^2\chi_0 v\chi_0 v\chi_0+\cdots.
+$$
+In many-body perturbation theory, each $\chi_0$ corresponds
+to an independent-particle polarization bubble.
+RPA thus sums chains of polarization bubbles connected by
+the Coulomb interaction to all orders {cite:p}`RenX12JMS`.
+
+### Response in the auxiliary basis
+
+Within RPA, the integration over the coupling strength $\lambda$
+in Eq. {eq}`ec-periodic-acfd` can be performed analytically,
+independently of the choice of spatial basis.
+Before carrying out this integration, we introduce a matrix
+representation of the Dyson equation and the trace entering
+the correlation energy.
+
+In the atom-centered basis framework adopted by LibRPA,
+the density response is expanded by a finite set of
+[auxiliary basis functions](ri.md#basic-idea) (ABFs) $P_\mu$.
+Temporarily including the cell labels in $\mu$ and $\nu$, we write
+$$
+\chi_\lambda(\mathbf r,\mathbf r';i\omega)
+\simeq\sum_{\mu\nu}P_\mu(\mathbf r)
+\chi_{\lambda,\mu\nu}(i\omega)P_\nu^*(\mathbf r').
+$$ (rpa-response-expansion)
+We use the same symbol $\chi_\lambda$ for the response kernel
+and its matrix of expansion coefficients, distinguishing them
+by their spatial arguments or basis indices.
+
+Let $P$ map a coefficient vector $u$ to the corresponding function,
+$$
+(Pu)(\mathbf r)=\sum_\mu P_\mu(\mathbf r)u_\mu.
+$$
+The response operator in Eq. {eq}`rpa-response-expansion` can
+then be represented by $P\chi_\lambda P^\dagger$.
+For nonorthogonal ABFs, the expansion coefficients differ from
+the projected matrix elements,
+$$
+\langle P_\mu|\chi_\lambda|P_\nu\rangle
+\simeq(S\chi_\lambda S)_{\mu\nu},
+\qquad S=P^\dagger P,
+$$
+where $S$ is the overlap matrix of the ABFs.
+Substituting the response expansions into the operator product
+in Eq. {eq}`rpa-dyson` gives
+$$
+(P\chi_0 P^\dagger)\,v\,(P\chi_\lambda P^\dagger)
+=P\chi_0 V\chi_\lambda P^\dagger,
+$$
+where $V=P^\dagger vP$ is the Coulomb matrix with elements
+$V_{\mu\nu}=(P_\mu|P_\nu)$.
+The Dyson equation for the expansion coefficients therefore reads
+$$
 \chi_\lambda=\chi_0+\lambda\chi_0 V\chi_\lambda.
+$$ (rpa-dyson-matrix)
+For linearly independent ABFs, the expansion coefficients are
+unique. Neither $S^{-1}$ nor $V^{-1}$ is required to obtain
+this equation.
+Similarly, cyclic permutation under the trace gives
 $$
-
-In this approximation the integral over $\lambda$ can be evaluated
-analytically. At fixed $\mathbf q$ and $i\omega$, let
-$X=V(\mathbf q)\chi_0(\mathbf q,i\omega)$ in the auxiliary basis.
-Multiplying the response equation from the left by $V$ and solving
-for $V\chi_\lambda$ gives $V\chi_\lambda=(I-\lambda X)^{-1}X$.
-Each eigenvalue $x$ of $X$ therefore contributes
-
+\operatorname{Tr}(vP\chi_\lambda P^\dagger)
+=\operatorname{Tr}(P^\dagger vP\chi_\lambda)
+=\operatorname{Tr}(V\chi_\lambda).
 $$
--\int_0^1 d\lambda\,\left(\frac{x}{1-\lambda x}-x\right)
-=\ln(1-x)+x.
-$$
+The trace over spatial coordinates thus reduces to a trace
+over auxiliary basis indices.
 
-Summing over the eigenvalues gives the RPA correlation energy,
-
-$$
-E_{\rm c}^{\rm RPA}
-=\sum_{\mathbf q}w_{\mathbf q}\int_0^\infty\frac{d\omega}{2\pi}
-\left[\ln\det(I-X)+\operatorname{Tr}X\right].
-$$ (rpa-energy)
-
-The term $\operatorname{Tr}X$ comes from subtracting $\chi_0$ in
-Eq. {eq}`rpa-acfd`. It cancels the first-order term in the formal
-expansion of $\ln\det(I-X)$. Each remaining term
-$-\operatorname{Tr}(X^j)/j$ with $j\geq 2$ represents a direct ring
-diagram. The trace closes a chain of $j$ independent-particle
-responses linked by Coulomb interactions into a ring.
-
-We can also check the sign of the correlation energy. On the
-subspace where $V$ is positive definite, $X$ is similar to
-$Y=V^{1/2}\chi_0 V^{1/2}$, so the two matrices have the same
-eigenvalues. For a time-reversal invariant reference, $\chi_0$
-is Hermitian and negative semidefinite on the imaginary axis.
-The same holds for $Y$, so each eigenvalue $x\leq 0$ contributes
-$\ln(1-x)+x\leq 0$ to the integrand.
-
-## Conventional k-space method
-
-To evaluate Eq. {eq}`rpa-energy`, we need $\chi_0(\mathbf q,i\omega)$
-in the same auxiliary basis as the Coulomb matrix $V(\mathbf q)$.
-In the conventional approach, we sum over transitions between
-Bloch states {cite:p}`RenX21`. The transition densities are
-independent of frequency, so only the energy denominators change
-from one frequency to the next.
-
-### Transition density
-
-A perturbation with wave vector $\mathbf q$ couples an initial state
-$(n,\mathbf k)$ to a final state $(m,\mathbf k+\mathbf q)$. In spin
-channel $s$, the corresponding transition density is
-$\psi^*_{sn\mathbf k}\psi_{sm,\mathbf k+\mathbf q}$. To expand this
-product in the auxiliary basis, we first write each Bloch state in
-terms of numerical atomic orbitals (NAOs) in a Born–von Karman
-supercell of $N_k$ primitive cells,
-
-$$
-\psi_{sn\mathbf{k}}(\mathbf{r}) = \frac{1}{\sqrt{N_k}}
-\sum_{a\mathbf R} c^a_{sn\mathbf k}\, e^{i\mathbf k\cdot\mathbf R}
-\varphi_{a\mathbf R}(\mathbf r).
-$$
-
-The product carries the phase $e^{i\mathbf q\cdot\mathbf T}$ under a
-lattice translation $\mathbf T$, since the two factors contribute
-$e^{-i\mathbf k\cdot\mathbf T}$ and $e^{i(\mathbf k+\mathbf q)\cdot\mathbf T}$.
-Its expansion in auxiliary basis functions $P_{\mu\mathbf T}$ therefore
-has the form
-
-$$
-\psi^*_{sn\mathbf k}(\mathbf r)\psi_{sm,\mathbf k+\mathbf q}(\mathbf r)
-\simeq \frac{1}{N_k}\sum_{\mu\mathbf T}
- e^{i\mathbf q\cdot\mathbf T}D^\mu_{snm}(\mathbf k,\mathbf q)
- P_{\mu\mathbf T}(\mathbf r).
-$$
-
-The Bloch phase fixes the coefficients in all cells once we know
-them in the reference cell. In RI-LVL, an orbital pair contributes
-to $P_{\mu\mathbf 0}$ on atom $I$ only if at least
-one orbital is centered on $(I,\mathbf 0)$. Denote this orbital by
-$a$ and its partner in cell $\mathbf R$ by $b$. Since $a$ can come
-from either Bloch state, both orderings contribute to
-$D^\mu_{snm}(\mathbf k,\mathbf q)$,
-
+Restoring the cell labels, we apply the lattice Fourier transform
+to both the response and Coulomb matrices,
 $$
 \begin{aligned}
-D^\mu_{snm}(\mathbf k,\mathbf q)
-={}&\sum_{a\in I}\sum_{b\mathbf R}^{\prime}
- C^{\mu(\mathbf 0)}_{a(\mathbf 0),b(\mathbf R)}\\
-&\times\left[
- c^{a*}_{sn\mathbf k}\,c^b_{sm,\mathbf k+\mathbf q}\,
- e^{i(\mathbf k+\mathbf q)\cdot\mathbf R}
- + c^{b*}_{sn\mathbf k}\,c^a_{sm,\mathbf k+\mathbf q}\,
- e^{-i\mathbf k\cdot\mathbf R}
-\right].
+\chi_{\lambda,\mu\nu}(\mathbf R,i\omega)
+&:=\chi_{\lambda,\mu\mathbf 0,\nu\mathbf R}(i\omega),\\
+\chi_{\lambda,\mu\nu}(\mathbf q,i\omega)
+&=\sum_{\mathbf R}e^{i\mathbf q\cdot\mathbf R}
+\chi_{\lambda,\mu\nu}(\mathbf R,i\omega),\\
+V_{\mu\nu}(\mathbf q)
+&=\sum_{\mathbf R}e^{i\mathbf q\cdot\mathbf R}
+V_{\mu\nu}(\mathbf R).
+\end{aligned}
+$$ (rpa-lattice-fourier)
+Here $V_{\mu\nu}(\mathbf R)$ is the real-space Coulomb matrix
+defined in the [EXX formalism](exx.md#resolution-of-identity-in-real-space).
+The Coulomb singularity in the
+[long-wavelength limit](screened_interaction.md#long-wavelength-limit)
+requires separate treatment.
+The lattice Fourier transform reduces the matrix Dyson equation
+to independent equations for each momentum transfer $\mathbf q$
+and imaginary frequency $i\omega$.
+The resulting matrices $V(\mathbf q)$ and
+$\chi_\lambda(\mathbf q,i\omega)$ have dimension
+$N_{\rm aux}\times N_{\rm aux}$, where $N_{\rm aux}$ is the
+number of ABFs per unit cell.
+In the following, we suppress the arguments $\mathbf q$ and
+$i\omega$ unless needed.
+
+### Integration over the coupling strength
+
+We now return to the integration over $\lambda$ in Eq. {eq}`ec-periodic-acfd`.
+The following derivation requires only the matrix form of the
+RPA Dyson equation and does not depend on the particular choice of basis functions.
+
+At fixed momentum transfer $\mathbf q$ and imaginary frequency $i\omega$, we define
+$$
+\Pi:=V\chi_0.
+$$
+Multiplying Eq. {eq}`rpa-dyson-matrix` from the left by $V$ gives
+$$
+\begin{aligned}
+V\chi_\lambda&=\Pi+\lambda\Pi V\chi_\lambda,\\
+(I-\lambda\Pi)V\chi_\lambda&=\Pi,
+\end{aligned}
+$$
+where $I$ is the identity matrix.
+
+To solve for $V\chi_\lambda$, we first examine the eigenvalues of $\Pi$.
+For a time-reversal-invariant reference,
+$\chi_0$ is Hermitian and negative semidefinite on the imaginary-frequency axis,
+as we will see by [pairing transitions](chi0.md#pairing-transitions-at-fixed-momentum-transfer).
+Although $\Pi=V\chi_0$ is not necessarily Hermitian, we can
+introduce its symmetrized form
+$$
+\widetilde\Pi:=V^{1/2}\chi_0 V^{1/2},
+$$
+where $V^{1/2}$ is the positive semidefinite square root of the
+Coulomb matrix $V$.
+The matrix $\widetilde\Pi$ is Hermitian and negative semidefinite,
+since for any vector $z$,
+$$
+z^\dagger\widetilde\Pi z
+=(V^{1/2}z)^\dagger\chi_0(V^{1/2}z)\leq 0.
+$$
+
+To relate the eigenvalues of $\Pi$ and $\widetilde\Pi$,
+let $A=V^{1/2}$ and $B=V^{1/2}\chi_0$.
+Then $\Pi=AB$ and $\widetilde\Pi=BA$.
+By Sylvester's determinant identity, for any scalar $t$,
+$$
+\det(I-t\Pi)=\det(I-t\widetilde\Pi).
+$$
+The two matrices therefore have the same eigenvalues, including
+their multiplicities, even if $V$ is singular.
+Thus all eigenvalues $p_j$ of $\Pi$ are real and nonpositive.
+
+It follows that $1-\lambda p_j\geq 1$ for $0\leq\lambda\leq 1$,
+so $I-\lambda\Pi$ is invertible throughout the integration interval.
+We can therefore write
+$$
+V\chi_\lambda=(I-\lambda\Pi)^{-1}\Pi.
+$$
+The trace in Eq. {eq}`ec-periodic-acfd` becomes
+$$
+\begin{aligned}
+\operatorname{Tr}[V(\chi_\lambda-\chi_0)]
+&=\operatorname{Tr}[(I-\lambda\Pi)^{-1}\Pi-\Pi]\\
+&=\sum_j\left(\frac{p_j}{1-\lambda p_j}-p_j\right).
 \end{aligned}
 $$
 
-Orbital $b$ enters the final state in the first term and the complex
-conjugate of the initial state in the second. The prime assigns
-half weight to terms with $b\in I$ and $\mathbf R=\mathbf 0$, since
-both orderings then cover the same one-center products. The Fourier
-sums over $\mathbf R$ involve only the RI coefficients and the Bloch
-phases and can be reused for all band pairs at fixed $\mathbf k$
-and $\mathbf q$.
-
-### Sum over band transitions
-
-Each transition contributes to $\chi_0$ through the product of its
-transition density at one position and the complex conjugate at
-the other. In the auxiliary basis this gives the outer product
-$DD^\dagger$. For states at $\mathbf k$ and $\mathbf k'$, the
-conjugate factor in cell $\mathbf R$ carries the phase
-$e^{-i(\mathbf k'-\mathbf k)\cdot\mathbf R}$ relative to the
-reference cell. The lattice Fourier transform therefore selects
-the transitions with momentum transfer $\mathbf q$,
-
+Since $\Pi$ is independent of $\lambda$, we can perform the
+integration separately for each eigenvalue,
 $$
-\sum_{\mathbf R} e^{i(\mathbf q+\mathbf k-\mathbf k')\cdot\mathbf R}
-=N_k\,\delta_{\mathbf k',\mathbf k+\mathbf q},
-$$ (rpa-momentum)
-
-where the wave vectors are equal modulo a reciprocal lattice vector.
-The factor $N_k$ cancels one of the two factors of $1/N_k$ from the
-transition densities. For an explicit sum over spins, we include
-the remaining factor in the occupation weight
-$w_{sn\mathbf k}=f_{sn\mathbf k}/N_k$. If one channel represents
-two degenerate spin states, its weight is doubled. The Adler–Wiser
-expression for the response in the auxiliary basis then reads
-
+-\int_0^1 d\lambda\,
+\left(\frac{p_j}{1-\lambda p_j}-p_j\right)
+=\ln(1-p_j)+p_j.
 $$
-\chi_{0,\mu\nu}(\mathbf{q},i\omega) =
-\sum_{s\mathbf{k}nm}
-\frac{w_{sn\mathbf{k}}-w_{sm,\mathbf{k}+\mathbf{q}}}
-{\epsilon_{sn\mathbf{k}}-\epsilon_{sm,\mathbf{k}+\mathbf{q}}+i\omega}
-D^{\mu}_{snm}(\mathbf{k},\mathbf{q})
-D^{\nu*}_{snm}(\mathbf{k},\mathbf{q}).
-$$ (rpa-band-sum)
-
-Transitions between equally occupied states make no contribution.
-Consider an occupied–empty transition of energy
-$\Delta=\epsilon_{sm,\mathbf k+\mathbf q}-\epsilon_{sn\mathbf k}>0$.
-With time-reversal symmetry, we can pair this transition with
-$(m,-\mathbf k-\mathbf q)\to(n,-\mathbf k)$ at the same $\mathbf q$.
-Interchanging the initial and final states replaces the transition
-density by its complex conjugate. Time reversal conjugates it again,
-leaving the outer product $DD^\dagger$ unchanged. Both the occupation
-difference and the energy difference change sign, so the frequency
-factors combine to give
-
+Using
 $$
-\frac{1}{i\omega-\Delta}-\frac{1}{i\omega+\Delta}
-=-\frac{2\Delta}{\Delta^2+\omega^2}.
-$$ (rpa-pair)
+\sum_j\ln(1-p_j)=\ln\det(I-\Pi),
+\qquad
+\sum_j p_j=\operatorname{Tr}\Pi,
+$$
+we obtain the RPA correlation energy per unit cell
+{cite:p}`ShiR24,ShiR25`,
+$$
+E_{\rm c}^{\rm RPA}
+=\sum_{\mathbf q}w_{\mathbf q}
+\int_0^\infty\frac{d\omega}{2\pi}
+\left[\ln\det(I-\Pi)+\operatorname{Tr}\Pi\right].
+$$ (rpa-energy)
+Here $\Pi=\Pi(\mathbf q,i\omega)=V(\mathbf q)\chi_0(\mathbf q,i\omega)$.
+Since $\ln(1-p_j)+p_j\leq 0$ for every $p_j\leq 0$,
+the RPA correlation energy is nonpositive.
 
-Each outer product $DD^\dagger$ is positive semidefinite. Since its
-weight after pairing is nonpositive, $\chi_0(\mathbf q,i\omega)$
-is negative semidefinite on the imaginary axis.
+The term $\operatorname{Tr}\Pi$ originates from the subtraction
+of $\chi_0$ in Eq. {eq}`ec-periodic-acfd`.
+It cancels the first-order term in the formal expansion of
+the logarithm,
+$$
+\ln\det(I-\Pi)+\operatorname{Tr}\Pi
+=-\sum_{n=2}^\infty\frac{1}{n}\operatorname{Tr}(\Pi^n).
+$$
+In many-body perturbation theory, the trace closes a chain
+of $n$ polarization bubbles connected by Coulomb interactions
+into a ring.
+The RPA correlation energy thus sums the **direct ring diagrams**
+to all orders starting from second order {cite:p}`RenX12JMS`.
+This infinite-order resummation accounts for the dynamical
+[screening of the Coulomb interaction](screened_interaction.md).
+
+The perturbation series itself need not converge, since the
+Taylor expansion of $\ln(1-p_j)$ diverges for $p_j<-1$.
+The coupling-strength integration, however, remains well defined
+for all $p_j\leq 0$, as does the resulting log-determinant
+expression in Eq. {eq}`rpa-energy`.
+
+## Numerical evaluation
+
+The analytical integration over the coupling strength leaves
+two numerical tasks in Eq. {eq}`rpa-energy`: constructing the
+independent-particle response $\chi_0(\mathbf q,i\omega)$ and
+evaluating the frequency integral.
+
+The [independent-particle density response](chi0.md) can be
+calculated either by explicitly summing over band transitions
+or using the space-time method.
+Both approaches yield the same response matrix in the auxiliary
+basis, apart from numerical approximations.
+
+### Frequency integration
+
+To evaluate the frequency integral in Eq. {eq}`rpa-energy`,
+we introduce a quadrature on the positive frequency axis
+with nodes $\omega_j$ and weights $w_j^\omega$,
+$$
+\int_0^\infty d\omega\,F(\omega)
+\simeq\sum_j w_j^\omega F(\omega_j).
+$$
+In the space-time method, the frequency nodes are obtained
+from [minimax grids](chi0.md#minimax-grids).
+With $\Pi_j(\mathbf q)=V(\mathbf q)\chi_0(\mathbf q,i\omega_j)$,
+the energy is
+$$
+E_{\rm c}^{\rm RPA}\simeq\sum_{\mathbf q}w_{\mathbf q}
+\sum_j\frac{w_j^\omega}{2\pi}
+\left[\ln\det\big(I-\Pi_j(\mathbf q)\big)+\operatorname{Tr}\Pi_j(\mathbf q)\right].
+$$ (rpa-energy-discrete)
+LibRPA applies the factor $1/(2\pi)$ explicitly when accumulating
+the energy.
 
 ### Computational cost
 
-For an insulator, each occupied–empty pair contributes an
-$N_{\rm aux}\times N_{\rm aux}$ matrix at each of the $N_\omega$
-frequencies. Summing over $N_s$ spin channels, $N_k$ initial wave
-vectors, and $N_q$ momentum transfers in Eq. {eq}`rpa-band-sum` costs
-$O(N_q N_k N_s N_{\rm occ} N_{\rm unocc} N_{\rm aux}^2 N_\omega)$.
-At fixed sampling and basis size per atom, $N_{\rm occ}$,
-$N_{\rm unocc}$, and $N_{\rm aux}$ all grow linearly with the number
-of atoms, so the cost grows as the fourth power of the system size.
+At each momentum transfer $\mathbf q$ and imaginary frequency
+$i\omega_j$, constructing $\Pi_j(\mathbf q)$ by dense matrix
+multiplication and evaluating the determinant in
+Eq. {eq}`rpa-energy-discrete` by dense matrix factorization
+both cost $\mathcal O(N_{\rm aux}^3)$.
+The total cost of evaluating the correlation energy from
+the response matrices is therefore
+$\mathcal O(N_q N_\omega N_{\rm aux}^3)$.
 
-## Space-time method
+To estimate the overall computational cost, let $N$ denote
+the number of atoms per unit cell.
+For a fixed basis size per atom, $N_{\rm aux}$ grows linearly
+with $N$.
+Keeping the Brillouin-zone sampling and frequency grid fixed,
+the evaluation of the correlation energy from the response
+matrices thus scales as $\mathcal O(N^3)$.
 
-The energy difference $\Delta$ in Eq. {eq}`rpa-pair` couples the
-sums over occupied and empty states. The space-time method separates
-these sums by evaluating the response in real space and imaginary
-time {cite:p}`RojasHN95,ShiR24,ShiR25`.
-
-### Imaginary-time Green's function
-
-The frequency factor for a transition of energy $\Delta$ is the
-cosine transform of a decaying exponential,
-
-$$
--\frac{2\Delta}{\Delta^2+\omega^2}
-=-2\int_0^\infty d\tau\,e^{-\Delta\tau}\cos(\omega\tau).
-$$
-
-Consider a gapped system at zero temperature with the Fermi energy
-$E_F$ in the gap. For an occupied state of energy $\epsilon_n$ and
-an empty state of energy $\epsilon_m$, we can write
-
-$$
-e^{-\Delta\tau}
-=e^{-(\epsilon_m-E_F)\tau}\,e^{(\epsilon_n-E_F)\tau},
-\qquad \tau>0.
-$$
-
-Each factor depends on a single state and decays with $\tau$.
-The choice of $E_F$ within the gap does not affect their product.
-The orbital factors separate in the same way. In the product of
-a transition density at position $1$ and its complex conjugate at
-position $2$, the empty state contributes $\psi_m(1)\psi_m^*(2)$
-and the occupied state $\psi_n(2)\psi_n^*(1)$.
-
-In real space we can also sum over the two wave vectors independently,
-since the momentum constraint in Eq. {eq}`rpa-momentum` arises only
-when we Fourier transform back to $\mathbf q$. The separate sums
-over empty and occupied states give the positive- and negative-time
-branches of the noninteracting Green's function $G^0$. With the
-sign convention of Eq. (4) in {cite:t}`ZhangMY26`, its NAO expansion
-coefficients for one spin channel are
-
-$$
-\begin{aligned}
-G^0_{ab}(\mathbf R,\tau)
- &=\frac{1}{N_k}\sum_{n\mathbf k} e^{-i\mathbf k\cdot\mathbf R}
- c^{a}_{n}(\mathbf k)c^{b*}_{n}(\mathbf k)\,g_{n\mathbf k}(\tau),\\
-g_{n\mathbf k}(\tau)
- &=e^{-(\epsilon_{n\mathbf k}-E_F)\tau}
- \begin{cases}
- -(1-f_{n\mathbf k}), & \tau>0,\\
- f_{n\mathbf k}, & \tau<0.
- \end{cases}
-\end{aligned}
-$$
-
-Here $a$ is in the reference cell and $b$ in cell $\mathbf R$.
-As $\tau$ approaches zero from below, $g_{n\mathbf k}(\tau)$ tends
-to $f_{n\mathbf k}$, so $G^0_{ab}(\mathbf R,0^-)$ is the density
-matrix $D_{ab}(\mathbf R)$ for that spin channel.
-
-### Independent-particle response
-
-For $\tau>0$, $G^0(\tau)$ describes an electron in an empty state
-and $G^0(-\tau)$ a hole in an occupied state. Their product includes
-all occupied–empty pairs. The spatial arguments of the two Green's
-functions appear in opposite order, just as in the orbital factors
-of the transition densities. For collinear spins, the response is
-
-$$
-\chi_0(1,2;\tau)=
-\sum_\sigma G^0_\sigma(1,2;\tau)\,G^0_\sigma(2,1;-\tau).
-$$
-
-The minus sign in the empty-state branch accounts for the sign in
-Eq. {eq}`rpa-pair`. The spin sum gives a factor of two for a
-spin-degenerate reference and becomes a trace over spin components
-for spinors. At each position, the two Green's functions supply one
-NAO each. Expanding the resulting orbital products with the RI
-coefficients gives
-
-$$
-\chi_{0,\mu\nu}(\tau)\simeq
-\sum_{\sigma}\sum_{abcd}
-C^\mu_{ab}G^0_{ac,\sigma}(\tau)\,
-G^0_{db,\sigma}(-\tau) C^\nu_{cd}.
-$$
-
-Here the orbital and auxiliary indices include cell indices.
-In exact exchange, the Coulomb interaction connects the two
-auxiliary functions, leaving two orbital indices free. In the
-response, the two Green's functions contract all four orbital
-indices, leaving the auxiliary indices $\mu$ and $\nu$ free.
-
-```{figure} ../assets/theory_contractions.png
-:name: exchange-and-response
-:alt: Exchange leaves the two orbital indices open, whereas the response leaves the two auxiliary indices open.
-:width: 100%
-
-Contractions for exchange and the independent-particle response.
-Each vertex represents an RI coefficient. The indices on the internal
-lines are summed, and those on the open ends label the resulting matrix.
-```
-
-By translational symmetry we can place the first auxiliary function
-in the reference cell and the second in cell $\mathbf R$. Reversing
-$\tau$ in the product of Green's functions interchanges positions
-$1$ and $2$ in $\chi_0$. For a time-reversal invariant reference,
-the charge response is symmetric under this interchange, so
-$\chi_0$ is even in $\tau$. The lattice and time Fourier transforms
-then reduce to
-
-$$
-\chi_0(\mathbf q,i\omega)=
-2\sum_{\mathbf R} e^{i\mathbf q\cdot\mathbf R}
-\int_0^\infty d\tau\,\cos(\omega\tau)\,\chi_0(\mathbf R,\tau).
-$$
-
-The factor of two comes from the two time branches and is independent
-of the spin multiplicity. The lattice sum selects the transitions
-with momentum transfer $\mathbf q$, and the cosine transform recovers
-the frequency factor in Eq. {eq}`rpa-pair` for each of them. We thus
-obtain the response in Eq. {eq}`rpa-band-sum` without summing over
-all occupied–empty pairs at each frequency.
-
-In practice, the time grid must resolve the decay times $1/\Delta$
-of the contributing transitions. On a minimax grid, the quadrature
-nodes and weights are optimized for the corresponding range of
-transition energies {cite:p}`KaltakM14`. The transformed response
-$\chi_0(\mathbf q,i\omega)$ then enters the RPA correlation energy
-in Eq. {eq}`rpa-energy`.
+The overall scaling depends on how we construct $\chi_0$.
+The [conventional reciprocal-space approach](chi0.md#conventional-reciprocal-space-approach)
+requires $\mathcal O(N^4)$ operations, whereas the
+[space-time method](chi0.md#space-time-method) reduces this
+cost to $\mathcal O(N^3)$ {cite:p}`ShiR24,ShiR25`.
+The resulting RPA correlation energy calculations therefore
+scale as $\mathcal O(N^4)$ and $\mathcal O(N^3)$, respectively.

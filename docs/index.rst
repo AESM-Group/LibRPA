@@ -82,6 +82,7 @@ LibRPA is :doc:`licensed <develop/licensing>` under LGPL-3.0.
    theory/nao
    theory/ri
    Exact exchange <theory/exx>
+   Response function <theory/chi0>
    theory/rpa
    Screened interaction <theory/screened_interaction>
    theory/gw

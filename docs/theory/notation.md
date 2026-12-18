@@ -1,8 +1,8 @@
 # Notation
 
 The indices distinguish quantities that share a symbol. For example,
-$D^\sigma_{ab}$ is a density matrix coefficient in the orbital basis,
-while $D^\mu_{snm}$ is a transition density coefficient in the
+$D^{ab}_\sigma$ is a density matrix coefficient in the orbital basis,
+while $D^\mu_{\sigma nm}$ is a transition density coefficient in the
 auxiliary basis.
 
 ## Lattice and Brillouin zone
@@ -37,16 +37,18 @@ auxiliary basis.
 | $\varphi_{Ii\mathbf R}$, $\varphi_{a\mathbf k}$ | Numerical atomic orbital in cell $\mathbf R$ and its Bloch sum |
 | $u_{I\kappa l}$, $Y_{lm}$ | Radial function and spherical harmonic of orbital $i=(\kappa,l,m)$ |
 | $\mathbf x$ | Displacement from the orbital center to $\mathbf r$ |
-| $c^{a}_{n}(\mathbf k)$ | Coefficient of $\varphi_{a\mathbf k}$ in the Bloch state $\psi_{n\mathbf k}$. An additional subscript specifies the spin when needed. |
+| $c^a_{n\sigma}(\mathbf k)$ | Coefficient of $\varphi_{a\mathbf k}$ in the Bloch state $\psi_{n\mathbf k\sigma}$ |
 | $S_{ab}(\mathbf k)$ | Overlap of two Bloch sums |
 | $P_\mu$, $P_\nu$ | Atom-centered auxiliary basis functions (ABFs) |
 | $P_{\mu\mathbf T}$ | Copy of $P_\mu$ in cell $\mathbf T$ |
 | $\rho_{ab}$ | Orbital product $\varphi_a^*\varphi_b$ |
-| $N_{\rm aux}$ | Number of auxiliary functions per primitive cell |
+| $N_{\rm aux}$ | Number of auxiliary functions per unit cell |
 | $C^\mu_{ab}$, $C_{ab}$ | RI coefficient of $P_\mu$ in the fit of $\rho_{ab}$ and the vector of coefficients for the pair $ab$ |
-| $C^{\mu(\mathbf T)}_{a(\mathbf R),b(\mathbf R')}$ | The same RI coefficient with the cells of the auxiliary function and the two orbitals shown explicitly |
+| $C^{\mu\mathbf T}_{a\mathbf R,b\mathbf R'}$ | The same RI coefficient with the cells of the auxiliary function and the two orbitals shown explicitly |
+| $C^\mu_{ab}(\mathbf R)$ | RI-LVL coefficient on the center of $a$ for the orbital pair $a\mathbf 0,b\mathbf R$, as in Eq. {eq}`exx-ri-lvl-expansion` |
+| $\mathcal C^\mu_{ab}(\mathbf k)$ | Lattice Fourier transform of $C^\mu_{ab}(\mathbf R)$ with phase $e^{i\mathbf k\cdot\mathbf R}$ |
 | $L_{ab}$, $v_{ab}^{\rm loc}$ | Inverse Coulomb matrix and vector of three-center integrals in the local fit of orbital pair $ab$ |
-| $D^\sigma_{ab}(\mathbf R)$ | Coefficient of $\varphi_{a\mathbf 0}(\mathbf r)\varphi^*_{b\mathbf R}(\mathbf r')$ in the density matrix for spin $\sigma$ |
+| $D^{ab}_\sigma(\mathbf R)$ | Coefficient of $\varphi_{a\mathbf 0}(\mathbf r)\varphi^*_{b\mathbf R}(\mathbf r')$ in the density matrix for spin $\sigma$ |
 
 ## One- and two-electron matrix elements
 
@@ -91,16 +93,17 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 
 | Symbol | Definition |
 | :--- | :--- |
-| $\psi_{n\mathbf k s}$, $\epsilon_{n\mathbf k s}$ | Bloch state and energy of band $n$ at $\mathbf k$ in spin channel $s$. The spin index $s$ or $\sigma$ is often implicit. |
+| $\psi_{n\mathbf k\sigma}$, $\epsilon_{n\mathbf k\sigma}$ | Bloch state and energy of band $n$ at $\mathbf k$ in spin channel $\sigma$. The spin index (also written $s$) is often implicit. |
 | $u_{n\mathbf k}$ | Cell-periodic part of a Bloch state |
 | $N_s$, $N_{\rm occ}$, $N_{\rm unocc}$ | Numbers of spin channels, occupied bands, and empty bands |
 | $E_F$, $e_n$ | Fermi energy and state energy relative to it, $e_n=\epsilon_n-E_F$ |
-| $f_{n\mathbf k s}$ | Occupation per spin channel, $0\le f_{n\mathbf k s}\le 1$ |
-| $w_{sn\mathbf k}$ | Occupation of band $n$ in spin channel $s$, including the k-point weight and spin multiplicity |
+| $f_{n\mathbf k\sigma}$ | Occupation per spin state, $0\le f_{n\mathbf k\sigma}\le 1$ |
+| $g_\sigma$ | Spin multiplicity, 1 for explicit spin channels and 2 for a single spin-degenerate channel |
+| $w_{\sigma n\mathbf k}$ | Weighted occupation $g_\sigma w_{\mathbf k}f_{n\mathbf k\sigma}$ |
 | $\Delta_{mn}(\mathbf k)$ | Vertical interband energy difference $\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$ at fixed $\mathbf k$ |
 | $\Delta$ | Energy of an occupied–empty transition, $\epsilon_{m,\mathbf k+\mathbf q}-\epsilon_{n\mathbf k}$ |
 | $v^\alpha_{mn}(\mathbf k)$ | Velocity matrix element $\langle\psi_{m\mathbf k}\vert v^\alpha\vert\psi_{n\mathbf k}\rangle$ along Cartesian direction $\alpha$ |
-| $D^\mu_{snm}(\mathbf k,\mathbf q)$ | Transition density coefficient for $\psi^*_{sn\mathbf k}\psi_{sm,\mathbf k+\mathbf q}$ with the factor $1/N_k$ removed |
+| $D^\mu_{\sigma nm}(\mathbf k,\mathbf q)$ | Transition density coefficient for $\psi^*_{n\mathbf k\sigma}\psi_{m,\mathbf k+\mathbf q,\sigma}$ with the factor $1/N_k$ removed, as in Eq. {eq}`rpa-transition-density` |
 
 ## Response and screened interaction
 
@@ -108,11 +111,16 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | :--- | :--- |
 | $\tau$, $i\omega$ | Imaginary time and imaginary frequency |
 | $N_\omega$ | Number of imaginary frequencies |
+| $T_{jl}$ | Matrix element for the cosine transform from $\tau_l$ to $i\omega_j$, including both time branches |
+| $w_j^\omega$ | Weight at $\omega_j$ for integration over positive frequencies with measure $d\omega$ |
 | $G^0$, $G$ | Noninteracting Green's function of the reference system and interacting Green's function |
-| $g_{n\mathbf k}(\tau)$ | Imaginary-time contribution of state $(n,\mathbf k)$ to $G^0$ in the band basis |
+| $g_{n\mathbf k\sigma}(\tau)$ | Imaginary-time contribution of state $(n,\mathbf k,\sigma)$ to $G^0$ in the band basis |
+| $G^0_{ab,\sigma}(\mathbf R,\tau)$ | NAO expansion coefficient of $G^0_\sigma$ for orbitals $a\mathbf 0$ and $b\mathbf R$, as in Eq. {eq}`rpa-green-nao` |
+| $\hat V_{\rm ee}$ | Many-electron Coulomb interaction operator $\sum_{i<j}v(\mathbf r_i,\mathbf r_j)$ |
 | $\chi_0$, $\chi^0$ | Independent-particle response |
 | $\chi_\lambda$ | Density response to an external potential with the Coulomb interaction scaled by $\lambda$ |
-| $X$, $Y$ | $V\chi_0$ and its symmetrized form $V^{1/2}\chi_0 V^{1/2}$ |
+| $\chi_{\lambda,\mu\nu}(\mathbf R,i\omega)$ | Expansion coefficient of $\chi_\lambda$ for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-lattice-fourier` |
+| $\Pi$, $\widetilde\Pi$ | $V\chi_0$ and its symmetrized form $V^{1/2}\chi_0 V^{1/2}$ |
 | $\chi_d$ | Contribution to $\chi_0$ from transitions within the chosen subspace in constrained RPA |
 | $V$, $V_{\mu\nu}(\mathbf q)$ | Bare Coulomb matrix and its elements in the auxiliary basis at momentum transfer $\mathbf q$ |
 | $V_{\rm t}$ | Truncated Coulomb matrix |
@@ -125,7 +133,7 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | $W$, $W^{\rm c}$ | Screened Coulomb interaction and its induced part |
 | $W_r$ | Partially screened interaction obtained with the response $\chi_0-\chi_d$ |
 | $U$, $v$ | Matrix elements of $W_r$ and the bare Coulomb interaction in the model subspace |
-| $E_{\rm c}^{\rm RPA}$ | RPA correlation energy per primitive cell |
+| $E_{\rm c}^{\rm RPA}$ | RPA correlation energy per unit cell |
 
 ## Self-energy and analytic continuation
 
