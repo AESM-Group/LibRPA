@@ -1683,7 +1683,7 @@ static void transform_chi0_pairs(
         const atom_t j = pair.second;
         vector<Vector3_Order<int>> cells;
         vector<const Tdata *> src;
-        std::map<int, std::map<Chi0BlockKey, RI::Tensor<Tdata>>>::iterator it =
+        typename std::map<int, std::map<Chi0BlockKey, RI::Tensor<Tdata>>>::iterator it =
             input.find(as_int(i));
         if (it != input.end())
             for (const std::pair<const Chi0BlockKey, RI::Tensor<Tdata>> &entry : it->second)
