@@ -1,0 +1,42 @@
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,helvet,pgfplots}
+\pgfplotsset{compat=1.18}
+\definecolor{ink}{HTML}{263748}
+\definecolor{first}{HTML}{005F94}
+\definecolor{second}{HTML}{B64814}
+\begin{document}
+\begin{tikzpicture}[text=ink,font=\sffamily\large]
+\pgfplotsset{
+  width=6.25cm,height=4.8cm,scale only axis,
+  tick align=inside,tick pos=both,axis line style={ink},
+  tick label style={font=\small},tick style={ink},
+  title style={font=\sffamily\bfseries},samples=251,
+  first pole/.style={first,line width=1.6pt},
+  second pole/.style={second,dash pattern=on 5pt off 3pt,line width=1.35pt}
+}
+\begin{axis}[
+  at={(0cm,0cm)},anchor=south west,title={Imaginary axis},
+  xmin=0,xmax=4,ymin=-1.06,ymax=.04,domain=0:4,
+  xtick={0,1,2,3,4},ytick={-1,-.75,-.5,-.25,0},
+  xlabel={$\omega$},ylabel={$\operatorname{Re} f_a(i\omega)$},
+  legend style={at={(.96,.08)},anchor=south east,draw=none,
+                font=\normalsize,cells={anchor=west}}]
+  \addplot[first pole] {-1/(1+x^2)};
+  \addlegendentry{$a=1$}
+  \addplot[second pole] {-1.02/(1.02^2+x^2)};
+  \addlegendentry{$a=1.02$}
+\end{axis}
+\begin{axis}[
+  at={(8.55cm,0cm)},anchor=south west,
+  title={Near the real axis},
+  xmin=.95,xmax=1.07,ymin=-58,ymax=58,domain=.95:1.07,
+  xtick={.96,.98,1,1.02,1.04,1.06},ytick={-50,-25,0,25,50},
+  xticklabel style={/pgf/number format/fixed,/pgf/number format/precision=2},
+  xlabel={$E$},ylabel={$\operatorname{Re} f_a(E+i\eta)$}]
+  \draw[ink!35] (axis cs:.95,0) -- (axis cs:1.07,0);
+  % Use the same broadening eta = 0.01 for both poles.
+  \addplot[first pole] {(x-1)/((x-1)^2+.01^2)};
+  \addplot[second pole] {(x-1.02)/((x-1.02)^2+.01^2)};
+\end{axis}
+\end{tikzpicture}
+\end{document}

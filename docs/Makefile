@@ -7,17 +7,21 @@ DOXY_BUILDDIR = $(DOXY_SOURCE)/$(shell awk '/OUTPUT_DIRECTORY/ {print $$3}' $(DO
 # from the environment for the first two.
 SPHINXOPTS    ?= 
 SPHINXBUILD   ?= sphinx-build
+SPHINXAUTOBUILD ?= sphinx-autobuild
 DOXYSPHINX    = doxysphinx
 SOURCEDIR     = .
 BUILDDIR      = _build
 
 # Targets
-.PHONY: html help clean doxygen doxysphinx runtime_parameters
+.PHONY: html watch help clean doxygen doxysphinx runtime_parameters
 
 html: runtime_parameters doxygen doxysphinx sphinx
 
 sphinx: runtime_parameters
 	@$(SPHINXBUILD) -M html "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS)
+
+watch: runtime_parameters
+	@$(SPHINXAUTOBUILD) -M html "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS)
 
 runtime_parameters: user_guide/runtime_parameters.md
 

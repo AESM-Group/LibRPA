@@ -2,6 +2,8 @@ sphinx
 sphinx-book-theme
 sphinx-design
 sphinx-copybutton
+# Livereload
+sphinx-autobuild
 # Linking to Doxygen API documentation
 sphinxcontrib-doxylink
 sphinxcontrib-bibtex

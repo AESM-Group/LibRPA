@@ -40,3 +40,8 @@ This will download the required style sheet and run the toolchain.
 The generated (HTML) documentation is under `_build/html` directory.
 You can preview the documentation by opening `_build/html/index.html` using any
 web browser.
+For livereload during an active documentation development session, you can run
+```shell
+make watch
+```
+which is supported by [sphinx-autobuild](https://github.com/sphinx-doc/sphinx-autobuild).

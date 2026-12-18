@@ -1,0 +1,154 @@
+# Notation
+
+The indices distinguish quantities that share a symbol. For example,
+$D^{ab}_\sigma$ is a density matrix coefficient in the orbital basis,
+while $D^\mu_{\sigma nm}$ is a transition density coefficient in the
+auxiliary basis.
+
+## Lattice and Brillouin zone
+
+| Symbol | Definition |
+| :--- | :--- |
+| $\mathbf r$, $\mathbf R$ | Position in real space and lattice translation |
+| $\boldsymbol\tau_I$ | Position of atom $I$ in the reference cell |
+| $\Omega$ | Volume of the primitive cell |
+| $\mathbf k$, $\mathbf q$ | Wave vector of a Bloch state and momentum transfer |
+| $\mathbf G$ | Reciprocal lattice vector |
+| $\mathbf K$, $\mathbf Q$ | Representatives of k-point and q-point stars in the irreducible Brillouin zone (IBZ) |
+| $\star(\mathbf K)$, $S(\mathbf Q)$ | Stars of symmetry-equivalent k and q points |
+| $N_k$, $N_q$ | Numbers of points on the full k and q meshes |
+| $\lvert\star(\mathbf K)\rvert$, $\lvert S(\mathbf Q)\rvert$ | Numbers of distinct mesh points in the two stars |
+| $w_{\mathbf k}$, $w_{\mathbf q}$ | Integration weights on uniform meshes, $1/N_k$ and $1/N_q$. A star representative carries the sum of its members' weights. |
+| $\alpha$, $\beta$ | Cartesian directions |
+| $(W,\mathbf t)$ | Spatial symmetry operation taking $\mathbf r$ to $W\mathbf r+\mathbf t$ |
+| $\eta$ | Extra sign in the wave-vector transformation, $+1$ without time reversal and $-1$ with it |
+| $\mathbf L_I$, $P_I$ | Cell shift of atom $I$ under a symmetry operation and phase for reconstructing a star member |
+| $\zeta$, $b$ | Sign in the Bloch phase and choice of phase convention ($b=0$ for the cell, $b=1$ for the orbital center) |
+| $Q_I(\mathbf G)$ | Phase of the coefficient on atom $I$ when the wave vector is shifted by $\mathbf G$ |
+| $C$, $M$ | Matrix of band coefficients with bands in rows and orbitals in columns, and the spatial transformation from a star representative to a member |
+
+## Orbitals and auxiliary functions
+
+| Symbol | Definition |
+| :--- | :--- |
+| $I$, $J$ | Atom indices |
+| $i$, $j$ | Indices of numerical atomic orbitals (NAOs) on their respective atoms |
+| $a=(I,i)$, $b=(J,j)$ | Combined atom and orbital indices. In real-space sums, $a,b,c,d$ include the cell unless it is written separately. |
+| $\varphi_{Ii\mathbf R}$, $\varphi_{a\mathbf k}$ | Numerical atomic orbital in cell $\mathbf R$ and its Bloch sum |
+| $u_{I\kappa l}$, $Y_{lm}$ | Radial function and spherical harmonic of orbital $i=(\kappa,l,m)$ |
+| $\mathbf x$ | Displacement from the orbital center to $\mathbf r$ |
+| $c^a_{n\sigma}(\mathbf k)$ | Coefficient of $\varphi_{a\mathbf k}$ in the Bloch state $\psi_{n\mathbf k\sigma}$ |
+| $S_{ab}(\mathbf k)$ | Overlap of two Bloch sums |
+| $P_\mu$, $P_\nu$ | Atom-centered auxiliary basis functions (ABFs) |
+| $P_{\mu\mathbf T}$ | Copy of $P_\mu$ in cell $\mathbf T$ |
+| $\rho_{ab}$ | Orbital product $\varphi_a^*\varphi_b$ |
+| $N_{\rm aux}$ | Number of auxiliary functions per unit cell |
+| $C^\mu_{ab}$, $C_{ab}$ | RI coefficient of $P_\mu$ in the fit of $\rho_{ab}$ and the vector of coefficients for the pair $ab$ |
+| $C^{\mu\mathbf T}_{a\mathbf R,b\mathbf R'}$ | The same RI coefficient with the cells of the auxiliary function and the two orbitals shown explicitly |
+| $C^\mu_{ab}(\mathbf R)$ | RI-LVL coefficient on the center of $a$ for the orbital pair $a\mathbf 0,b\mathbf R$, as in Eq. {eq}`exx-ri-lvl-expansion` |
+| $\mathcal C^\mu_{ab}(\mathbf k)$ | Lattice Fourier transform of $C^\mu_{ab}(\mathbf R)$ with phase $e^{i\mathbf k\cdot\mathbf R}$ |
+| $L_{ab}$, $v_{ab}^{\rm loc}$ | Inverse Coulomb matrix and vector of three-center integrals in the local fit of orbital pair $ab$ |
+| $D^{ab}_\sigma(\mathbf R)$ | Coefficient of $\varphi_{a\mathbf 0}(\mathbf r)\varphi^*_{b\mathbf R}(\mathbf r')$ in the density matrix for spin $\sigma$ |
+
+## One- and two-electron matrix elements
+
+For two functions $f$ and $g$ of a single position, the overlap is
+$\langle f|g\rangle=\int f^*(\mathbf r)g(\mathbf r)\,d\mathbf r$.
+The integral operator $\hat v$ with kernel
+$v(\mathbf r,\mathbf r')=1/|\mathbf r-\mathbf r'|$ maps $g$ to
+its Coulomb potential. We write the Coulomb integral as
+
+$$
+(f|g)=\langle f|\hat v|g\rangle
+=\iint d\mathbf r\,d\mathbf r'\,
+f^*(\mathbf r)v(\mathbf r,\mathbf r')g(\mathbf r').
+$$
+
+For a one-electron state $\lvert a\rangle$, we have
+$\langle\mathbf r|a\rangle=\varphi_a(\mathbf r)$. The two-electron
+product state $\lvert ac\rangle$ has the wave function
+$\langle\mathbf r,\mathbf r'|ac\rangle
+=\varphi_a(\mathbf r)\varphi_c(\mathbf r')$.
+Here $\hat v$ multiplies the wave function by $v(\mathbf r,\mathbf r')$.
+When we write the electron repulsion integral (ERI) in parentheses,
+we group the orbitals at each coordinate, with the orbital from the
+bra first,
+
+$$
+\begin{aligned}
+\langle ac|\hat v|bd\rangle
+&=(ab|cd)=(\rho_{ba}|\rho_{cd})\\
+&=\iint d\mathbf r\,d\mathbf r'\,
+\varphi_a^*(\mathbf r)\varphi_b(\mathbf r)\,
+v(\mathbf r,\mathbf r')\,
+\varphi_c^*(\mathbf r')\varphi_d(\mathbf r').
+\end{aligned}
+$$
+
+For example, the direct and exchange integrals are
+$\langle ab|\hat v|ab\rangle=(aa|bb)$ and
+$\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
+
+## Band states and transitions
+
+| Symbol | Definition |
+| :--- | :--- |
+| $\psi_{n\mathbf k\sigma}$, $\epsilon_{n\mathbf k\sigma}$ | Bloch state and energy of band $n$ at $\mathbf k$ in spin channel $\sigma$. The spin index (also written $s$) is often implicit. |
+| $u_{n\mathbf k}$ | Cell-periodic part of a Bloch state |
+| $N_s$, $N_{\rm occ}$, $N_{\rm unocc}$ | Numbers of spin channels, occupied bands, and empty bands |
+| $E_F$, $e_n$ | Fermi energy and state energy relative to it, $e_n=\epsilon_n-E_F$ |
+| $f_{n\mathbf k\sigma}$ | Occupation per spin state, $0\le f_{n\mathbf k\sigma}\le 1$ |
+| $g_\sigma$ | Spin multiplicity, 1 for explicit spin channels and 2 for a single spin-degenerate channel |
+| $w_{\sigma n\mathbf k}$ | Weighted occupation $g_\sigma w_{\mathbf k}f_{n\mathbf k\sigma}$ |
+| $\Delta_{mn}(\mathbf k)$ | Vertical interband energy difference $\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$ at fixed $\mathbf k$ |
+| $\Delta$ | Energy of an occupied–empty transition, $\epsilon_{m,\mathbf k+\mathbf q}-\epsilon_{n\mathbf k}$ |
+| $v^\alpha_{mn}(\mathbf k)$ | Velocity matrix element $\langle\psi_{m\mathbf k}\vert v^\alpha\vert\psi_{n\mathbf k}\rangle$ along Cartesian direction $\alpha$ |
+| $D^\mu_{\sigma nm}(\mathbf k,\mathbf q)$ | Transition density coefficient for $\psi^*_{n\mathbf k\sigma}\psi_{m,\mathbf k+\mathbf q,\sigma}$ with the factor $1/N_k$ removed, as in Eq. {eq}`rpa-transition-density` |
+
+## Response and screened interaction
+
+| Symbol | Definition |
+| :--- | :--- |
+| $\tau$, $i\omega$ | Imaginary time and imaginary frequency |
+| $N_\omega$ | Number of imaginary frequencies |
+| $T_{jl}$ | Matrix element for the cosine transform from $\tau_l$ to $i\omega_j$, including both time branches |
+| $w_j^\omega$ | Weight at $\omega_j$ for integration over positive frequencies with measure $d\omega$ |
+| $G^0$, $G$ | Noninteracting Green's function of the reference system and interacting Green's function |
+| $g_{n\mathbf k\sigma}(\tau)$ | Imaginary-time contribution of state $(n,\mathbf k,\sigma)$ to $G^0$ in the band basis |
+| $G^0_{ab,\sigma}(\mathbf R,\tau)$ | NAO expansion coefficient of $G^0_\sigma$ for orbitals $a\mathbf 0$ and $b\mathbf R$, as in Eq. {eq}`rpa-green-nao` |
+| $\hat V_{\rm ee}$ | Many-electron Coulomb interaction operator $\sum_{i<j}v(\mathbf r_i,\mathbf r_j)$ |
+| $\chi_0$, $\chi^0$ | Independent-particle response |
+| $\chi_\lambda$ | Density response to an external potential with the Coulomb interaction scaled by $\lambda$ |
+| $\chi_{\lambda,\mu\nu}(\mathbf R,i\omega)$ | Expansion coefficient of $\chi_\lambda$ for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-lattice-fourier` |
+| $\Pi$, $\widetilde\Pi$ | $V\chi_0$ and its symmetrized form $V^{1/2}\chi_0 V^{1/2}$ |
+| $\chi_d$ | Contribution to $\chi_0$ from transitions within the chosen subspace in constrained RPA |
+| $V$, $V_{\mu\nu}(\mathbf q)$ | Bare Coulomb matrix and its elements in the auxiliary basis at momentum transfer $\mathbf q$ |
+| $V_{\rm t}$ | Truncated Coulomb matrix |
+| $\varepsilon$, $\tilde{\varepsilon}$ | Dielectric matrix $I-V\chi_0$ and its symmetrized form $I-V^{1/2}\chi_0 V^{1/2}$ |
+| $h$, $\mathbf w$, $\mathcal B$ | Head, lower wing, and body of the symmetrized dielectric matrix in the long-wavelength limit |
+| $\boldsymbol\xi_{mn}$ | Velocity matrix element $\mathbf v_{mn}$ divided by the vertical transition energy $\Delta_{mn}$ |
+| $u_\lambda$, $v_\lambda$ | Eigenvector and eigenvalue of the Coulomb matrix in the auxiliary basis |
+| $p$ | Product of a transition density coefficient and a velocity matrix element in the wing |
+| $A^\alpha_\mu$ | Dielectric wing before applying the Coulomb factor on the auxiliary index |
+| $W$, $W^{\rm c}$ | Screened Coulomb interaction and its induced part |
+| $W_r$ | Partially screened interaction obtained with the response $\chi_0-\chi_d$ |
+| $U$, $v$ | Matrix elements of $W_r$ and the bare Coulomb interaction in the model subspace |
+| $E_{\rm c}^{\rm RPA}$ | RPA correlation energy per unit cell |
+
+## Self-energy and analytic continuation
+
+| Symbol | Definition |
+| :--- | :--- |
+| $\Sigma^{\rm x}$, $\Sigma^{\rm c}$ | Exchange and correlation parts of the GW self-energy |
+| $v_{\rm xc}$, $E^{\rm QP}$ | Diagonal matrix element of the mean-field exchange-correlation potential and quasiparticle energy |
+| $\Delta\Sigma(E)$ | Difference between the real part of the diagonal self-energy at $E-E_F$ and $v_{\rm xc}$ |
+| $Z$ | Quasiparticle renormalization factor in the linearized GW equation |
+| $z_\ell$, $f_\ell$ | Imaginary-frequency node $i\omega_\ell$ and sample $f(z_\ell)$ of the function to be continued |
+| $s_r$, $w_r$ | Support point and weight in a barycentric rational function |
+| $R(z)$, $R'(z)$ | Rational approximation to the continued function and its derivative |
+| $L_{\ell r}$ | Loewner matrix element for sample $z_\ell$ and support point $s_r$ |
+| $P(u)$, $Q(u)$ | Numerator and denominator of the scaled rational function in ridge regression |
+| $\psi_n^{(0)}$, $\epsilon_n^{(t)}$ | Initial Kohn–Sham basis state and eigenvalue at iteration $t$ of QSGW |
+| $P_{nm}(z)$, $H_{nm}(E)$ | Continued correlation self-energy and its Hermitian part at real energy $E$, both in the initial Kohn–Sham basis |
+| $V^{c,A}_{nm}$, $V^{c,B}_{nm}$ | Static correlation potentials in QSGW modes A and B |
+| $H_{\rm eff}$, $\Delta V_{\rm H}$ | Effective QSGW Hamiltonian and change in the Hartree potential relative to the initial density |

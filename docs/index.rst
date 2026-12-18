@@ -54,7 +54,6 @@ LibRPA is :doc:`licensed <develop/licensing>` under LGPL-3.0.
    user_guide/runtime_parameters
    user_guide/driver_usage
    user_guide/api_usage
-   user_guide/analytic_continuation
    user_guide/cite
    Changelog <changelog>
 
@@ -74,6 +73,24 @@ LibRPA is :doc:`licensed <develop/licensing>` under LGPL-3.0.
    Build <examples/build/index>
    Driver <examples/driver/index>
    API <examples/api/index>
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Theory
+
+   theory/nao
+   theory/ri
+   Exact exchange <theory/exx>
+   Response function <theory/chi0>
+   theory/rpa
+   Screened interaction <theory/screened_interaction>
+   theory/gw
+   theory/analytic_continuation
+   theory/qsgw/staticization
+   theory/symmetry
+   theory/notation
+   theory/references
 
 .. toctree::
    :hidden:
