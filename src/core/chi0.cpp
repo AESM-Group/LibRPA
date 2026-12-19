@@ -1185,7 +1185,7 @@ void Chi0::build_chi0_q_space_time(const LibrpaParallelRouting routing,
                                                           blacs_ctxt_h, store_real_gamma);
     }
     else
-        build_chi0_q_space_time_local(routing, Cs, atpairs_ABF);
+        build_chi0_q_space_time(routing, Cs, atpairs_ABF);
 }
 
 #ifdef LIBRPA_USE_LIBRI
@@ -2631,8 +2631,8 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
 #endif
 }
 
-void Chi0::build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs_LRI &Cs,
-                                          const vector<atpair_t> &pairs)
+void Chi0::build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &Cs,
+                                   const vector<atpair_t> &pairs)
 {
     assert(!Cs.use_libri);
     const bool split_cells = routing == LIBRPA_ROUTING_RTAU;
