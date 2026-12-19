@@ -10,7 +10,9 @@
 #include "../io/global_io.h"
 #include "../math/utils_matrix_mpi.h"
 #include "symmetry_context.h"
+#include "symmetry_fft.h"
 #include "coulmat.h"
+#include "../math/spatial_fft.h"
 
 namespace librpa_int {
 
@@ -225,16 +227,6 @@ static std::set<std::pair<atom_t, atom_t>> build_symmetry_full_target_atom_pairs
     return target_atom_pairs;
 }
 
-static std::complex<double> build_ft_vq_phase(const PeriodicBoundaryData& pbc,
-                                              const Vector3_Order<double>& q_internal,
-                                              const Vector3_Order<int>& R)
-{
-    const auto q_frac = pbc.latvec * q_internal;
-    const double ang = -(q_frac * R) * TWO_PI;
-    return std::complex<double>(std::cos(ang), std::sin(ang))
-           / static_cast<double>(pbc.get_n_cells_bvk());
-}
-
 static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const MpiCommHandler& comm_h,
     const SymmetryContext& ctx,
@@ -244,7 +236,6 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const bool return_ordered_atom_pair)
 {
     atpair_R_mat_t blocks_by_R_real;
-    atpair_R_cplx_mat_t blocks_by_R_complex;
     const auto atom_nabf = build_atom_nabf_map(basis_abf);
     const auto abf_layouts = basis_abf.build_species_basis_layouts(ctx.atom_to_type);
     if (!symmetry_species_layouts_match_atom_counts(abf_layouts, ctx.atom_to_type, atom_nabf))
@@ -254,26 +245,10 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
 
     const auto target_atom_pairs =
         build_symmetry_full_target_atom_pairs(atom_nabf, return_ordered_atom_pair);
-    for (const auto& atom_pair : target_atom_pairs)
-    {
-        const int n_i = static_cast<int>(atom_nabf.at(atom_pair.first));
-        const int n_j = static_cast<int>(atom_nabf.at(atom_pair.second));
-        for (const auto& R : pbc.Rlist)
-        {
-            blocks_by_R_complex[atom_pair.first][atom_pair.second][R] =
-                std::make_shared<ComplexMatrix>(n_i, n_j);
-        }
-    }
-
-    const auto full_grid_member_targets =
-        build_symmetry_full_grid_kstar_member_kfrac_targets(ctx, pbc.kfrac_list);
-    const bool use_full_grid_member_targets =
-        full_grid_member_targets.size() == ctx.kstars.size();
+    SymmetryFFT restored(ctx, pbc, abf_layouts, atom_nabf, target_atom_pairs);
 
     for (const auto& star_mapping : ctx.kstar_grid_mapping)
     {
-        const auto& star = ctx.kstars.at(static_cast<std::size_t>(star_mapping.star_list_index));
-
         const auto q_ibz_internal = pbc.klist.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         auto blocks_ibz =
@@ -285,68 +260,13 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
         }
         blocks_ibz = librpa_int::symmetrize_symmetry_ibz_kspace_operator_blocks(
             ctx, abf_layouts, q_ibz_frac, blocks_ibz, atom_nabf, &target_atom_pairs);
-        if (star.members.size() != star_mapping.member_q_bz_keys.size())
-        {
-            throw std::runtime_error(
-                "Symmetry q-star mapping is inconsistent with the loaded full-q keys");
-        }
-
-        for (std::size_t imember = 0; imember < star.members.size(); ++imember)
-        {
-            const auto& member = star.members[imember];
-            const Vector3_Order<double> raw_q_bz_target_frac =
-                use_full_grid_member_targets
-                    ? full_grid_member_targets[static_cast<std::size_t>(
-                          star_mapping.star_list_index)][imember]
-                    : Vector3_Order<double>{pbc.latvec * star_mapping.member_q_bz_keys[imember]};
-            const Vector3_Order<double> q_bz_target_frac =
-                restrict_fractional_coordinate(raw_q_bz_target_frac);
-            librpa_int::symmetry_atom_block_matrix_map_t rotated_blocks;
-            try
-            {
-                rotated_blocks = librpa_int::rotate_symmetry_kspace_operator_blocks(
-                    ctx, abf_layouts, member, blocks_ibz, atom_nabf, star.k_ibz,
-                    member.time_reversal, &target_atom_pairs, &q_bz_target_frac);
-            }
-            catch (const std::exception& ex)
-            {
-                std::ostringstream oss;
-                oss << "Symmetry full-sector V(q)->V(R) accumulation failed for star="
-                    << star.star_index << ", member=" << imember
-                    << ", spatial_isym=" << member.spatial_isym
-                    << ", time_reversal=" << (member.time_reversal ? "true" : "false") << ": "
-                    << ex.what();
-                throw std::runtime_error(oss.str());
-            }
-
-            const Vector3_Order<double> q_internal{q_bz_target_frac * pbc.G};
-            for (const auto& atom_i_pair : rotated_blocks)
-            {
-                for (const auto& atom_j_pair : atom_i_pair.second)
-                {
-                    for (const auto& R : pbc.Rlist)
-                    {
-                        const auto phase = build_ft_vq_phase(pbc, q_internal, R);
-                        *blocks_by_R_complex.at(atom_i_pair.first).at(atom_j_pair.first).at(R) +=
-                            atom_j_pair.second * phase;
-                    }
-                }
-            }
-        }
+        restored.append(star_mapping, std::move(blocks_ibz));
     }
-
-    for (const auto& atom_i_pair : blocks_by_R_complex)
-    {
-        for (const auto& atom_j_pair : atom_i_pair.second)
-        {
-            for (const auto& R_block : atom_j_pair.second)
-            {
-                blocks_by_R_real[atom_i_pair.first][atom_j_pair.first][R_block.first] =
-                    std::make_shared<matrix>(R_block.second->real());
-            }
-        }
-    }
-
+    restored.transform(pbc.Rlist,
+        [&](atom_t i, atom_t j, const Vector3_Order<int> &r, const ComplexMatrix &block) {
+            blocks_by_R_real[i][j][r] = std::make_shared<matrix>(block.real());
+        });
+    global::ofs_myid << "FFT Coulomb q->R blocks: " << target_atom_pairs.size() << '\n';
     return blocks_by_R_real;
 }
 
@@ -377,6 +297,73 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
            && !ctx.rspace_operations.empty();
 }
 
+static std::size_t fft_coulomb_blocks(const AtomicBasis &basis, const atpair_k_cplx_mat_t &vq,
+                                      const PeriodicBoundaryData &pbc, bool ordered,
+                                      atpair_R_mat_t &vr)
+{
+    if (vq.empty()) return 0;
+    std::vector<Vector3_Order<double>> qs;
+    for (const std::pair<const Vector3_Order<double>, std::vector<Vector3_Order<double>>> &q_entry : pbc.map_irk_ks)
+        qs.insert(qs.end(), q_entry.second.begin(), q_entry.second.end());
+    SpatialFFT fft(SpatialFFT::Kind::q_to_r, pbc.period_array, pbc.latvec, qs);
+    // Gather both R and -R from the same transform. On a shifted mesh
+    // the phase at -R can differ from that at its periodic image.
+    std::vector<Vector3_Order<int>> both = pbc.Rlist;
+    for (const Vector3_Order<int> &r : pbc.Rlist) both.push_back(-r);
+    std::size_t transformed = 0;
+    std::vector<SpatialFFT::QSource> src;
+    std::vector<double *> dst;
+    for (const std::pair<const atom_t, std::unordered_map<atom_t, std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>>> &i_entry : vq)
+        for (const std::pair<const atom_t, std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>> &j_entry : i_entry.second)
+        {
+            const atom_t i = i_entry.first;
+            const atom_t j = j_entry.first;
+            const std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>> &blocks = j_entry.second;
+            const int ni = basis[i], nj = basis[j];
+            for (const std::pair<const Vector3_Order<double>, std::shared_ptr<ComplexMatrix>> &q_entry : blocks)
+            {
+                const Vector3_Order<double> &q = q_entry.first;
+                const std::shared_ptr<ComplexMatrix> &v = q_entry.second;
+                if (!pbc.map_irk_ks.count(q) || !v || v->nr != ni || v->nc != nj)
+                    throw std::invalid_argument("Invalid EXX Coulomb q block");
+            }
+            src.clear();
+            for (const std::pair<const Vector3_Order<double>, std::vector<Vector3_Order<double>>> &q_entry : pbc.map_irk_ks)
+            {
+                const Vector3_Order<double> &q = q_entry.first;
+                const std::vector<Vector3_Order<double>> &members = q_entry.second;
+                const std::map<Vector3_Order<double>, std::shared_ptr<ComplexMatrix>>::const_iterator it = blocks.find(q);
+                const std::complex<double> *vdata = it == blocks.end() ? nullptr : it->second->c;
+                for (const Vector3_Order<double> &member : members)
+                    src.push_back({vdata, !(member == q)});
+            }
+            std::map<Vector3_Order<int>, std::shared_ptr<matrix>> &forward = vr[i][j];
+            dst.clear();
+            for (const Vector3_Order<int> &r : pbc.Rlist)
+            {
+                std::shared_ptr<matrix> &block = forward[r];
+                block = std::make_shared<matrix>(ni, nj, false);
+                dst.push_back(block->c);
+            }
+            const bool mirror = ordered && i != j && (!vq.count(j) || !vq.at(j).count(i));
+            if (mirror)
+                for (const Vector3_Order<int> &r : pbc.Rlist)
+                {
+                    std::shared_ptr<matrix> &block = vr[j][i][r];
+                    block = std::make_shared<matrix>(ni, nj, false);
+                    dst.push_back(block->c);
+                }
+            const std::size_t elements = std::size_t(ni) * nj;
+            fft.q_to_r_real(mirror ? both : pbc.Rlist, src, dst, elements);
+            // Re FT[V(q)^H](R) = Re FT[V(q)](-R)^T.
+            if (mirror)
+                for (std::pair<const Vector3_Order<int>, std::shared_ptr<matrix>> &entry : vr[j][i])
+                    *entry.second = transpose(*entry.second);
+            if (elements) ++transformed;
+        }
+    return transformed;
+}
+
 atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
                      const AtomicBasis &basis_abf,
                      const SymmetryContext &symmetry_context,
@@ -389,121 +376,22 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
     atpair_R_mat_t coulmat_R;
     if (result_is_replicated) *result_is_replicated = false;
 
-    const auto &Rlist = pbc.Rlist;
-    const auto &latvec = pbc.latvec;
-    const auto &map_irk_ks = pbc.map_irk_ks;
-    const auto n_k_points = pbc.get_n_cells_bvk();
-
     if (use_symmetry_context
         && can_use_symmetry_qstar_ft_vq(
             symmetry_context, basis_abf, coulmat_k, pbc, comm_h))
     {
         global::lib_printf_root(
-            "EXX symmetry accumulates full-sector `V(R)` directly from IBZ q-stars\n");
+            "EXX symmetry restores IBZ q-stars before the V(q) to V(R) FFT\n");
         if (result_is_replicated) *result_is_replicated = true;
         return accumulate_symmetry_abf_full_sector_vr(
             comm_h, symmetry_context, basis_abf, coulmat_k, pbc,
             return_ordered_atom_pair);
     }
 
-    for (auto R: Rlist)
-    {
-        auto iteR = std::find(Rlist.cbegin(), Rlist.cend(), R);
-        auto iR = std::distance(Rlist.cbegin(), iteR);
-        for (const auto &Mu_NuqV: coulmat_k)
-        {
-            const auto Mu = Mu_NuqV.first;
-            const int n_mu = basis_abf[Mu];
-            for (const auto &Nu_qV: Mu_NuqV.second)
-            {
-                const auto Nu = Nu_qV.first;
-                const int n_nu = basis_abf[Nu];
-                coulmat_R[Mu][Nu][R] = std::make_shared<matrix>();
-                // a temporary complex matrix to save the transformed matrix
-                ComplexMatrix VR_cplx(n_mu, n_nu);
-                for (const auto &q_V: Nu_qV.second)
-                {
-                    auto q = q_V.first;
-                    for (auto q_bz: map_irk_ks.at(q))
-                    {
-                        double ang = - q_bz * (R * latvec) * TWO_PI;
-                        complex<double> kphase = complex<double>(cos(ang), sin(ang)) / double(n_k_points);
-                        // FIXME: currently support inverse symmetry only
-                        if (q_bz == q)
-                        {
-                            // cout << "Direct:  " << q_bz << " => " << q << ", phase = " << kphase << endl;
-                            VR_cplx += (*q_V.second) * kphase;
-                        }
-                        else
-                        {
-                            // cout << "Inverse: " << q_bz << " => " << q << ", phase = " << kphase << endl;
-                            VR_cplx += conj(*q_V.second) * kphase;
-                        }
-                    }
-                    // minyez debug: check hermicity of Vq
-                    // if (iR == 0)
-                    // {
-                    //     int iq = std::distance(klist.begin(), std::find(klist.begin(), klist.end(), q));
-                    //     sprintf(fn, "Vq_Mu_%zu_Nu_%zu_iq_%d.mtx", Mu, Nu, iq);
-                    //     print_complex_matrix_mm(*q_V.second, fn);
-                    // }
-                    // end minyez debug
-                }
-                *coulmat_R[Mu][Nu][R] = VR_cplx.real();
-                // debug print
-                // sprintf(fn, "VR_cplx_Mu_%zu_Nu_%zu_iR_%zu.mtx", Mu, Nu, iR);
-                // print_complex_matrix_mm(VR_cplx, fn);
-                // sprintf(fn, "VR_Mu_%zu_Nu_%zu_iR_%zu.mtx", Mu, Nu, iR);
-                // print_matrix_mm(*coulmat_R[Mu][Nu][R], fn);
-
-                // when ordered atom pair is requested, check whether it is available in the original map
-                if (return_ordered_atom_pair && Mu != Nu && (coulmat_k.count(Nu) == 0 || coulmat_k.at(Nu).count(Mu) == 0))
-                {
-                    coulmat_R[Nu][Mu][R] = std::make_shared<matrix>();
-                    ComplexMatrix VR_cplx(n_nu, n_mu);
-                    for (const auto &q_V: Nu_qV.second)
-                    {
-                        auto q = q_V.first;
-                        for (auto q_bz: map_irk_ks.at(q))
-                        {
-                            double ang = - q_bz * (R * latvec) * TWO_PI;
-                            complex<double> kphase = complex<double>(cos(ang), sin(ang)) / double(n_k_points);
-                            if (q_bz == q)
-                            {
-                                VR_cplx += transpose(*q_V.second, true) * kphase;
-                            }
-                            else
-                            {
-                                VR_cplx += transpose(*q_V.second, false) * kphase;
-                            }
-                        }
-                    }
-                    *coulmat_R[Nu][Mu][R] = VR_cplx.real();
-                }
-            }
-        }
-    }
-    // myz debug: check the imaginary part of the coulomb matrix
-    // char fn[80];
-    /* for (const auto & Mu_NuRV: VR) */
-    /* { */
-    /*     auto Mu = Mu_NuRV.first; */
-    /*     const int n_mu = atom_mu[Mu]; */
-    /*     for (const auto & Nu_RV: Mu_NuRV.second) */
-    /*     { */
-    /*         auto Nu = Nu_RV.first; */
-    /*         const int n_nu = atom_mu[Nu]; */
-    /*         for (const auto & R_V: Nu_RV.second) */
-    /*         { */
-    /*             auto R = R_V.first; */
-    /*             auto &V = R_V.second; */
-    /*             auto iteR = std::find(Rlist.cbegin(), Rlist.cend(), R); */
-    /*             auto iR = std::distance(Rlist.cbegin(), iteR); */
-    /*             sprintf(fn, "VR_Mu_%zu_Nu_%zu_iR_%zu.mtx", Mu, Nu, iR); */
-    /*             print_complex_matrix_mm(*V, fn); */
-    /*         } */
-    /*     } */
-    /* } */
+    const std::size_t transformed =
+        fft_coulomb_blocks(basis_abf, coulmat_k, pbc, return_ordered_atom_pair, coulmat_R);
+    if (transformed)
+        global::ofs_myid << "FFT Coulomb q->R blocks: " << transformed << '\n';
     return coulmat_R;
 }
 

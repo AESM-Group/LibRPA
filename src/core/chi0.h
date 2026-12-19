@@ -85,11 +85,8 @@ private:
                                  std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
                                  const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma);
 
-    // NOTE: the following three methods could be converted to static functions in chi0.cpp
-    void build_chi0_q_space_time_atom_pair_routing(const Cs_LRI &Cs,
-                                                   const std::vector<atpair_t> &atpairs_ABF);
-    void build_chi0_q_space_time_R_tau_routing(const Cs_LRI &Cs,
-                                               const std::vector<atpair_t> &atpairs_ABF);
+    void build_chi0_q_space_time_local(LibrpaParallelRouting routing, const Cs_LRI &Cs,
+                                       const std::vector<atpair_t> &pairs);
     template <typename Tdata>
     void build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                                                const std::vector<atpair_t> &atpairs_ABF,

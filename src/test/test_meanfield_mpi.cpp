@@ -204,7 +204,7 @@ static void get_BCC_He_k222_light_min_2p_aims_ref(int &nk, int &nb, std::vector<
     }, MAJOR::ROW);
 }
 
-static void test_dmat_cplx_Rs_kblacs_para_full_wfc()
+static void test_dmat_cplx_Rs_kblacs_para_full_wfc(bool full_mesh = false)
 {
     if (size_global < 2 || size_global % 2 != 0) return;
 
@@ -245,7 +245,8 @@ static void test_dmat_cplx_Rs_kblacs_para_full_wfc()
     set_common_mf_data(mf_ref);
     for (int ik = 0; ik != nk; ++ik) set_wfc(mf_ref, ik);
 
-    KPointBlacsProcessShape shape(2, size_global / 2, false);
+    const int groups = full_mesh ? 1 : 2;
+    KPointBlacsProcessShape shape(groups, size_global / groups, false);
     KPointBlacsParallelContext context(shape, mpi_comm_global_h.comm, nk);
     const auto desc_wfc = make_permanent_wfc_desc(context, nao, nb);
     const auto desc_wfc_full = context.create_array_desc(nao, nb, nao, nb);
@@ -262,6 +263,7 @@ static void test_dmat_cplx_Rs_kblacs_para_full_wfc()
         mf, context, desc_wfc_full, desc_wfc, "test density matrix");
 
     const std::vector<Vector3_Order<int>> Rs =
+        full_mesh ? construct_R_grid({2, 2, 2}) :
         context.comm_kpoint_h.myid == 0
             ? std::vector<Vector3_Order<int>>{{-1, 0, 0}, {0, 0, 0}}
             : std::vector<Vector3_Order<int>>{{1, 0, 0}};
@@ -287,7 +289,7 @@ static void test_dmat_cplx_Rs_kblacs_para_full_wfc()
     }
 }
 
-static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false)
+static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, bool full_mesh = false)
 {
     if (size_global < 2 || size_global % 2 != 0) return;
 
@@ -328,7 +330,8 @@ static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false)
     set_common_mf_data(mf_ref);
     for (int ik = 0; ik != nk; ++ik) set_wfc(mf_ref, ik);
 
-    KPointBlacsProcessShape shape(2, size_global / 2, false);
+    const int groups = full_mesh ? 1 : 2;
+    KPointBlacsProcessShape shape(groups, size_global / groups, false);
     KPointBlacsParallelContext context(shape, mpi_comm_global_h.comm, nk);
     const auto desc_wfc = make_permanent_wfc_desc(context, nao, nb);
     const auto desc_wfc_full = context.create_array_desc(nao, nb, nao, nb);
@@ -345,6 +348,7 @@ static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false)
         mf, context, desc_wfc_full, desc_wfc, "test Green function");
 
     const std::vector<Vector3_Order<int>> Rs =
+        full_mesh ? construct_R_grid({2, 2, 2}) :
         context.comm_kpoint_h.myid == 0
             ? std::vector<Vector3_Order<int>>{{-1, 0, 0}, {0, 0, 0}}
             : std::vector<Vector3_Order<int>>{{1, 0, 0}};
@@ -1243,6 +1247,8 @@ int main (int argc, char *argv[])
     // Fictious examples
     test_dmat_cplx_Rs_kpara(3, 8, 2);
     test_dmat_cplx_Rs_kpara(15, 4, 2);
+    test_dmat_cplx_Rs_kpara(512, 8, 2);
+    test_gf_cplx_Rs_kpara(512, 8, 2, 1.0, -0.5);
     test_gf_cplx_Rs_kpara(3, 7, 2, 1.0, 1.0);
     test_gf_cplx_Rs_kpara(15, 3, 2, 0.5, -1.0);
     test_gf_cplx_Rs_kpara(3, 7, 2, 1.0, -1.0, 1);
@@ -1253,6 +1259,8 @@ int main (int argc, char *argv[])
     // Actual examples
     test_dmat_cplx_Rs_kpara();
     test_dmat_cplx_Rs_kblacs_para_full_wfc();
+    test_dmat_cplx_Rs_kblacs_para_full_wfc(true);
+    test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(true, true);
     test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc();
     test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(true);
     test_dm_gf_kblacs_para_redistributed_full_wfc();

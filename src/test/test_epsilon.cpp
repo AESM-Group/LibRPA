@@ -24,6 +24,7 @@
 #include "../mpi/base_mpi.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
 
@@ -318,6 +319,103 @@ void assert_wq_rspace_maps_close(
     }
 }
 
+// One Bloch phase gives a delta at R = -1. A wrong sign moves the peak
+// to +1 and a missing normalization changes its height by a factor of three.
+void test_wc_fourier_single_mode()
+{
+    const PeriodicBoundaryData pbc = make_wq_full_pbc();
+    const MpiCommHandler &comm = global::mpi_comm_global_h;
+    const AtomicBasis basis(std::vector<std::size_t>{2, 19});
+    std::map<double, std::map<Vector3_Order<double>, Matz>> dense;
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old pairs;
+    for (const Vector3_Order<double> &q : pbc.klist)
+    {
+        Matz row(2, 19, MAJOR::ROW), col(2, 19, MAJOR::COL);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+                row(i, j) = col(i, j) =
+                    std::complex<double>(i + 1, j - 3) * std::polar(1., -TWO_PI * q.x);
+        pairs[0][1][q] = std::move(row);
+        dense[0.5][q] = std::move(col);
+    }
+    FFTTestLog log;
+    const std::map<double, std::map<Vector3_Order<int>, Matz>> wr =
+        FT_Wc_freq_q(comm, dense, pbc, false);
+    const atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old shared =
+        FT_Wc_q2R(comm, basis, SymmetryContext{}, pairs, TFGrids{}, pbc,
+                  pbc.Rlist, false, "", false);
+    for (const Vector3_Order<double> &q : pbc.klist)
+    {
+        const std::complex<double> expected =
+            std::complex<double>(1, -3) * std::polar(1., -TWO_PI * q.x);
+        assert_complex_close(pairs.at(0).at(1).at(q)(0, 0), expected, 1.e-12);
+        assert_complex_close(dense.at(0.5).at(q)(0, 0), expected, 1.e-12);
+    }
+
+    // A weak reference observes reuse without making the tile shared.
+    std::vector<std::weak_ptr<std::valarray<cplxdb>>> original;
+    for (const std::pair<const Vector3_Order<double>, Matz> &q_entry : pairs.at(0).at(1))
+        original.push_back(q_entry.second.sptr());
+    const atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old atom =
+        FT_Wc_q2R(comm, basis, SymmetryContext{}, std::move(pairs), TFGrids{},
+                  pbc, pbc.Rlist, false, "", false);
+    log.check_fft("FFT dense Wc q->R batches: ");
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
+    for (std::size_t i = 0; i < original.size(); ++i)
+        assert(original[i].lock() == atom.at(0).at(1).at(pbc.Rlist[i]).sptr());
+    for (const Vector3_Order<int> &r : pbc.Rlist)
+    {
+        const Matz &x = wr.at(0.5).at(r);
+        const Matz &y = atom.at(0).at(1).at(r);
+        assert(x.major() == MAJOR::COL && y.major() == MAJOR::ROW);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+            {
+                const std::complex<double> expected =
+                    (r.x + 1) % 3 == 0 ? std::complex<double>(i + 1, j - 3)
+                                       : std::complex<double>{};
+                assert_complex_close(x(i, j), expected, 1.e-12);
+                assert_complex_close(y(i, j), expected, 1.e-12);
+                assert_complex_close(shared.at(0).at(1).at(r)(i, j), expected, 1.e-12);
+            }
+    }
+
+    // Translated representatives must give the same periodic FFT output.
+    PeriodicBoundaryData translated = pbc;
+    for (Vector3_Order<int> &r : translated.Rlist) r.x += 6;
+    FFTTestLog periodic;
+    const std::map<double, std::map<Vector3_Order<int>, Matz>> shifted =
+        FT_Wc_freq_q(comm, dense, translated, true);
+    assert(dense.empty());
+    periodic.check_fft("FFT dense Wc q->R batches: ");
+    for (const Vector3_Order<int> &r : translated.Rlist)
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 19; ++j)
+                assert_complex_close(shifted.at(0.5).at(r)(i, j),
+                                     wr.at(0.5).at({r.x - 6, r.y, r.z})(i, j), 1.e-12);
+}
+
+void test_wc_time_reversal_fft()
+{
+    const PeriodicBoundaryData pbc = make_wq_reduced_pbc();
+    const AtomicBasis basis(std::vector<std::size_t>{1});
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old input;
+    const cplxdb z{0.25, 0.75};
+    add_scalar_wq_block(input, 0, 0, pbc.klist.at(0), {1., 0.});
+    add_scalar_wq_block(input, 0, 0, pbc.klist.at(1), z);
+    FFTTestLog log;
+    const atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old wr =
+        FT_Wc_q2R(global::mpi_comm_global_h, basis, {}, std::move(input),
+                  TFGrids{}, pbc, pbc.Rlist, false, "", false);
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
+    for (const Vector3_Order<int> &r : pbc.Rlist)
+    {
+        const cplxdb phase = std::polar(1., -TWO_PI * r.x / 3.);
+        const double expected = (1. + 2. * (z * phase).real()) / 3.;
+        assert_complex_close(wr.at(0).at(0).at(r)(0, 0), expected, 1.e-12);
+    }
+}
+
 void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
 {
     const auto pbc_full = make_wq_full_pbc();
@@ -368,10 +466,12 @@ void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
     const auto expected = librpa_int::FT_Wc_q2R(
         librpa_int::global::mpi_comm_global_h, basis_abf, no_symmetry, wq_full,
         dummy_tfg, pbc_full, pbc_full.Rlist, false, "", false);
+    FFTTestLog log;
     const auto actual = librpa_int::FT_Wc_q2R(
         librpa_int::global::mpi_comm_global_h, basis_abf, ctx, wq_sym,
         dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
 
+    log.check_fft("FFT atom-pair Wc q->R blocks: ");
     assert_wq_rspace_maps_close(actual, expected);
 }
 
@@ -465,6 +565,53 @@ void test_wq_to_wr_antiunitary_member_conjugates()
         dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
 
     assert_wq_rspace_maps_close(actual, expected);
+}
+
+// Inversion swaps the two diagonal blocks, which can live on different
+// ranks. The reversed off-diagonal comes from the conjugate upper block.
+void test_symmetry_wr_distributed_pairs_partial_cells()
+{
+    const PeriodicBoundaryData pbc = make_wq_reduced_pbc();
+    const SymmetryContext ctx = make_two_atom_inversion_context(pbc);
+    const MpiCommHandler& comm = global::mpi_comm_global_h;
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+    const std::vector<Vector3_Order<int>> cells{{1, 0, 0}, {-1, 0, 0}};
+    const std::vector<atpair_t> pairs{{0, 0}, {1, 1}, {0, 1}};
+    const std::vector<cplxdb> gamma{1.5, 1.5, 0.4};
+    const std::vector<cplxdb> plus{2.1, 1.4, {-0.7, 0.5}};
+    const std::vector<cplxdb> minus{1.4, 2.1, {-0.7, -0.5}};
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old inputs;
+    for (std::size_t p = global::myid_global; p < pairs.size(); p += comm.nprocs)
+    {
+        const atom_t i = pairs[p].first;
+        const atom_t j = pairs[p].second;
+        add_scalar_wq_block(inputs, i, j, pbc.klist[0], gamma[p]);
+        add_scalar_wq_block(inputs, i, j, pbc.klist[1], plus[p]);
+    }
+    const atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old result =
+        FT_Wc_q2R(comm, basis, ctx, inputs, TFGrids{}, pbc, cells, false, "", true);
+    assert(result.size() == inputs.size());
+    for (std::size_t p = 0; p < pairs.size(); ++p)
+    {
+        const atom_t i = pairs[p].first;
+        const atom_t j = pairs[p].second;
+        if (p % comm.nprocs != static_cast<std::size_t>(global::myid_global))
+        {
+            assert(!result.count(i) || !result.at(i).count(j));
+            continue;
+        }
+        const std::map<Vector3_Order<int>, Matz>& blocks = result.at(i).at(j);
+        assert(blocks.size() == cells.size());
+        assert(inputs.at(i).at(j).at(pbc.klist[1])(0, 0) == plus[p]);
+        for (const Vector3_Order<int>& r : cells)
+        {
+            const cplxdb phase = std::polar(1., -TWO_PI * r.x / 3.);
+            const cplxdb expected =
+                (gamma[p] + phase * plus[p] + std::conj(phase) * minus[p]) / 3.;
+            assert(std::abs(blocks.at(r)(0, 0) - expected) < 1e-12);
+        }
+    }
 }
 
 void test_wq_to_wr_symmetry_collective_handles_empty_local_rank()
@@ -1832,8 +1979,11 @@ int main(int argc, char *argv[])
         test_gamma_s_head_vector(blacs_h);
         test_head_only_trace_logdet_can_use_reduced_response(blacs_h);
         test_trace_logdet_accounts_for_complex_row_pivot(blacs_h);
+        test_wc_fourier_single_mode();
+        test_wc_time_reversal_fft();
         test_wq_to_wr_symmetry_reduced_q_matches_full_bz();
         test_wq_to_wr_antiunitary_member_conjugates();
+        test_symmetry_wr_distributed_pairs_partial_cells();
         test_wq_to_wr_symmetry_collective_handles_empty_local_rank();
         test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(blacs_h);
 #ifdef LIBRPA_USE_DDLA

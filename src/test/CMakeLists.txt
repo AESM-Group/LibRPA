@@ -38,6 +38,8 @@ endmacro()
 
 # add serial tests
 config_test(test_la_connector_single_rank 1)
+config_test(test_spatial_fft 1)
+set_tests_properties(test_spatial_fft PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OMP_MAX_ACTIVE_LEVELS=1")
 config_test(test_wc_cholesky 4)
 add_test(NAME test_wc_cholesky_serial COMMAND $<TARGET_FILE:test_wc_cholesky>)
 if(IntelMKL_FOUND)

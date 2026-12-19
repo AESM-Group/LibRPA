@@ -1,3 +1,4 @@
+#include "../math/spatial_fft.h"
 #include "meanfield.h"
 
 #include <algorithm>
@@ -1075,28 +1076,62 @@ ComplexMatrix MeanField::get_dmat_cplx_R(int ispin, int ispinor_bra, int ispinor
     return dmat_cplx;
 }
 
+// Occupations already include the k weight. Reuse the output matrices as
+// input storage only when every k block fits without aliasing another block.
+template <class Build>
+static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
+    int nk, const std::vector<Vector3_Order<double>> &ks,
+    const std::vector<Vector3_Order<int>> &rs, Build build)
+{
+    std::map<Vector3_Order<int>, ComplexMatrix> result;
+    if (rs.empty()) return result;
+    for (const Vector3_Order<int> &r : rs) result.try_emplace(r);
+    if (result.size() == ks.size() && ks.size() == static_cast<std::size_t>(nk) && nk > 1)
+    {
+        if (const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(ks))
+        {
+            std::vector<Vector3_Order<int>> cells;
+            std::vector<SpatialFFT::QSource> src;
+            std::vector<cplxdb *> dst;
+            int ik = 0;
+            for (std::pair<const Vector3_Order<int>, ComplexMatrix> &entry : result)
+            {
+                const Vector3_Order<int> &r = entry.first;
+                ComplexMatrix &block = entry.second;
+                block = build(ik++);
+                cells.push_back(r);
+                src.push_back({block.c, false});
+                dst.push_back(block.c);
+            }
+            SpatialFFT fft(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, ks);
+            fft.q_to_r(cells, src, dst, result.begin()->second.size, nk);
+            return result;
+        }
+    }
+
+    // Stream k blocks for local R subsets and nonuniform sampling.
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        const ComplexMatrix block = build(ik);
+        for (std::pair<const Vector3_Order<int>, ComplexMatrix> &entry : result)
+        {
+            const Vector3_Order<int> &r = entry.first;
+            ComplexMatrix &out = entry.second;
+            if (!ik) out.create(block.nr, block.nc);
+            out += std::polar(1., -TWO_PI * (ks[ik] * r)) * block;
+        }
+    }
+    return result;
+}
+
 std::map<Vector3_Order<int>, ComplexMatrix> MeanField::get_dmat_cplx_Rs(
     int ispin, int ispinor_bra, int ispinor_ket,
     const std::vector<Vector3_Order<double>> &kfrac_list,
     const std::vector<Vector3_Order<int>> &Rs) const
 {
-    std::map<Vector3_Order<int>, ComplexMatrix> dmat_cplx_all;
-    if (Rs.size() == 0) return dmat_cplx_all;
-    for (const auto &R: Rs)
-    {
-        dmat_cplx_all[R] = ComplexMatrix(this->n_aos, this->n_aos);
-    }
-    for (int ik = 0; ik != this->n_kpoints; ik++)
-    {
-        const auto &kmat = this->get_dmat_cplx(ispin, ispinor_bra, ispinor_ket, ik);
-        for (auto &[R, rmat]: dmat_cplx_all)
-        {
-            auto ang = - (kfrac_list[ik] * R) * TWO_PI;
-            complex<double> kphase = complex<double>(cos(ang), sin(ang));
-            rmat += kphase * kmat;
-        }
-    }
-    return dmat_cplx_all;
+    return transform_mean_field(n_kpoints, kfrac_list, Rs, [&](int ik) {
+        return get_dmat_cplx(ispin, ispinor_bra, ispinor_ket, ik);
+    });
 }
 
 ComplexMatrix MeanField::get_gf_cplx_imagtime(int ispin, int ispinor_bra, int ispinor_ket, int ikpt, double tau,
@@ -1151,68 +1186,10 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> MeanField::get_gf_
         throw LIBRPA_RUNTIME_ERROR("Green's-function band mask has inconsistent size");
 
     std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf_tau_R;
-    const double scale_spin = 0.5 * n_spins * n_spinor;
-    // NOTE: occupation must be copied here, not reference
-    auto wg_empty = wg[ispin];
-    // cout << "In get_gf_cplx_imagtimes_Rs ispin " << ispin << endl << wg_empty << endl;
-    for (size_t i = 0; i != wg_empty.size; i++)
-    {
-        wg_empty.c[i] = 1.0 / n_kpoints - wg_empty.c[i] * scale_spin;
-        if (wg_empty.c[i] < 0) wg_empty.c[i] = 0;
-        // printf("%d %f\n", i, wg_empty.c[i]);
-    }
-    // cout << "wg_empty " << wg_empty << endl;
-    const auto wg_occ = wg[ispin] * scale_spin;
-    // cout << "wg_occ " << wg_occ << endl;
-    for (const auto &tau : imagtimes)
-    {
-        gf_tau_R[tau] = {};
-        // cout << "tau " << tau << endl;
-        // Empty local R, cycle after initialize the tau container
-        if (Rs.size() == 0) continue;
-        const auto &prefac_occ = tau > 0 ? wg_empty : wg_occ;
-        // cout << "prefac_occ " << prefac_occ << endl;
-        const auto scale = -tau * (eskb[ispin] - efermi);
-        for (size_t ie = 0; ie != scale.size; ie++)
-        {
-            if (scale.c[ie] > 0) scale.c[ie] = 0;
-            scale.c[ie] = std::exp(scale.c[ie]) * prefac_occ.c[ie];
-        }
-        // ofs_myid cout << "tau " << tau << endl << scale << endl;
-        for (int ik = 0; ik != n_kpoints; ik++)
-        {
-            const auto wfc_ket = find_wfc(ispin, ispinor_ket, ik);
-            if (wfc_ket == nullptr)
-                throw LIBRPA_RUNTIME_ERROR("wfc of ispinor_ket not found");
-            auto scaled_wfc_conj = conj(*wfc_ket);
-            for (int ib = 0; ib != n_states; ib++)
-            {
-                const auto scale_ib = !band_mask.empty() && !band_mask[ib] ? 0.0 : scale(ik, ib);
-                LapackConnector::scal(n_aos, scale_ib, scaled_wfc_conj.c + n_aos * ib, 1);
-            }
-            const auto wfc_bra = find_wfc(ispin, ispinor_bra, ik);
-            if (wfc_bra == nullptr)
-                throw LIBRPA_RUNTIME_ERROR("wfc of ispinor_bra not found");
-            const auto gf_k = transpose(*wfc_bra, false) * scaled_wfc_conj;
-            for (const auto &R : Rs)
-            {
-                double ang = -kfrac_list[ik] * R * TWO_PI;
-                auto kphase = std::complex<double>(cos(ang), sin(ang));
-                auto phase = kphase * (tau > 0 ? 1.0 : -1.0);
-                if (gf_tau_R.count(tau) == 0 || gf_tau_R.at(tau).count(R) == 0)
-                {
-                    gf_tau_R[tau][R].create(n_aos, n_aos);
-                }
-                gf_tau_R[tau][R] += gf_k * phase;
-            }
-        }
-        // zmy debug, print
-        // for (const auto &R: Rs)
-        // {
-        //     cout << "tau " << tau << " R " << R << endl;
-        //     print_complex_matrix("", gf_tau_R[tau][R]);
-        // }
-    }
+    for (const double tau : imagtimes)
+        gf_tau_R[tau] = transform_mean_field(n_kpoints, kfrac_list, Rs, [&](int ik) {
+            return get_gf_cplx_imagtime(ispin, ispinor_bra, ispinor_ket, ik, tau, band_mask);
+        });
     return gf_tau_R;
 }
 
