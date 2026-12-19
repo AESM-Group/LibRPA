@@ -54,12 +54,11 @@ void test_BCC_He_gamma_minimal_basis_aims()
     assert(fequal(dmat_gamma(0, 4), {-1.549199411968699e-01, 0}, thres));
     assert(fequal(dmat_gamma(4, 4), { 0.962374022009208e+00, 0}, thres));
 
-    // test Green's function G(i \tau). approaches to (minus) density matrix for \tau -> 0^-
+    // G(0^-) is the one-particle density matrix.
     const auto gf_gamma = mf.get_gf_cplx_imagtime(0, 0, 0, 0, -1e-12);
-    assert(fequal(gf_gamma(0, 0), {-0.962374022009208e-00, 0}, thres));
-    assert(fequal(gf_gamma(4, 0), { 1.549199411968699e-01, 0}, thres));
-    assert(fequal(gf_gamma(0, 4), { 1.549199411968699e-01, 0}, thres));
-    assert(fequal(gf_gamma(4, 4), {-0.962374022009208e+00, 0}, thres));
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            assert(fequal(gf_gamma(i, j), dmat_gamma(i, j), thres));
 }
 
 void test_state_index_energy_bounds()
@@ -435,6 +434,7 @@ void test_spinor_channel_layout_uses_outer_blocks_no_interleave()
         for (int ket = 0; ket != n_spinor; ++ket)
         {
             const auto block = mf.get_dmat_cplx(0, bra, ket, 0);
+            const auto gf = mf.get_gf_cplx_imagtime(0, bra, ket, 0, -1e-12);
             assert(block.nr == nao && block.nc == nao);
             for (int i = 0; i != nao; ++i)
                 for (int j = 0; j != nao; ++j)
@@ -447,6 +447,8 @@ void test_spinor_channel_layout_uses_outer_blocks_no_interleave()
                     if (!fequal(block(i, j), expected, thres))
                         throw std::runtime_error(
                             "spinor density block deviates from channel outer product");
+                    if (!fequal(gf(i, j), block(i, j), std::complex<double>(1e-9, 0.0)))
+                        throw std::runtime_error("spinor GF tau->0- limit mismatch");
                 }
         }
     }
@@ -460,14 +462,6 @@ void test_spinor_channel_layout_uses_outer_blocks_no_interleave()
             if (std::abs(d01(i, j)) > max_abs) max_abs = std::abs(d01(i, j));
     if (max_abs < 1e-3)
         throw std::runtime_error("spinor off-diagonal density block unexpectedly zero");
-
-    // G(tau -> 0^-) approaches minus the density block, per channel
-    const auto gf00 = mf.get_gf_cplx_imagtime(0, 0, 0, 0, -1e-12);
-    const auto d00 = mf.get_dmat_cplx(0, 0, 0, 0);
-    for (int i = 0; i != nao; ++i)
-        for (int j = 0; j != nao; ++j)
-            if (!fequal(gf00(i, j), -d00(i, j), std::complex<double>(1e-9, 0.0)))
-                throw std::runtime_error("spinor GF tau->0- limit mismatch");
 }
 
 //! Build a one-operation identity spatial pool entry (s-orbital identity RSH).
@@ -953,14 +947,14 @@ void test_gf_band_mask()
                                                   {false, true, true},
                                                   {false, true, false},
                                                   {false, false, false}})
-        for (double tau : {-0.5, 0.5})
+        for (double tau : {-0.5, 0.0, 0.5})
         {
             const auto single = mf.get_gf_cplx_imagtime(0, 0, 0, 0, tau, mask);
             const auto summed = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {tau}, Rs, mask);
             for (int ib = 0; ib < 3; ++ib)
             {
                 const double expected = !mask.empty() && !mask[ib] ? 0.0
-                    : (tau > 0 ? 0.75 : -0.25) * std::exp(std::min(0.0, -tau * (ib - 1.0)));
+                    : (tau > 0 ? -0.75 : 0.25) * std::exp(std::min(0.0, -tau * (ib - 1.0)));
                 assert(std::abs(single(ib, ib) - expected) < 1e-12);
                 assert(std::abs(summed.at(tau).at(Rs.front())(ib, ib) - expected) < 1e-12);
             }

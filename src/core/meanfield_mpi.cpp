@@ -1540,9 +1540,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
             for (int ib = 0; ib != n_states; ++ib)
             {
                 const double wg_occ = mf.get_weight()[ispin](ik, ib) * scale_spin;
-                double wg_empty = 1.0 / n_kpoints - wg_occ;
-                if (wg_empty < 0.0) wg_empty = 0.0;
-                const double prefac = tau > 0 ? wg_empty : wg_occ;
+                const double prefac = gf_imagtime_weight(tau, wg_occ, 1.0 / n_kpoints);
                 double scale = -tau * (mf.get_eigenvals()[ispin](ik, ib) - mf.get_efermi());
                 if (scale > 0.0) scale = 0.0;
                 scales[ib] = !band_mask.empty() && !band_mask[ib] ? 0.0 : std::exp(scale) * prefac;
@@ -1590,7 +1588,6 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
 
             global::profiler.start("gf_k_to_R_local", LIBRPA_VERBOSE_DEBUG);
             Matz transmat(nR_this, nk_local, MAJOR::COL);
-            const double tau_sign = tau > 0 ? 1.0 : -1.0;
             const size_t n_trans = static_cast<size_t>(nR_this) * nk_local;
 #pragma omp parallel for schedule(static) if (n_trans > 4096)
             for (size_t i = 0; i < n_trans; ++i)
@@ -1603,7 +1600,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> get_gf_cplx_imagtimes_Rs_kb
                                     kf.y * Rs_all[index + 1] +
                                     kf.z * Rs_all[index + 2]) * TWO_PI;
                 transmat.ptr()[iR + static_cast<size_t>(ik_local) * nR_this] =
-                    tau_sign * cplxdb{std::cos(ang), std::sin(ang)};
+                    cplxdb{std::cos(ang), std::sin(ang)};
             }
 
             Matz rmat(nR_this, n_elem, MAJOR::COL);
@@ -1762,7 +1759,6 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
 
     for (const auto tau : imagtimes)
     {
-        const double tau_sign = tau > 0.0 ? 1.0 : -1.0;
         for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
         {
             const int nR_this = n_Rs_all[pid];
@@ -1804,9 +1800,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 for (int ib = 0; ib != n_states; ++ib)
                 {
                     const double wg_occ = mf.get_weight()[ispin](ik, ib) * scale_spin;
-                    const double prefac = tau > 0.0
-                        ? std::max(0.0, kpoint_weight - wg_occ)
-                        : wg_occ;
+                    const double prefac = gf_imagtime_weight(tau, wg_occ, kpoint_weight);
                     double scale = -tau * (mf.get_eigenvals()[ispin](ik, ib) - mf.get_efermi());
                     if (scale > 0.0) scale = 0.0;
                     scales[ib] = !band_mask.empty() && !band_mask[ib] ? 0.0 : std::exp(scale) * prefac;
@@ -1873,7 +1867,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                                                    Rs_all[index + 2]};
                         const auto angle = -(k_for_phase * R) * TWO_PI;
                         const cplxdb phase{std::cos(angle), std::sin(angle)};
-                        const cplxdb factor = star_factor * tau_sign * phase;
+                        const cplxdb factor = star_factor * phase;
                         const std::size_t R_offset =
                             static_cast<std::size_t>(iR) * block_size_total;
                         for (const auto &atom_i_blocks : rotated_blocks)
@@ -2097,7 +2091,6 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
 
     for (const auto tau : imagtimes)
     {
-        const double tau_sign = tau > 0.0 ? 1.0 : -1.0;
         for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
         {
             const int nR_this = n_Rs_all[pid];
@@ -2129,9 +2122,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
                 for (int ib = 0; ib != n_states; ++ib)
                 {
                     const double wg_occ = mf.get_weight()[ispin](ik, ib) * scale_spin;
-                    const double prefac = tau > 0.0
-                        ? std::max(0.0, kpoint_weight - wg_occ)
-                        : wg_occ;
+                    const double prefac = gf_imagtime_weight(tau, wg_occ, kpoint_weight);
                     double scale = -tau * (mf.get_eigenvals()[ispin](ik, ib) - mf.get_efermi());
                     if (scale > 0.0) scale = 0.0;
                     scales[ib] = std::exp(scale) * prefac;
@@ -2261,7 +2252,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
                                                            Rs_all[index + 2]};
                                 const auto angle = -(k_for_phase * R) * TWO_PI;
                                 const cplxdb phase{std::cos(angle), std::sin(angle)};
-                                const cplxdb factor = star_factor * tau_sign * phase;
+                                const cplxdb factor = star_factor * phase;
                                 const ComplexMatrix *channel_blocks[4] = {
                                     &pair_out.b00, &pair_out.b01, &pair_out.b10, &pair_out.b11};
                                 for (int s = 0; s != 4; ++s)
