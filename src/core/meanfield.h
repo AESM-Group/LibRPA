@@ -22,7 +22,9 @@ namespace librpa_int {
 
 //! For G^0(tau) = -<T_tau c(tau) c^dagger(0)>, a state of occupation f
 //! contributes -w_k (1-f) for tau > 0 and w_k f for tau < 0.
-//! occ_weight is w_k f per spin. At tau = 0 we use G^0(0^-) = D.
+//! occ_weight is w_k f per spin. At tau = 0 we take the limit from below
+//! and return occ_weight so that the Green's function equals the density
+//! matrix, G^0(0) := G^0(0^-) = D.
 inline double gf_imagtime_weight(double tau, double occ_weight, double kpoint_weight)
 {
     return tau > 0.0 ? -std::max(0.0, kpoint_weight - occ_weight) : occ_weight;
