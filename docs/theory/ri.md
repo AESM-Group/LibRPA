@@ -211,7 +211,7 @@ Terms linear in the residuals can therefore contribute to the error in the ERI.
 
 The use of the Coulomb metric in RI-V ensures that the error in the ERIs is quadratic in the fitting residuals.
 However, the Coulomb potential of an orbital product extends beyond the region where the orbitals overlap.
-As a result, RI coefficient on distant atoms can be nonzero even when the product is localized.
+As a result, RI coefficients on distant atoms can be nonzero even when the product is localized.
 The number of coefficients required for each orbital pair can therefore grow with the system size.
 Consequently, the storage of RI coefficients formally scales as $O(N^3)$,
 while the direct evaluation of all approximate ERIs via Eq. {eq}`eri-ri-general` scales as $O(N^6)$,
@@ -224,7 +224,7 @@ To reduce the computational cost, a local approximation can be introduced within
 Localized RI (LRI) retains the Coulomb metric but solves the fitting equations
 for each orbital pair using only the ABFs on its two centers {cite:p}`IhrigAC15`.
 For an orbital pair $ab$, let $\mathcal P_{ab}$ denote the set of indices of the ABFs centered on either of the atoms hosting $a$ and $b$.
-The expansion of pair density then reads
+The expansion of the pair density then reads
 
 $$
 \tilde\rho_{ab}(\mathbf r)
@@ -241,7 +241,6 @@ $$
 L_{ab} = [V_{\mu\nu}]^{-1}_{\mu,\nu \in \mathcal P_{ab}},
 $$
 we have
-
 $$
 C^\mu_{ab}=
 \begin{cases}
@@ -251,10 +250,13 @@ C^\mu_{ab}=
 0,&\text{otherwise}.
 \end{cases}
 $$
+For on-site products, we split each fitted coefficient equally
+between the two orbital-center contributions.
+
 For a fixed number of basis functions per atom,
 the size of each fit is independent of the total number of atoms.
-Combined with the locality of NAOs, this reduces the storage of RI coefficints to $N$ and
-the cost of evaluating all nonvanishing approximate ERIs to $O(N^2)$.
+Combined with the locality of NAOs, this reduces the storage of RI coefficients to $O(N)$
+and the cost of evaluating all nonvanishing approximate ERIs to $O(N^2)$.
 The $O(N^2)$ scaling arises because the Coulomb interaction still
 couples fitted pair densities on distant atoms.
 
@@ -307,5 +309,5 @@ This remains an active area of research.
     (see their Table 2.2). Here we use spatial orbitals in both notations.
 [^ri-scaling]: Constructing the intermediate $D^\mu_{cd}=\sum_\nu V_{\mu\nu}C^\nu_{cd}$ costs $O(N^4)$.
     Reusing this intermediate for all orbital pairs $ab$, the remaining
-    contraction $\sum_\mu C^\mu_{ab}D^\mu_{cd}$ costs $O(N^5)$.
+    contraction $\sum_\mu C^{\mu*}_{ba}D^\mu_{cd}$ costs $O(N^5)$.
     When NAO locality is exploited, both contractions cost $O(N^3)$.

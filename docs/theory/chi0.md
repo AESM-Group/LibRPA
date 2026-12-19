@@ -1,17 +1,21 @@
 # Independent-particle density response
 
 The independent-particle density response $\chi_0$ describes
-the linear response of a noninteracting electron system to
-a weak external perturbation.
+the change in the electron density of a noninteracting system
+induced by a weak perturbing potential.
 It is a central quantity in the calculation of the
 [RPA correlation energy](rpa.md) and the
 [screened Coulomb interaction](screened_interaction.md).
 
-Given the Kohn–Sham (KS) orbitals and their energies, we can
-construct $\chi_0$ either by explicitly summing over band
-transitions in reciprocal space or by using the space-time
-method. The two approaches are mathematically equivalent
-but differ in their computational scaling.
+Given the Kohn–Sham (KS) orbitals and their energies,
+we can evaluate $\chi_0$ either by explicitly summing over band
+transitions in reciprocal space or by using the space-time method.
+The two approaches are formally equivalent.
+For a fixed basis size per atom and fixed time and frequency grids,
+their leading computational costs in system size are
+$\mathcal O(N^4 N_k^2)$ and $\mathcal O(N^3 N_k)$, respectively,
+where $N$ is the number of atoms per unit cell and
+$N_k$ is the number of points on the full $\mathbf k$ mesh.
 
 We consider a time-reversal-invariant periodic system with
 collinear spins at zero temperature and assume a gapped
@@ -19,145 +23,273 @@ KS reference.
 
 ## Conventional reciprocal-space approach
 
-In the conventional approach, we express the density response
-as a sum over transitions between Bloch states.
-The transition densities, formed from products of two KS
-orbitals, are independent of frequency, so only the energy
-denominators change from one frequency to the next.
+In a periodic system, a perturbation with wave vector $\mathbf q$
+couples KS Bloch states at $\mathbf k$ and $\mathbf k+\mathbf q$.
+In the conventional reciprocal-space approach,
+we evaluate $\chi_0(\mathbf q,i\omega)$ by explicitly summing over such transitions {cite:p}`RenX21`.
 
-To evaluate Eq. {eq}`rpa-energy`, we need $\chi_0(\mathbf q,i\omega)$
-in the same auxiliary basis as the Coulomb matrix $V(\mathbf q)$.
-In the conventional approach, we sum over transitions between
-Bloch states. The transition densities, formed from products of
-two KS orbitals, are independent of frequency, so only the energy
-denominators change from one frequency to the next.
+Each transition contributes a product of a transition density
+and its complex conjugate, multiplied by a frequency-dependent factor.
+Using the [resolution of identity](ri.md), we expand the
+transition densities in auxiliary basis functions (ABFs)
+and obtain a matrix representation of $\chi_0$.
+Since the transition densities are independent of frequency,
+we can construct their expansion coefficients once and reuse
+them at all frequencies.
 
 ### Adler–Wiser expression
 
-In the collinear-spin formalism considered here, a scalar perturbation
-couples only states in the same spin channel. Let $p=(n,\mathbf k,\sigma)$
-and $p'=(m,\mathbf k',\sigma)$ label two such KS states.
-The unperturbed one-particle density operator $\hat\gamma_0$
-is diagonal in this basis, with occupations $f_p$ equal to zero
-or one per spin state.
+To obtain the independent-particle density response, we perturb the KS Hamiltonian
+by a weak time-dependent local potential $\delta v_{\rm ext}(\mathbf r,t)$
+while keeping the ground-state Hartree and exchange-correlation potentials fixed.
+For a perturbation proportional to $e^{-izt}$, with complex frequency $z$
+in the upper half-plane, the induced density change has the same time
+dependence. To first order in the perturbation, we have
+$$
+\delta n(\mathbf r,z) =
+\int d\mathbf r'\,\chi_0(\mathbf r,\mathbf r';z)
+\,\delta v_{\rm ext}(\mathbf r',z),
+$$ (chi0-definition)
+which defines the independent-particle density response $\chi_0$.
 
-To obtain $\chi_0$, we perturb the KS Hamiltonian without updating
-the self-consistent potential. We substitute
-$\hat\gamma=\hat\gamma_0+\delta\hat\gamma$ into the equation of motion
-$i\partial_t\hat\gamma=[\hat h_{\rm KS}+\delta v_{\rm ext},\hat\gamma]$
-and keep terms to first order in $\delta v_{\rm ext}$.
-For a perturbation proportional to $e^{-izt}$, with complex frequency
-$z$ in the upper half-plane, the matrix element $\delta\gamma_{p'p}$
-satisfies
+In the collinear-spin formalism considered here, a scalar
+perturbation does not couple different spin channels.
+We can therefore treat each spin channel $\sigma$ independently.
+
+Let $\psi_{n\mathbf k\sigma}$ denote the ground-state KS Bloch
+orbitals, normalized in the Born–von Karman supercell, with
+energies $\epsilon_{n\mathbf k\sigma}$ and occupations
+$f_{n\mathbf k\sigma}$.
+The ground-state **one-particle density operator** for spin $\sigma$ is
+$$
+\hat\gamma_{0\sigma}
+=\sum_{n\mathbf k} f_{n\mathbf k\sigma}
+|\psi_{n\mathbf k\sigma}\rangle
+\langle\psi_{n\mathbf k\sigma}|.
+$$
+At zero temperature, each occupation is either zero or one.
+Thus $\hat\gamma_{0\sigma}$ is the projector onto the occupied
+KS subspace of spin $\sigma$.
+Its expansion coefficients in the numerical atomic orbital (NAO) basis
+form the [density matrix](exx.md#fock-exchange-operator) used in exact exchange.
+
+In the presence of the perturbation, the occupied orbitals
+evolve in time, giving rise to a time-dependent one-particle
+density operator $\hat\gamma_\sigma(t)$.
+Its diagonal in real space determines the electron density,
+$$
+n(\mathbf r,t)
+=\sum_\sigma g_\sigma
+\langle\mathbf r|\hat\gamma_\sigma(t)|\mathbf r\rangle,
+$$
+where the spin multiplicity is $g_\sigma=1$ for each explicitly
+treated spin channel and $g_\sigma=2$ for a single channel
+representing two degenerate spin states.
+
+The time-dependent density operator satisfies the equation
+of motion
+$$
+i\partial_t\hat\gamma_\sigma
+=[\hat h_{{\rm KS},\sigma}+\delta\hat v_{\rm ext},
+  \hat\gamma_\sigma],
+$$
+where $\hat h_{{\rm KS},\sigma}$ is the ground-state KS
+Hamiltonian for spin $\sigma$.
+Since the ground-state density operator commutes with the ground-state KS Hamiltonian,
+$[\hat h_{{\rm KS},\sigma},\hat\gamma_{0\sigma}]=0$,
+we can write $\hat\gamma_\sigma=\hat\gamma_{0\sigma} + \delta\hat\gamma_\sigma$
+and retain only terms linear in the perturbation to obtain
+$$
+i\partial_t\delta\hat\gamma_\sigma
+=[\hat h_{{\rm KS},\sigma},\delta\hat\gamma_\sigma]
++[\delta\hat v_{\rm ext},\hat\gamma_{0\sigma}].
+$$
+Both $\hat h_{{\rm KS},\sigma}$ and $\hat\gamma_{0\sigma}$ are diagonal in the KS basis,
 $$
 \begin{aligned}
-z\,\delta\gamma_{p'p}
-&=\langle p'|[\hat h_{\rm KS},\delta\hat\gamma]
- +[\delta v_{\rm ext},\hat\gamma_0]|p\rangle\\
-&=(\epsilon_{p'}-\epsilon_p)\delta\gamma_{p'p}
- +(f_p-f_{p'})\langle p'|\delta v_{\rm ext}|p\rangle.
+\hat h_{{\rm KS},\sigma}|\psi_{n\mathbf k\sigma}\rangle
+&=\epsilon_{n\mathbf k\sigma}|\psi_{n\mathbf k\sigma}\rangle,\\
+\hat\gamma_{0\sigma}|\psi_{n\mathbf k\sigma}\rangle
+&=f_{n\mathbf k\sigma}|\psi_{n\mathbf k\sigma}\rangle.
 \end{aligned}
 $$
-The change in density is the diagonal of $\delta\hat\gamma$ in
-real space, summed over spin. We use a multiplicity $g_\sigma=1$
-for each explicit spin channel or $g_\sigma=2$ for a single channel
-representing two degenerate spin states. Thus
+The perturbation, however, need not have the periodicity of
+the crystal and can therefore couple Bloch states at different
+wave vectors $\mathbf k$ and $\mathbf k'$.
+Consequently, the induced change in the density operator
+need not be diagonal in $\mathbf k$.
+
+For a perturbation proportional to $e^{-izt}$, we write
 $$
-\delta n(\mathbf r,z)=
-\sum_{\sigma}g_\sigma\sum_{n\mathbf k,m\mathbf k'}
-\psi_p^*(\mathbf r)\psi_{p'}(\mathbf r)\,\delta\gamma_{p'p}(z).
+\delta\hat\gamma_\sigma(t)
+=\delta\hat\gamma_\sigma(z)e^{-izt}
 $$
-We define the transition density
-$\rho_{pp'}(\mathbf r)=\psi_p^*(\mathbf r)\psi_{p'}(\mathbf r)$.
-Its complex conjugate enters the matrix element of the perturbation,
+and define its matrix elements in the KS basis as
+$$
+\delta\gamma_{mn,\sigma}(\mathbf k',\mathbf k;z)
+:=
+\langle\psi_{m\mathbf k'\sigma}|
+\delta\hat\gamma_\sigma(z)
+|\psi_{n\mathbf k\sigma}\rangle.
+$$
+Taking the corresponding matrix element of the linearized
+equation of motion gives
 $$
 \begin{aligned}
-\langle p'|\delta v_{\rm ext}|p\rangle
-&=\int d\mathbf r'\,\psi_{p'}^*(\mathbf r')
-\delta v_{\rm ext}(\mathbf r',z)\psi_p(\mathbf r')\\
-&=\int d\mathbf r'\,\rho_{pp'}^*(\mathbf r')\delta v_{\rm ext}(\mathbf r',z).
+z\,\delta\gamma_{mn,\sigma}(\mathbf k',\mathbf k;z)
+={}&(\epsilon_{m\mathbf k'\sigma}-\epsilon_{n\mathbf k\sigma})
+\delta\gamma_{mn,\sigma}(\mathbf k',\mathbf k;z)\\
+&+(f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma})
+\langle\psi_{m\mathbf k'\sigma}|
+\delta\hat v_{\rm ext}(z)
+|\psi_{n\mathbf k\sigma}\rangle.
 \end{aligned}
 $$
-Substituting the solution for $\delta\gamma_{p'p}$ into $\delta n$
-and collecting the coefficient of $\delta v_{\rm ext}(\mathbf r',z)$
-at $z=i\omega$ gives the Adler–Wiser expression {cite:p}`RenX21`,
+Solving for the first-order change in the density matrix gives
+$$
+\begin{aligned}
+\delta\gamma_{mn,\sigma}(\mathbf k',\mathbf k;z)
+={}&
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+z}
+\langle\psi_{m\mathbf k'\sigma}| \delta\hat v_{\rm ext}(z) |\psi_{n\mathbf k\sigma}\rangle.
+\end{aligned}
+$$
+The induced density change is therefore
+$$
+\begin{aligned}
+\delta n(\mathbf r,z)
+&=\sum_\sigma g_\sigma
+\langle\mathbf r|\delta\hat\gamma_\sigma(z)|\mathbf r\rangle\\
+&=\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
+\psi_{n\mathbf k\sigma}^*(\mathbf r)
+\psi_{m\mathbf k'\sigma}(\mathbf r)
+\,\delta\gamma_{mn,\sigma}(\mathbf k',\mathbf k;z).
+\end{aligned}
+$$
+We define the **transition density** from $(n,\mathbf k,\sigma)$
+to $(m,\mathbf k',\sigma)$ as
+$$
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r)
+:=\psi_{n\mathbf k\sigma}^*(\mathbf r)
+  \psi_{m\mathbf k'\sigma}(\mathbf r).
+$$
+Its complex conjugate enters the matrix element of the
+perturbation,
+$$
+\begin{aligned}
+\langle\psi_{m\mathbf k'\sigma}|
+\delta\hat v_{\rm ext}(z)|\psi_{n\mathbf k\sigma}\rangle
+&=\int d\mathbf r'\,\psi_{m\mathbf k'\sigma}^*(\mathbf r')
+\delta v_{\rm ext}(\mathbf r',z)\psi_{n\mathbf k\sigma}(\mathbf r')\\
+&=\int d\mathbf r'\,\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}^*(\mathbf r')
+\delta v_{\rm ext}(\mathbf r',z).
+\end{aligned}
+$$
+
+Substituting the solution for $\delta\gamma_{mn,\sigma}$ into the induced density change and
+comparing with Eq. {eq}`chi0-definition`, we obtain the
+**Adler–Wiser expression** {cite:p}`AdlerSL62,WiserN63,RenX21`
+at imaginary frequency $z=i\omega$,
 $$
 \chi_0(\mathbf r,\mathbf r';i\omega)
 =\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
-\frac{f_p-f_{p'}}{\epsilon_p-\epsilon_{p'}+i\omega}
-\,\rho_{pp'}(\mathbf r)\rho_{pp'}^*(\mathbf r').
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+i\omega}
+\,\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r)
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}^*(\mathbf r').
 $$ (rpa-adler-wiser)
-Here the Bloch states are normalized in the Born–von Karman supercell.
-We omit equally occupied pairs, whose occupation difference vanishes.
-The KS gap ensures that the remaining denominators are finite even
-at $\omega=0$.
+Pairs of states with equal occupations are omitted from the sum.
+For the remaining transitions, the KS gap ensures that the
+energy denominators remain nonzero even in the static limit
+$\omega=0$.
 
-### Transition density
+### RI expansion of transition densities
 
-To expand the transition density $\rho_{pp'}$ in ABFs, we first
-recall the [cell phase convention](nao.md#bloch-sums-and-band-coefficients)
-for the expansion of a Bloch state in numerical atomic orbitals (NAOs),
+A transition density is an orbital pair density as defined
+in Eq. {eq}`pair-density`, formed from two KS Bloch states
+rather than two localized orbitals.
+Expanding both Bloch states in NAOs expresses the transition
+density as a linear combination of NAO pair densities.
+We can therefore reuse the RI coefficients of the NAO pairs
+without fitting each transition density separately.
+
+Using the [cell phase convention](nao.md#bloch-sums-and-band-coefficients),
+we expand a KS Bloch state as
 $$
 \psi_{n\mathbf k\sigma}(\mathbf r)
 =\frac{1}{\sqrt{N_k}}\sum_{a\mathbf R}
 c^a_{n\sigma}(\mathbf k)\,e^{i\mathbf k\cdot\mathbf R}
 \varphi_{a\mathbf R}(\mathbf r).
 $$ (rpa-bloch)
-We use real NAOs and ABFs throughout. The Bloch coefficients and
-the transition densities are generally complex.
+We use real NAOs and ABFs throughout, although the Bloch
+coefficients and transition densities are generally complex.
+We assume a full, unshifted uniform $\mathbf k$ mesh, so that
+$e^{i\mathbf k\cdot\mathbf L}=1$ for every mesh point $\mathbf k$ and supercell translation $\mathbf L$.
+The corresponding momentum-transfer mesh contains $N_q=N_k$ points.
 
-We work on the full, unshifted uniform $\mathbf k$ mesh of the
-Born–von Karman supercell. For every mesh point $\mathbf k$ and
-supercell translation $\mathbf L$,
-$$
-e^{i\mathbf k\cdot\mathbf L}=1.
-$$
-The mesh is closed under time reversal and under addition of any
-allowed momentum transfer $\mathbf q$, modulo reciprocal lattice
-vectors.
-
-For $\mathbf k'=\mathbf k+\mathbf q$, the product of the two Bloch
-phases under a lattice translation $\mathbf T$ is
-$e^{-i\mathbf k\cdot\mathbf T}e^{i(\mathbf k+\mathbf q)\cdot\mathbf T}
-=e^{i\mathbf q\cdot\mathbf T}$. Since the
-[resolution-of-identity (RI) expansion](ri.md#basic-idea) respects
-lattice translations, the expansion coefficients carry the same
-phase. Factoring out $1/N_k$ from the normalization of the two
-states, we define $D^\mu_{\sigma nm}$ by
-$$
-\psi^*_{n\mathbf k\sigma}(\mathbf r)
-\psi_{m,\mathbf k+\mathbf q,\sigma}(\mathbf r)
-\simeq \frac{1}{N_k}\sum_{\mu\mathbf T}
-e^{i\mathbf q\cdot\mathbf T}D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
-P_{\mu\mathbf T}(\mathbf r).
-$$ (rpa-transition-density)
-
-We determine $D^\mu_{\sigma nm}$ by comparing the coefficients of
-$P_{\mu\mathbf 0}$. Inserting Eq. {eq}`rpa-bloch` for both states
-and applying the RI expansion to each orbital product gives
+To expand the transition density in ABFs, we first examine
+its translational symmetry.
+Writing the momentum transfer as $\mathbf q=\mathbf k'-\mathbf k$
+modulo reciprocal lattice vectors, we obtain
 $$
 \begin{aligned}
-D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
-={}&\sum_{ab} c^{a*}_{n\sigma}(\mathbf k)c^b_{m\sigma}(\mathbf k+\mathbf q)\\
-&\quad{}\times\sum_{\mathbf R_1\mathbf R_2}
-e^{-i\mathbf k\cdot\mathbf R_1}
-e^{i(\mathbf k+\mathbf q)\cdot\mathbf R_2}
-C^{\mu\mathbf 0}_{a\mathbf R_1,b\mathbf R_2}.
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r+\mathbf T)
+&=e^{-i\mathbf k\cdot\mathbf T}
+  e^{i\mathbf k'\cdot\mathbf T}\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r)\\
+&=e^{i\mathbf q\cdot\mathbf T}\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r).
 \end{aligned}
 $$
+Thus the transition density is itself a Bloch function with
+wave vector $\mathbf q$, and the RI coefficients of equivalent
+ABFs in different cells differ only by the corresponding
+Bloch phase.
+
+Writing $\mathbf k'=\mathbf k+\mathbf q$ and factoring out
+$1/N_k$ from the normalization of the two Bloch states,
+we define the **transition density coefficients**
+$D^\mu_{\sigma nm}(\mathbf k,\mathbf q)$ by
+$$
+\begin{aligned}
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r)
+&=\psi^*_{n\mathbf k\sigma}(\mathbf r)
+  \psi_{m,\mathbf k+\mathbf q,\sigma}(\mathbf r)\\
+&\simeq\frac{1}{N_k}\sum_{\mu\mathbf T}
+  e^{i\mathbf q\cdot\mathbf T}
+  D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
+  P_{\mu\mathbf T}(\mathbf r).
+\end{aligned}
+$$ (rpa-transition-density)
+
+To determine $D^\mu_{\sigma nm}$, we substitute
+Eq. {eq}`rpa-bloch` for both Bloch states and apply the
+[real-space RI expansion](exx.md#resolution-of-identity-in-real-space)
+to each NAO pair density.
+Using translational invariance to fix the first NAO in the
+reference cell, we obtain
+$$
+D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
+=\sum_{ab}
+c^{a*}_{n\sigma}(\mathbf k)c^b_{m\sigma}(\mathbf k+\mathbf q)
+\sum_{\mathbf R\mathbf T}
+e^{i(\mathbf k+\mathbf q)\cdot\mathbf R}
+e^{-i\mathbf q\cdot\mathbf T}
+C^{\mu\mathbf T}_{a\mathbf 0,b\mathbf R}.
+$$ (rpa-transition-density-ri)
+Here $C^{\mu\mathbf T}_{a\mathbf 0,b\mathbf R}$ is the
+coefficient of $P_{\mu\mathbf T}$ in the RI expansion of
+$\varphi_{a\mathbf 0}\varphi_{b\mathbf R}$.
+
 In [localized RI (RI-LVL)](ri.md#local-approximation-to-ri-v),
-we use the two-center expansion of Eq. {eq}`exx-ri-lvl-expansion`.
-For an ABF $\mu$ on atom $I$ in the reference cell, the two terms
-correspond to taking the orbital on that center from the initial
-or the final Bloch state. In the first term we set $\mathbf R_1=\mathbf 0$
-and write $\mathbf R=\mathbf R_2$. In the second we set
-$\mathbf R_2=\mathbf 0$, write $\mathbf R=\mathbf R_1$, and interchange
-$a$ and $b$. By the symmetry of real orbital products, both terms
-then involve the same coefficient $C^\mu_{ab}(\mathbf R)$,
+each NAO pair density is expanded using only ABFs on its
+two atomic centers.
+Inserting Eq. {eq}`exx-ri-lvl-expansion` into Eq. {eq}`rpa-transition-density-ri`
+and relabeling the summation indices in the second term,
+we obtain, for an ABF $\mu$ on atom $I$,
 $$
 \begin{aligned}
 D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
-=\sum_{a\in I}\sum_{b\mathbf R} C^\mu_{ab}(\mathbf R)
+=\sum_{a\in I}\sum_{b\mathbf R} \tilde{C}^\mu_{ab}(\mathbf R)
 &\Big[
  c^{a*}_{n\sigma}(\mathbf k)c^b_{m\sigma}(\mathbf k+\mathbf q)
  e^{i(\mathbf k+\mathbf q)\cdot\mathbf R}\\
@@ -167,237 +299,331 @@ D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
 \Big].
 \end{aligned}
 $$ (rpa-transition-density-lvl)
-The lattice sum over the RI coefficients in each term depends on
-a single wave vector. We can therefore compute
+The lattice sum in each term of Eq. {eq}`rpa-transition-density-lvl` depends on a single wave vector.
+Introducing the lattice Fourier transform of the RI-LVL coefficients,
 $$
-\mathcal C^\mu_{ab}(\mathbf k)
-=\sum_{\mathbf R}e^{i\mathbf k\cdot\mathbf R}C^\mu_{ab}(\mathbf R)
+\tilde C^\mu_{ab}(\mathbf k)
+:=\sum_{\mathbf R}e^{i\mathbf k\cdot\mathbf R}
+\tilde C^\mu_{ab}(\mathbf R),
 $$
-once for each $\mathbf k$ and reuse it for all band pairs.
-Since $e^{i\mathbf k\cdot\mathbf L}=1$, we can sum over all supplied
-translations or, equivalently, over the $N_k$ cells using the
-[RI coefficients folded into the supercell](#independent-particle-response-in-ri-lvl).
-
-The first term in Eq. {eq}`rpa-transition-density-lvl` uses
-$\mathcal C^\mu_{ab}(\mathbf k+\mathbf q)$ and the second uses
-$\mathcal C^\mu_{ab}(-\mathbf k)=[\mathcal C^\mu_{ab}(\mathbf k)]^*$,
-since $C^\mu_{ab}(\mathbf R)$ is real.
-
-### Sum over band transitions
-
-For fixed $\sigma,n,m,\mathbf k,\mathbf q$, the coefficients
-$D^\mu_{\sigma nm}(\mathbf k,\mathbf q)$ form a vector $D$ in the
-auxiliary basis. In the product of a transition density and its
-complex conjugate in Eq. {eq}`rpa-adler-wiser`, we factor out the
-normalization and lattice phases of Eq. {eq}`rpa-transition-density`.
-The remaining coefficients form the outer product
+we have $\tilde C^\mu_{ab}(-\mathbf k) =[\tilde C^\mu_{ab}(\mathbf k)]^*$
+because the real-space RI-LVL coefficients are real.
+Substituting the Fourier transforms into
+Eq. {eq}`rpa-transition-density-lvl`, we obtain
 $$
-[DD^\dagger]_{\mu\nu}
-=D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
- D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf q).
-$$
+\begin{aligned}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
+={}&\sum_{a\in I}\sum_b
+\Big[
+ c^{a*}_{n\sigma}(\mathbf k)
+ c^b_{m\sigma}(\mathbf k+\mathbf q)
+ \tilde C^\mu_{ab}(\mathbf k+\mathbf q)\\
+&\qquad{}+
+ c^{b*}_{n\sigma}(\mathbf k)
+ c^a_{m\sigma}(\mathbf k+\mathbf q)
+ [\tilde C^\mu_{ab}(\mathbf k)]^*
+\Big].
+\end{aligned}
+$$ (rpa-transition-density-k)
+We can compute $\tilde C^\mu_{ab}(\mathbf k)$ once for each
+$\mathbf k$ and reuse it for all band pairs and spin channels.
 
-To see which transitions enter a given $\mathbf q$ block, we apply
-Eq. {eq}`rpa-transition-density` to two arbitrary mesh points
-$\mathbf k$ and $\mathbf k'$ with momentum transfer $\mathbf k'-\mathbf k$.
-With the first ABF in the reference cell, the conjugate coefficient
-of the second ABF in cell $\mathbf R$ carries the phase
+### Density response as a sum over band transitions
+
+We now substitute the RI expansion of the transition densities, Eq. {eq}`rpa-transition-density`,
+into the Adler–Wiser expression, Eq. {eq}`rpa-adler-wiser`:
+$$
+\begin{aligned}
+\chi_0(\mathbf r,\mathbf r';i\omega)
+\simeq{}&
+\frac{1}{N_k^2}
+\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+i\omega}\\
+&\times\sum_{\mu\nu}\sum_{\mathbf T\mathbf T'}
+e^{i(\mathbf k'-\mathbf k)\cdot(\mathbf T-\mathbf T')}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k)
+D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k)
+P_{\mu\mathbf T}(\mathbf r) P_{\nu\mathbf T'}^*(\mathbf r').
+\end{aligned}
+$$
+The expansion coefficients depend on the two cell indices
+only through their relative displacement
+$\mathbf R=\mathbf T'-\mathbf T$.
+Rearranging the sums, we can therefore write
+$$
+\chi_0(\mathbf r,\mathbf r';i\omega)
+\simeq\sum_{\mu\nu}\sum_{\mathbf T\mathbf R}
+P_{\mu\mathbf T}(\mathbf r)
+\chi_{0,\mu\nu}(\mathbf R,i\omega)
+P_{\nu,\mathbf T+\mathbf R}^*(\mathbf r'),
+$$
+where
+$$
+\begin{aligned}
+\chi_{0,\mu\nu}(\mathbf R,i\omega)
+={}&\frac{1}{N_k^2}
+\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+i\omega}
+e^{-i(\mathbf k'-\mathbf k)\cdot\mathbf R}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k)
+D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k).
+\end{aligned}
+$$
+Each transition contributes a single Fourier component
 $e^{-i(\mathbf k'-\mathbf k)\cdot\mathbf R}$.
-The lattice Fourier transform in Eq. {eq}`rpa-lattice-fourier`
-therefore gives
+To collect all transitions with momentum transfer $\mathbf q$,
+we take the lattice Fourier transform,
 $$
-\sum_{\mathbf R} e^{i\mathbf q\cdot\mathbf R}
- e^{-i(\mathbf k'-\mathbf k)\cdot\mathbf R}
-=\sum_{\mathbf R}e^{i(\mathbf q+\mathbf k-\mathbf k')\cdot\mathbf R}
-=N_k\,\delta_{\mathbf k',\mathbf k+\mathbf q}.
+\begin{aligned}
+\chi_{0,\mu\nu}(\mathbf q,i\omega)
+={}&\sum_{\mathbf R}e^{i\mathbf q\cdot\mathbf R}
+\chi_{0,\mu\nu}(\mathbf R,i\omega)\\
+={}&\frac{1}{N_k^2}
+\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+i\omega}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k)
+D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf k'-\mathbf k)
+\sum_{\mathbf R}e^{i(\mathbf q+\mathbf k-\mathbf k')\cdot\mathbf R}\\
+={}&\frac{1}{N_k}
+\sum_\sigma g_\sigma\sum_{n\mathbf k,m\mathbf k'}
+\frac{f_{n\mathbf k\sigma}-f_{m\mathbf k'\sigma}}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m\mathbf k'\sigma}+i\omega}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
+D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf q)
+\delta_{\mathbf k',\mathbf k+\mathbf q},
+\end{aligned}
+$$
+where we have used the orthogonality of the Bloch phases,
+$$
+\sum_{\mathbf R}e^{i(\mathbf q+\mathbf k-\mathbf k')\cdot\mathbf R}
+=N_k\delta_{\mathbf k',\mathbf k+\mathbf q}.
 $$ (rpa-momentum)
-The factor $N_k$ cancels one of the two factors of $1/N_k$ from
-the transition densities. We include the remaining factor and the
-spin multiplicity in the occupation weight
+Thus only transitions satisfying $\mathbf k'=\mathbf k+\mathbf q$
+modulo reciprocal lattice vectors contribute to the response.
+Eliminating the sum over $\mathbf k'$, we obtain
 $$
-w_{\sigma n\mathbf k}=\frac{g_\sigma}{N_k}f_{n\mathbf k\sigma}.
-$$
-We eliminate the sum over $\mathbf k'$ in Eq. {eq}`rpa-adler-wiser`
-and retain only pairs with different occupations. Within the RI
-approximation, the response is then
-$$
-\chi_{0,\mu\nu}(\mathbf q,i\omega)=
-\sum_{\sigma\mathbf k nm}
-\frac{w_{\sigma n\mathbf k}-w_{\sigma m,\mathbf k+\mathbf q}}
+\chi_{0,\mu\nu}(\mathbf q,i\omega)
+=\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}\sum_{nm}
+\frac{f_{n\mathbf k\sigma}-f_{m,\mathbf k+\mathbf q,\sigma}}
 {\epsilon_{n\mathbf k\sigma}-\epsilon_{m,\mathbf k+\mathbf q,\sigma}+i\omega}
 D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
 D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf q).
 $$ (rpa-band-sum)
+Each transition thus contributes the frequency-independent outer product $DD^\dagger$ multiplied by a frequency-dependent factor.
 
-### Pairing transitions at fixed momentum transfer
+### Reduction to occupied-empty transitions
 
-Consider a transition from an occupied state $p$ to an empty state
-$p'$ with $\mathbf k'=\mathbf k+\mathbf q$ and energy
-$\Delta=\epsilon_{p'}-\epsilon_p>0$.
-Let $\bar p$ and $\bar p'$ denote the time-reversed partners of
-these states. Time reversal maps both states to the opposite spin
-channel, which is included in the spin sum. When we represent the
-two degenerate spin states by a single channel, $g_\sigma=2$
-accounts for both spins. The reverse transition between the partners,
-$\bar p'\to\bar p$, has the same momentum transfer,
-$-\mathbf k-(-\mathbf k-\mathbf q)=\mathbf q$.
-
-Time reversal preserves the energies and occupations. Choosing
-the partners consistently, the spatial orbitals obey
-$\psi_{\bar p}=e^{i\theta_p}\psi_p^*$, so
+Since each state is either fully occupied or empty,
+we can separate the sum in Eq. {eq}`rpa-band-sum` into
+occupied–empty and empty–occupied transitions,
 $$
-\rho_{\bar p'\bar p}(\mathbf r)
-=e^{i(\theta_p-\theta_{p'})}\rho_{pp'}(\mathbf r).
+\begin{aligned}
+\chi_0(\mathbf q,i\omega)
+={}&\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{D_{\sigma nm}(\mathbf k,\mathbf q)
+D_{\sigma nm}^\dagger(\mathbf k,\mathbf q)}
+{\epsilon_{n\mathbf k\sigma}-\epsilon_{m,\mathbf k+\mathbf q,\sigma}+i\omega}\\
+&-\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k'}
+\sum_{n\in{\rm vir}}\sum_{m\in{\rm occ}}
+\frac{D_{\sigma nm}(\mathbf k',\mathbf q)
+D_{\sigma nm}^\dagger(\mathbf k',\mathbf q)}
+{\epsilon_{n\mathbf k'\sigma}-\epsilon_{m,\mathbf k'+\mathbf q,\sigma}+i\omega}.
+\end{aligned}
+$$ (rpa-band-sum-separated)
+In the second contribution, we interchange the band indices
+$m \leftrightarrow n$, change the summation variable to $\mathbf k=-\mathbf k'-\mathbf q$,
+and interchange the spin channels when treated explicitly.
+Since the full, unshifted uniform mesh is invariant under
+this change of variable, we obtain
 $$
-The phase cancels in $DD^\dagger$. Within degenerate subspaces,
-unitary rotations leave the sum of the outer products unchanged,
-so we can pair the contributions of the complete subspaces.
-
-Both the occupation difference and the energy difference change
-sign. Factoring out the common weight $g_\sigma/N_k$, the two
-frequency factors combine to give
+-\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{D_{\bar\sigma mn}(-\mathbf k-\mathbf q,\mathbf q)
+D_{\bar\sigma mn}^\dagger(-\mathbf k-\mathbf q,\mathbf q)}
+{\epsilon_{m,-\mathbf k-\mathbf q,\bar\sigma}-\epsilon_{n,-\mathbf k,\bar\sigma}+i\omega},
+$$
+where $\bar\sigma$ denotes the opposite spin.
+By time-reversal symmetry,
+$\epsilon_{n,-\mathbf k,\bar\sigma}=\epsilon_{n\mathbf k\sigma}$,
+and we can choose the spatial orbitals
+$\psi_{n,-\mathbf k,\bar\sigma}$ and $\psi_{n\mathbf k\sigma}^*$
+to differ only by a phase.
+Consequently, the transition densities
+$\psi_{m,-\mathbf k-\mathbf q,\bar\sigma}^*\psi_{n,-\mathbf k,\bar\sigma}$
+and $\psi_{n\mathbf k\sigma}^*\psi_{m,\mathbf k+\mathbf q,\sigma}$
+also differ only by a phase, which cancels in the outer product[^trs-degenerate-out-prod]:
+$$
+D_{\bar\sigma mn}(-\mathbf k-\mathbf q,\mathbf q)
+D_{\bar\sigma mn}^\dagger(-\mathbf k-\mathbf q,\mathbf q)
+=D_{\sigma nm}(\mathbf k,\mathbf q)
+D_{\sigma nm}^\dagger(\mathbf k,\mathbf q).
+$$
+The two contributions in Eq. {eq}`rpa-band-sum-separated`
+now have identical numerators but opposite energy differences
+in their denominators.
+Factoring out the common outer product and writing
+$\Delta=\epsilon_{m,\mathbf k+\mathbf q,\sigma}-\epsilon_{n\mathbf k\sigma}>0$,
+we obtain
+$$
+\chi_0(\mathbf q,i\omega)
+=\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\left[
+\frac{1}{i\omega-\Delta}-\frac{1}{i\omega+\Delta}
+\right]
+D_{\sigma nm}(\mathbf k,\mathbf q)
+D_{\sigma nm}^\dagger(\mathbf k,\mathbf q).
+$$
+Combining the two fractions,
 $$
 \frac{1}{i\omega-\Delta}-\frac{1}{i\omega+\Delta}
-=-\frac{2\Delta}{\Delta^2+\omega^2}.
+=-\frac{2\Delta}{\Delta^2+\omega^2},
 $$ (rpa-pair)
-We can therefore restrict the sum in Eq. {eq}`rpa-band-sum` to
-occupied initial states and empty final states,
+we arrive at
 $$
 \chi_{0,\mu\nu}(\mathbf q,i\omega)
-=-\frac{1}{N_k}\sum_{\sigma\mathbf k}g_\sigma
-\sum_{n\in{\rm occ}}\sum_{m\in{\rm unocc}}
+=-\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
 \frac{2\Delta}{\Delta^2+\omega^2}
 D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
 D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf q).
 $$ (rpa-band-sum-paired)
-Here $\Delta=\epsilon_{m,\mathbf k+\mathbf q,\sigma}-\epsilon_{n\mathbf k\sigma}$
-depends on the transition under consideration.
-
-Each outer product is Hermitian and positive semidefinite because
-$z^\dagger DD^\dagger z=|D^\dagger z|^2\geq 0$ for any vector $z$.
-All prefactors of the outer products in Eq. {eq}`rpa-band-sum-paired`
-are negative, so $\chi_0$ is Hermitian and negative semidefinite.
-We used this property to determine the
-[sign of the RPA correlation energy](rpa.md#integration-over-the-coupling-strength).
+Since each outer product $DD^\dagger$ is Hermitian and positive
+semidefinite and its prefactor is negative,
+$\chi_0(\mathbf q,i\omega)$ is Hermitian and negative semidefinite.
 
 ### Computational cost
 
-Once the transition densities have been constructed, each
-occupied–empty pair contributes an $N_{\rm aux}\times N_{\rm aux}$
-matrix at each of the $N_\omega$ frequencies. On the full meshes,
-summing over $N_s$ spin channels, $N_k$ initial wave vectors, and
-$N_q$ momentum transfers costs
-$\mathcal O(N_q N_k N_s N_{\rm occ} N_{\rm unocc} N_{\rm aux}^2 N_\omega)$.
-We keep the sampling and basis size per atom fixed and retain all
-states in the NAO basis. Then $N_{\rm occ}$, $N_{\rm unocc}$, and
-$N_{\rm aux}$ all grow linearly with the number of atoms $N$ per
-unit cell. Accumulating the response therefore costs
-$\mathcal O(N^4)$.
+By NAO locality and the RI-LVL approximation, only a bounded
+number of NAO pairs contribute to each ABF at fixed atomic density,
+cutoff radii, and basis size per atom.
+Constructing the transition density coefficients for all
+occupied–empty transitions in Eq. {eq}`rpa-transition-density-k`
+therefore costs
+$$
+\mathcal O(N_q N_k N_s N_{\rm occ} N_{\rm vir} N_{\rm aux}).
+$$
+For each transition, accumulating the outer product $DD^\dagger$
+in Eq. {eq}`rpa-band-sum-paired` costs $\mathcal O(N_{\rm aux}^2)$
+at each imaginary frequency.
+The total cost of accumulating the response matrices is therefore
+$$
+\mathcal O(N_q N_k N_s N_{\rm occ} N_{\rm vir} N_{\rm aux}^2 N_\omega).
+$$
+
+With a fixed basis size per atom, $N_{\rm occ}$, $N_{\rm vir}$,
+and $N_{\rm aux}$ grow linearly with the number of atoms $N$ per unit cell.
+The two computational costs therefore scale as
+$\mathcal O(N^3 N_k^2)$ and $\mathcal O(N^4 N_k^2)$, respectively.
 
 ## Space-time method
 
-In Eq. {eq}`rpa-band-sum-paired`, the energy denominator couples the
-occupied- and empty-state sums, and momentum conservation couples
-the two wave vectors. In the space-time method
-{cite:p}`RojasHN95,ShiR24,ShiR25`, we separate the energy dependence
-by transforming to imaginary time. Working in real space then allows
-us to sum over the two wave vectors independently.
+In the [conventional reciprocal-space approach](#conventional-reciprocal-space-approach),
+we explicitly construct the transition density coefficients
+and accumulate their outer products for all occupied–empty
+band pairs.
+The space-time method {cite:p}`RojasHN95,ShiR24,ShiR25` avoids
+both operations by separating the occupied- and empty-state sums.
+
+In Eq. {eq}`rpa-band-sum-paired`, the frequency-dependent
+factor couples the energies of the two states, while momentum
+conservation relates their wave vectors.
+Transforming to imaginary time separates the energy dependence,
+and working in real space allows us to sum over the two wave
+vectors independently.
 
 ### Separation of the occupied- and empty-state sums
 
-For $\Delta>0$, integrating $e^{-(\Delta-i\omega)\tau}$ over
-$\tau>0$ and taking the real part gives
-$$
-\int_0^\infty d\tau\,e^{-\Delta\tau}\cos(\omega\tau)
-=\operatorname{Re}\frac{1}{\Delta-i\omega}
-=\frac{\Delta}{\Delta^2+\omega^2}.
-$$ (rpa-cosine-transform)
-Thus the frequency factor in Eq. {eq}`rpa-pair` is $-2$ times the
-cosine transform of a decaying exponential.
-Choosing the Fermi energy $E_F$ in the gap and writing
-$e_p=\epsilon_p-E_F$, we can factor the exponential as
-$$
-e^{-\Delta\tau}=e^{-e_{p'}\tau}\,e^{e_p\tau},
-\qquad \tau>0.
-$$
-Each factor depends on a single state and decays with $\tau$.
-The choice of $E_F$ within the gap does not affect their product.
-
-The orbital factors separate in the same way.
-Writing $1\equiv\mathbf r$ and $2\equiv\mathbf r'$ for the two spatial
-positions, we have
-$$
-\begin{aligned}
-\rho_{pp'}(1)\rho_{pp'}^*(2)
-&=[\psi_p^*(1)\psi_{p'}(1)][\psi_p^*(2)\psi_{p'}(2)]^*\\
-&=[\psi_{p'}(1)\psi_{p'}^*(2)][\psi_p(2)\psi_p^*(1)].
-\end{aligned}
-$$
-In real space, the wave vectors $\mathbf k$ and $\mathbf k'$ in
-Eq. {eq}`rpa-adler-wiser` are independent. The constraint in
-Eq. {eq}`rpa-momentum` arises only when we transform to $\mathbf q$.
-We can already pair the transitions in real space because
-$\rho_{\bar p'\bar p}$ and $\rho_{pp'}$ differ only by an overall
-phase, which cancels in the product at $1$ and $2$.
-
-We define the imaginary-time response by
-$$
-\chi_0(1,2;i\omega)=\int_{-\infty}^\infty d\tau\,e^{i\omega\tau}
-\chi_0(1,2;\tau).
-$$
-For a paired transition of energy $\Delta$, Eq. {eq}`rpa-cosine-transform`
-gives
+For an occupied–empty transition of energy $\Delta>0$,
+we can express the frequency-dependent factor in
+Eq. {eq}`rpa-pair` as a cosine transform,
 $$
 \begin{aligned}
 -\frac{2\Delta}{\Delta^2+\omega^2}
-&=-2\int_0^\infty d\tau\,\cos(\omega\tau)e^{-\Delta\tau}\\
+&=-2\operatorname{Re}\frac{1}{\Delta-i\omega}\\
+&=-2\int_0^\infty d\tau\,e^{-\Delta\tau}\cos(\omega\tau)\\
 &=-\int_{-\infty}^\infty d\tau\,e^{i\omega\tau}e^{-\Delta|\tau|}.
 \end{aligned}
+$$ (rpa-cosine-transform)
+With the Fourier convention
 $$
-Thus the pair contributes $-e^{-\Delta|\tau|}\rho_{pp'}(1)\rho_{pp'}^*(2)$
-per spin state in imaginary time. For $\tau>0$, separating the
-energy and orbital factors gives
+\chi_0(\mathbf r,\mathbf r';i\omega)
+=\int_{-\infty}^\infty d\tau\,e^{i\omega\tau}
+\chi_0(\mathbf r,\mathbf r';\tau),
+$$
+the corresponding factor in imaginary time is therefore
+$-e^{-\Delta|\tau|}$.
+
+For a transition from an occupied state $(n,\mathbf k,\sigma)$
+to an empty state $(m,\mathbf k',\sigma)$, we have
+$\Delta=\epsilon_{m\mathbf k'\sigma}-\epsilon_{n\mathbf k\sigma}$.
+Measuring the KS energies relative to a Fermi energy $E_F$
+in the gap, $e_{n\mathbf k\sigma}=\epsilon_{n\mathbf k\sigma}-E_F$,
+we can separate the energy dependence,
+$$
+e^{-\Delta\tau}
+=e^{-(\epsilon_{m\mathbf k'\sigma}-\epsilon_{n\mathbf k\sigma})\tau}
+=e^{-e_{m\mathbf k'\sigma}\tau}e^{e_{n\mathbf k\sigma}\tau},
+\qquad \tau>0.
+$$
+Both factors decay with $\tau$, and their product is independent
+of the choice of $E_F$ within the gap.
+
+The orbital factors separate in the same way,
+$$
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}(\mathbf r)
+\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}^*(\mathbf r')
+=[\psi_{m\mathbf k'\sigma}(\mathbf r)\psi_{m\mathbf k'\sigma}^*(\mathbf r')]
+[\psi_{n\mathbf k\sigma}(\mathbf r')\psi_{n\mathbf k\sigma}^*(\mathbf r)].
+$$
+Unlike Eq. {eq}`rpa-band-sum-paired`, the real-space
+Adler–Wiser expression, Eq. {eq}`rpa-adler-wiser`, contains
+independent sums over $\mathbf k$ and $\mathbf k'$.
+Using time-reversal symmetry to
+[restrict the sum to occupied–empty transitions](#reduction-to-occupied-empty-transitions)
+and separating the energy and orbital factors, we obtain
 $$
 \begin{aligned}
-\chi_0(1,2;\tau)
+\chi_0(\mathbf r,\mathbf r';\tau)
 ={}&-\sum_\sigma g_\sigma
-\left[\sum_{\mathbf k'}\sum_{m\in{\rm unocc}}
-\psi_{m\mathbf k'\sigma}(1)\psi^*_{m\mathbf k'\sigma}(2)
-e^{-e_{m\mathbf k'\sigma}\tau}\right]\\
-&\quad{}\times
+\left[\sum_{\mathbf k'}\sum_{m\in{\rm vir}}
+\psi_{m\mathbf k'\sigma}(\mathbf r)\psi^*_{m\mathbf k'\sigma}(\mathbf r')
+e^{-e_{m\mathbf k'\sigma}\tau}\right]
 \left[\sum_{\mathbf k}\sum_{n\in{\rm occ}}
-\psi_{n\mathbf k\sigma}(2)\psi^*_{n\mathbf k\sigma}(1)
+\psi_{n\mathbf k\sigma}(\mathbf r')\psi^*_{n\mathbf k\sigma}(\mathbf r)
 e^{e_{n\mathbf k\sigma}\tau}\right],
 \qquad \tau>0.
 \end{aligned}
 $$ (rpa-chi0-factorized)
+The double sum over occupied–empty pairs has thus been
+replaced by a product of two independent sums.
 
 ### Imaginary-time Green's function
 
-We define the noninteracting Green's function by
+We can also derive Eq. {eq}`rpa-chi0-factorized` using the
+noninteracting Green's function.
+Following {cite:t}`ZhangMY26`, we define
 $$
-G^0_\sigma(1,2;\tau)
-=-\langle T_\tau\hat\psi_\sigma(1,\tau)
-\hat\psi_\sigma^\dagger(2,0)\rangle_0,
+G^0_\sigma(\mathbf r,\mathbf r';\tau)
+=-\langle T_\tau\hat\psi_\sigma(\mathbf r,\tau)
+\hat\psi_\sigma^\dagger(\mathbf r',0)\rangle_0,
 $$
 where $T_\tau$ orders the field operators in imaginary time.
-Imaginary-time evolution is generated by $\hat H_{\rm KS}-E_F\hat N$,
-where $\hat H_{\rm KS}$ is the second-quantized KS Hamiltonian and
-$\hat N$ is the particle-number operator. The one-electron energies
-entering $G^0$ are therefore
-$e_{n\mathbf k\sigma}=\epsilon_{n\mathbf k\sigma}-E_F$.
+The imaginary-time evolution is generated by
+$\hat H_{\rm KS}-E_F\hat N$, with $\hat H_{\rm KS}$ the
+second-quantized KS Hamiltonian and $\hat N$ the particle-number
+operator.
 
-For $\tau>0$, creating an electron at $2$ requires an empty state.
-For $\tau<0$, time ordering interchanges the two fermion operators,
-giving an extra minus sign, and the annihilation operator at $1$
-acts on an occupied state. We denote the spectral factor of each
-state by $g_{n\mathbf k\sigma}(\tau)$. Using the convention in
-Eq. (4) of {cite:t}`ZhangMY26`, we have
+Expanding the field operators in KS orbitals gives
 $$
 \begin{aligned}
-G^0_\sigma(1,2;\tau)
+G^0_\sigma(\mathbf r,\mathbf r';\tau)
 &=\sum_{n\mathbf k}
-\psi_{n\mathbf k\sigma}(1)\psi^*_{n\mathbf k\sigma}(2)
+\psi_{n\mathbf k\sigma}(\mathbf r)\psi^*_{n\mathbf k\sigma}(\mathbf r')
 g_{n\mathbf k\sigma}(\tau),\\
 g_{n\mathbf k\sigma}(\tau)
 &=e^{-e_{n\mathbf k\sigma}\tau}
@@ -406,26 +632,26 @@ g_{n\mathbf k\sigma}(\tau)
 f_{n\mathbf k\sigma},&\tau<0.
 \end{cases}
 \end{aligned}
+$$ (rpa-green-band)
+For $\tau>0$, only empty states contribute, whereas for
+$\tau<0$, only occupied states contribute.
+
+The imaginary-time density response is the negative
+time-ordered correlation of density fluctuations.
+For the noninteracting KS system, Wick's theorem gives
 $$
-In Eq. {eq}`rpa-chi0-factorized`, the first bracket together with
-the minus sign gives $G^0_\sigma(1,2;\tau)$, and the second bracket
-gives $G^0_\sigma(2,1;-\tau)$. At negative times, the first Green's
-function contains the occupied-state sum and the second the
-empty-state sum. This interchanges the two positions in the
-positive-time expression. By [reciprocity](#fourier-transforms-of-the-response),
-the charge response is unchanged. Thus, for $\tau\ne 0$,
-$$
-\chi_0(1,2;\tau)=
-\sum_\sigma g_\sigma G^0_\sigma(1,2;\tau)\,G^0_\sigma(2,1;-\tau).
+\chi_0(\mathbf r,\mathbf r';\tau)
+=\sum_\sigma g_\sigma
+G^0_\sigma(\mathbf r,\mathbf r';\tau)
+G^0_\sigma(\mathbf r',\mathbf r;-\tau).
 $$ (rpa-chi0-gg)
-The reversed spatial arguments of the second Green's function
-determine the order of the orbital indices in the response.
+Substituting Eq. {eq}`rpa-green-band` for both Green's functions,
+we recover Eq. {eq}`rpa-chi0-factorized` for $\tau>0$.
 
-### NAO expansion of the Green's function
+### Green's function in the NAO basis
 
-We now expand the Green's function in the NAO basis. By translational
-invariance, its expansion coefficients depend only on the difference
-between the two cell translations,
+Substituting Eq. {eq}`rpa-bloch` into Eq. {eq}`rpa-green-band`,
+we obtain the NAO expansion
 $$
 G^0_\sigma(\mathbf r,\mathbf r';\tau)
 =\sum_{ab}\sum_{\mathbf R_1\mathbf R_2}
@@ -433,67 +659,47 @@ G^0_\sigma(\mathbf r,\mathbf r';\tau)
 G^0_{ab,\sigma}(\mathbf R_2-\mathbf R_1,\tau)
 \varphi^*_{b\mathbf R_2}(\mathbf r').
 $$ (rpa-green-nao)
-Substituting Eq. {eq}`rpa-bloch` for the two Bloch states, we first
-sum over bands at fixed $\mathbf k$,
+At each $\mathbf k$, the sum over bands gives
 $$
 G^0_{ab,\sigma}(\mathbf k,\tau)
 =\sum_n c^a_{n\sigma}(\mathbf k)c^{b*}_{n\sigma}(\mathbf k)
 g_{n\mathbf k\sigma}(\tau).
 $$ (rpa-green-k)
-Since the second state is conjugated, the product of the Bloch phases
-is $e^{i\mathbf k\cdot\mathbf R_1}e^{-i\mathbf k\cdot\mathbf R_2}
-=e^{-i\mathbf k\cdot\mathbf R}$ with $\mathbf R=\mathbf R_2-\mathbf R_1$.
-The real-space coefficients are therefore
+The Bloch phases combine to give
+$e^{-i\mathbf k\cdot(\mathbf R_2-\mathbf R_1)}$.
+With $\mathbf R=\mathbf R_2-\mathbf R_1$, the real-space
+coefficients are therefore
 $$
 G^0_{ab,\sigma}(\mathbf R,\tau)
 =\frac{1}{N_k}\sum_{\mathbf k}e^{-i\mathbf k\cdot\mathbf R}
 G^0_{ab,\sigma}(\mathbf k,\tau).
 $$ (rpa-green-fourier)
-Each Green's function contains its own factor $1/N_k$ from the
-lattice transform, whereas the spin multiplicity $g_\sigma$ enters
-only once, in Eq. {eq}`rpa-chi0-gg`. We therefore use the occupation
-per spin state $f_{n\mathbf k\sigma}$ in $g_{n\mathbf k\sigma}(\tau)$.
-The weight $w_{\sigma n\mathbf k}$ in Eq. {eq}`rpa-band-sum` already
-includes both $g_\sigma$ and $1/N_k$.
-
-As $\tau\to 0^-$, $g_{n\mathbf k\sigma}(\tau)$ tends to
-$f_{n\mathbf k\sigma}$. Taking this limit in Eqs. {eq}`rpa-green-k`
-and {eq}`rpa-green-fourier` gives the
-[density matrix](exx.md#fock-exchange-operator) used in exact
-exchange and its [inverse Fourier transform](exx.md#real-space-formalism).
-With the convention adopted here,[^rpa-g-sign]
+Since $g_{n\mathbf k\sigma}(0^-)=f_{n\mathbf k\sigma}$,
+we recover the density matrix used in exact exchange,
+Eqs. {eq}`exx-density-matrix-k` and {eq}`exx-density-matrix-r`,
 $$
 G^0_{ab,\sigma}(\mathbf R,0^-)=D^{ab}_\sigma(\mathbf R).
 $$
 
-### Independent-particle response
+### Density response in the auxiliary basis
 
-To apply RI to Eq. {eq}`rpa-chi0-gg`, we first group the NAOs at
-each position. Temporarily including the cell labels in both the
-orbital and auxiliary indices, we write Eq. {eq}`rpa-green-nao` for
-the two factors as
+Substituting Eq. {eq}`rpa-green-nao` into
+Eq. {eq}`rpa-chi0-gg` and grouping the NAOs at each
+spatial position, we obtain
 $$
-\begin{aligned}
-G^0_\sigma(1,2;\tau)
-&=\sum_{ac}\varphi_a(1)G^0_{ac,\sigma}(\tau)\varphi_c^*(2),\\
-G^0_\sigma(2,1;-\tau)
-&=\sum_{db}\varphi_d(2)G^0_{db,\sigma}(-\tau)\varphi_b^*(1).
-\end{aligned}
-$$
-Multiplying and rearranging gives
-$$
-\chi_0(1,2;\tau)=\sum_\sigma g_\sigma\sum_{abcd}
+\chi_0(\mathbf r,\mathbf r';\tau)
+=\sum_\sigma g_\sigma\sum_{abcd}
 G^0_{ac,\sigma}(\tau)G^0_{db,\sigma}(-\tau)
-[\varphi_b^*(1)\varphi_a(1)]
-[\varphi_c^*(2)\varphi_d(2)].
+[\varphi_a(\mathbf r)\varphi_b(\mathbf r)]
+[\varphi_c(\mathbf r')\varphi_d(\mathbf r')].
 $$
-The bracketed products are $\rho_{ba}(1)$ and $\rho_{cd}(2)$
-in the notation of Eq. {eq}`pair-density`. Since the NAOs and ABFs
-are real, $\rho_{ba}=\rho_{ab}$, and the Coulomb-metric RI coefficients
-can be chosen real. Fitting both products and collecting the
-coefficient of $P_\mu(1)P_\nu^*(2)$, we obtain
+Here and in the following equation, the orbital and auxiliary
+indices include the cell labels.
+Within the [RI approximation](ri.md#basic-idea), we expand
+both orbital pair densities and collect the coefficient of
+$P_\mu(\mathbf r)P_\nu^*(\mathbf r')$,
 $$
-\chi_{0,\mu\nu}(\tau)\simeq
+\chi_{0,\mu\nu}(\tau)=
 \sum_\sigma g_\sigma\sum_{abcd}
 C^\mu_{ab}G^0_{ac,\sigma}(\tau)
 G^0_{db,\sigma}(-\tau)C^\nu_{cd}.
@@ -524,7 +730,7 @@ in Eq. {eq}`rpa-green-nao` gives
 $$
 \begin{aligned}
 \chi_{0,\mu\nu}(\mathbf R,\tau)
-\simeq{}&\sum_\sigma g_\sigma\sum_{abcd}
+={}&\sum_\sigma g_\sigma\sum_{abcd}
 \sum_{\mathbf R_a\mathbf R_b\mathbf R_c\mathbf R_d}
 C^{\mu\mathbf 0}_{a\mathbf R_a,b\mathbf R_b}
 C^{\nu\mathbf R}_{c\mathbf R_c,d\mathbf R_d}\\
@@ -533,21 +739,20 @@ G^0_{ac,\sigma}(\mathbf R_c-\mathbf R_a,\tau)
 G^0_{db,\sigma}(\mathbf R_b-\mathbf R_d,-\tau).
 \end{aligned}
 $$ (rpa-chi0-cells)
-Each orbital cell index runs over the Born–von Karman supercell.
-The displacements are understood modulo the supercell translations.
-In particular, $d$ is the first index of the negative-time Green's
-function and $b$ the second, giving the displacement
-$\mathbf R_b-\mathbf R_d$.
+The orbital cell indices run over the Born–von Karman supercell,
+with displacements understood modulo supercell translations.
+The reversed spatial arguments of the second Green's function
+give the displacement $\mathbf R_b-\mathbf R_d$.
 
-### Independent-particle response in RI-LVL
+### RI-LVL approach
 
-Let $\mu$ be on atom $I$ in the reference cell and $\nu$ on atom
-$J$ in cell $\mathbf R$. We now apply Eq. {eq}`exx-ri-lvl-expansion`
-to each orbital pair in Eq. {eq}`rpa-chi0-cells`. Each RI-LVL expansion
-contains one contribution from each orbital center. Multiplying
-the two expansions therefore gives four terms {cite:p}`ShiR24`.
+For $\mu\in I$ in the reference cell and $\nu\in J$ in cell
+$\mathbf R$, we insert Eq. {eq}`exx-ri-lvl-expansion` into
+Eq. {eq}`rpa-chi0-cells`.
+Each of the two orbital products gives two contributions,
+resulting in four terms {cite:p}`ShiR24`.
 
-For the first contribution, take $a\in I$ and $c\in J$. Let
+Consider first the contribution with $a\in I$ and $c\in J$. Let
 $\mathbf R'$ and $\mathbf R''$ denote the lattice translations of
 their partners relative to the respective ABF centers. Then
 $$
@@ -556,21 +761,21 @@ $$
 \mathbf R_c=\mathbf R,\qquad
 \mathbf R_d=\mathbf R+\mathbf R''.
 $$
-The two displacements in Eq. {eq}`rpa-chi0-cells` become $\mathbf R$
-and $\mathbf R'-\mathbf R-\mathbf R''$. For each of the other three
-contributions, we relabel the dummy orbital and cell indices so
-that $a$ and $c$ always denote the orbitals on the two ABF centers.
-Exchanging $a\leftrightarrow b$, $c\leftrightarrow d$, or both
-changes the orbital indices and displacement arguments of the
-Green's functions. The four terms then share the same two RI
-coefficients, giving {cite:p}`ZhangMY26`
+The two displacements in Eq. {eq}`rpa-chi0-cells` become
+$\mathbf R$ and $\mathbf R'-\mathbf R-\mathbf R''$.
+In the other three contributions, we interchange
+$a\leftrightarrow b$, $c\leftrightarrow d$, or both,
+together with their cell labels, so that $a$ and $c$ always
+denote the orbitals on the two ABF centers.
+Factoring out the common RI-LVL coefficients, we obtain
+{cite:p}`ZhangMY26`
 $$
 \begin{aligned}
 \chi_{0,\mu\nu}(\mathbf R,\tau)
-\simeq{}&
+={}&
 \sum_\sigma g_\sigma
 \sum_{a\in I,c\in J}\sum_{bd}\sum_{\mathbf R'\mathbf R''}
-C^\mu_{ab}(\mathbf R')C^\nu_{cd}(\mathbf R'')\\
+\tilde{C}^\mu_{ab}(\mathbf R')\tilde{C}^\nu_{cd}(\mathbf R'')\\
 &\quad{}\times\Big[
  G^0_{ac,\sigma}(\mathbf R,\tau)
  G^0_{db,\sigma}(\mathbf R'-\mathbf R-\mathbf R'',-\tau)\\
@@ -586,77 +791,42 @@ C^\mu_{ab}(\mathbf R')C^\nu_{cd}(\mathbf R'')\\
 \Big].
 \end{aligned}
 $$ (rpa-chi0-lvl)
-Only two lattice sums remain. Each sum can be restricted to orbital
-partners whose spatial supports overlap those of the corresponding
-orbitals on $I$ or $J$.
-
-If the RI coefficients include translations outside the supercell,
-we can fold equivalent images into the supercell by defining
+The two remaining lattice sums run over translations
+$\mathbf R'$ and $\mathbf R''$ for which the corresponding
+NAO pairs overlap.
+These translations may extend beyond the Born–von Karman
+supercell.
+On the [unshifted mesh](#ri-expansion-of-transition-densities),
+Eq. {eq}`rpa-green-fourier` gives
+$G^0_{ab,\sigma}(\mathbf R+\mathbf L,\tau)
+=G^0_{ab,\sigma}(\mathbf R,\tau)$
+for every supercell translation $\mathbf L$.
+We can therefore fold equivalent images of the RI-LVL
+coefficients into the supercell,
 $$
 \overline C^\mu_{ab}(\mathbf R')
-=\sum_{\mathbf L}C^\mu_{ab}(\mathbf R'+\mathbf L),
-$$
-where $\mathbf R'$ lies in the supercell and $\mathbf L$ runs over
-supercell translations. On the [unshifted mesh](#transition-density),
-$e^{-i\mathbf k\cdot\mathbf L}=1$ for every $\mathbf k$, so
-Eq. {eq}`rpa-green-fourier` gives
-$G^0_{ab,\sigma}(\mathbf R+\mathbf L,\tau)=G^0_{ab,\sigma}(\mathbf R,\tau)$.
-For example, in the first term of Eq. {eq}`rpa-chi0-lvl`,
-$$
-\begin{aligned}
-&\sum_{\mathbf L} C^\mu_{ab}(\mathbf R'+\mathbf L)
-G^0_{db,\sigma}(\mathbf R'+\mathbf L-\mathbf R-\mathbf R'',-\tau)\\
-&\qquad=\overline C^\mu_{ab}(\mathbf R')
-G^0_{db,\sigma}(\mathbf R'-\mathbf R-\mathbf R'',-\tau).
-\end{aligned}
-$$
-The same argument applies to $\mathbf R''$ and to the other three
-terms. If the electronic mesh were shifted by $\mathbf k_0$, adding
-$\mathbf L$ to a Green's-function displacement would introduce a
-phase $e^{-i\mathbf k_0\cdot\mathbf L}$ in Eq. {eq}`rpa-green-fourier`.
-The simple image sum would then miss this phase.
+:=\sum_{\mathbf L}\tilde{C}^\mu_{ab}(\mathbf R'+\mathbf L).
+$$ (rpa-ri-folded)
+We can thus evaluate Eq. {eq}`rpa-chi0-lvl` either with
+$\overline C$ and both lattice sums restricted to the supercell,
+or with $\tilde C$ and the Green's function displacements
+reduced modulo supercell translations.
 
-LibRI folds the coefficients before the contraction. On the
-unshifted mesh, the native LibRPA routine obtains the same sum
-by retaining the supplied translations and reducing the
-Green's-function displacements modulo the supercell translations
-during the contraction.
+### Fourier transforms
 
-### Fourier transforms of the response
-
-Reversing $\tau$ in Eq. {eq}`rpa-chi0-gg` interchanges the positions
-in the response, $\chi_0(1,2;-\tau)=\chi_0(2,1;\tau)$.
-For real ABFs, interchanging the positions exchanges the two
-auxiliary indices. Translating the new first ABF back to the
-reference cell then gives
-$$
-\chi_{0,\mu\nu}(\mathbf R,-\tau)
-=\chi_{0,\nu\mu}(-\mathbf R,\tau).
-$$
-Time reversal gives a second relation. For each state $p$ and its
-time-reversed partner $\bar p$, the phase cancels in the product
-$$
-\psi_{\bar p}(1)\psi_{\bar p}^*(2)
-=\psi_p^*(1)\psi_p(2)=\psi_p(2)\psi_p^*(1).
-$$
-Replacing every state in Eq. {eq}`rpa-chi0-factorized` by its
-time-reversed partner therefore interchanges positions $1$ and $2$
-in each bracket and leaves the sum over states and spins unchanged.
-Thus the charge response is reciprocal,
-$$
-\chi_{0,\nu\mu}(-\mathbf R,\tau)=\chi_{0,\mu\nu}(\mathbf R,\tau).
-$$
-Together, the two relations imply that the response is even in $\tau$.
-
-At each $\tau$, the lattice transform in Eq. {eq}`rpa-lattice-fourier`
-gives
+We transform the real-space response to reciprocal space
+at each imaginary time,
 $$
 \chi_{0,\mu\nu}(\mathbf q,\tau)
 =\sum_{\mathbf R}e^{i\mathbf q\cdot\mathbf R}
 \chi_{0,\mu\nu}(\mathbf R,\tau).
 $$
-Since this matrix is even in $\tau$, its time Fourier transform
-reduces to a cosine transform,
+
+As shown in Eq. {eq}`rpa-cosine-transform`, each paired
+transition contributes a factor proportional to
+$e^{-\Delta|\tau|}$.
+The response is therefore even in $\tau$, and its Fourier
+transform reduces to a cosine transform,
 $$
 \begin{aligned}
 \chi_{0,\mu\nu}(\mathbf q,i\omega)
@@ -666,90 +836,93 @@ $$
 \chi_{0,\mu\nu}(\mathbf q,\tau).
 \end{aligned}
 $$ (rpa-chi0-fourier)
-The factor of two comes from the two time branches and is independent
-of the spin multiplicity. We can also transform in time first,
-since the lattice sum and the time integral commute.
+Since the lattice sum and the time integral commute,
+we can perform the two transforms in either order.
 
-We can now check the equivalence of the two methods. Once the RI
-coefficients of the orbital products are fixed, we can perform
-the RI contraction and the band sums in either order. Inserting
-the band expansions of the two Green's functions, we recover the same
-two fitted transition densities as in Eq. {eq}`rpa-transition-density`.
-For each occupied–empty pair, Eqs. {eq}`rpa-momentum` and
-{eq}`rpa-cosine-transform` give
+To verify the equivalence with the conventional approach,
+we substitute Eqs. {eq}`rpa-green-k` and {eq}`rpa-green-fourier`
+into Eq. {eq}`rpa-chi0-cells` and interchange the RI contractions
+and band sums.
+The RI contractions recover the transition density coefficients
+in Eq. {eq}`rpa-transition-density-ri`, while the lattice Fourier
+transform imposes momentum conservation, Eq. {eq}`rpa-momentum`.
+For $\tau>0$, we thus obtain
 $$
-\begin{aligned}
-\frac{1}{N_k^2}\sum_{\mathbf R}
-e^{i(\mathbf q+\mathbf k-\mathbf k')\cdot\mathbf R}
-&=\frac{1}{N_k}\delta_{\mathbf k',\mathbf k+\mathbf q},\\
--2\int_0^\infty d\tau\,e^{-\Delta\tau}\cos(\omega\tau)
-&=-\frac{2\Delta}{\Delta^2+\omega^2}.
-\end{aligned}
+\chi_{0,\mu\nu}(\mathbf q,\tau)
+=-\frac{1}{N_k}\sum_\sigma g_\sigma\sum_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+e^{-\Delta\tau}
+D^\mu_{\sigma nm}(\mathbf k,\mathbf q)
+D^{\nu*}_{\sigma nm}(\mathbf k,\mathbf q).
 $$
-With the same RI approximation and exact Fourier transforms, the two
-methods therefore give the same response, Eq. {eq}`rpa-band-sum-paired`.
-The space-time method avoids summing explicitly over occupied–empty
-pairs at each frequency. In practice, discretizing the time integral
-introduces an additional approximation.
+Applying the cosine transform, Eq. {eq}`rpa-cosine-transform`,
+recovers Eq. {eq}`rpa-band-sum-paired`.
+The two approaches are therefore equivalent for the same
+RI coefficients and exact Fourier transforms.
 
-### Minimax grids
+(minimax-grids)=
+In practice, we evaluate the cosine transform on a discrete
+imaginary-time grid.
+For transition energies between $\Delta_{\min}$ and
+$\Delta_{\max}$, the grid must resolve characteristic decay
+times from $1/\Delta_{\max}$ to $1/\Delta_{\min}$.
+**Minimax grids** are constructed for this range of transition
+energies {cite:p}`KaltakM14`.
 
-Let $\Delta_{\min}$ and $\Delta_{\max}$ denote the smallest and
-largest occupied–empty transition energies included in the
-calculation. The time grid must resolve decays with characteristic
-times ranging from $1/\Delta_{\max}$ to $1/\Delta_{\min}$.
-The minimax time and frequency grids are constructed for this
-range of transition energies {cite:p}`KaltakM14`.
-
-With the positive time points $\tau_l$ fixed, we choose the
-coefficients $\gamma_{jl}$ for each target frequency $\omega_j$
-so that the discrete cosine sum approximates the Fourier transform
-of the even function $e^{-\Delta|\tau|}$ over the chosen range of
-transition energies {cite:p}`LiuP16,ZhangMY26`,
+For positive time nodes $\tau_l$ and frequency nodes $\omega_j$,
+we approximate the cosine transform of each exponential by
+a weighted sum {cite:p}`LiuP16,ZhangMY26`,
 $$
-\sum_l\gamma_{jl}\cos(\omega_j\tau_l)e^{-\Delta\tau_l}
-\simeq\frac{2\Delta}{\Delta^2+\omega_j^2}.
+\sum_l T_{jl}e^{-\Delta\tau_l}
+\simeq\frac{2\Delta}{\Delta^2+\omega_j^2},
+\qquad
+\Delta_{\min}\leq\Delta\leq\Delta_{\max}.
 $$
-Defining the transformation matrix by
-$$
-T_{jl}=\gamma_{jl}\cos(\omega_j\tau_l),
-$$
-we obtain the discrete form of Eq. {eq}`rpa-chi0-fourier`,
+The transformation matrix $T_{jl}$ incorporates the cosine
+factor and the contributions from both time branches.
+The discrete form of Eq. {eq}`rpa-chi0-fourier` then reads
 $$
 \chi_{0,\mu\nu}(\mathbf q,i\omega_j)
 \simeq\sum_l T_{jl}\chi_{0,\mu\nu}(\mathbf q,\tau_l).
 $$ (rpa-chi0-discrete)
-With this definition, $T_{jl}$ includes both the cosine and the
-contributions from the two time branches. LibRPA obtains this
-matrix from GreenX and uses it directly in Eq. {eq}`rpa-chi0-discrete`.
-For the collinear-spin representations considered here, LibRPA
-uses $g_\sigma=2/N_s$ in Eq. {eq}`rpa-chi0-gg`, where $N_s$ is the
-number of explicitly represented spin channels. This factor is
-independent of the two time branches.
+LibRPA obtains the transformation matrix from GreenX.
 
-### Computational cost of the space-time method
+(computational-cost-of-the-space-time-method)=
+### Computational cost
 
-For a fixed basis size per atom, Eq. {eq}`rpa-green-k` involves
-a sum over $\mathcal O(N)$ bands for each of $\mathcal O(N^2)$
-orbital pairs. At fixed numbers of $\mathbf k$ points and
-imaginary-time points, constructing the Green's functions thus
-costs $\mathcal O(N^3)$.
+For a fixed basis size per atom, Eq. {eq}`rpa-green-k`
+involves a sum over $\mathcal O(N)$ bands for each of $\mathcal O(N^2)$
+NAO pairs.
+Constructing the Green's functions at $\pm\tau_l$ for
+$N_\tau$ positive time nodes therefore costs
+$$
+\mathcal O(N_s N_k N_\tau N^3).
+$$
 
-At fixed atomic density, NAO cutoff radii, and basis size per atom,
-each center has a bounded number of orbital partners with overlapping
-spatial supports. The cost of Eq. {eq}`rpa-chi0-lvl` for a given pair
-of auxiliary centers is then independent of $N$. Summing over all
-pairs costs $\mathcal O(N^2)$ even without exploiting the spatial
-decay of the Green's functions {cite:p}`ShiR24`.
+As in the [conventional approach](#conventional-reciprocal-space-approach),
+only a bounded number of NAO pairs contribute to each ABF.
+Evaluating Eq. {eq}`rpa-chi0-lvl` for a given pair of ABFs
+and lattice displacement therefore costs $\mathcal O(1)$ per spin
+channel and time node.
+Summing over all ABF pairs and the $N_k$ cells of the
+supercell costs
+$$
+\mathcal O(N_s N_k N_\tau N^2),
+$$
+even without exploiting the spatial decay of the Green's
+functions {cite:p}`ShiR24`.
 
-Keeping the meshes and the numbers of time and frequency points
-fixed, the Fourier transforms also scale as $\mathcal O(N^2)$.
-The dense matrix factorizations in Eq. {eq}`rpa-energy-discrete`
-still scale as $\mathcal O(N^3)$. Under these assumptions, the
-overall cost of the space-time method scales as $\mathcal O(N^3)$,
-compared with $\mathcal O(N^4)$ for the conventional method.
+Using fast Fourier transforms, the lattice transforms of
+the Green's functions and the response cost
+$\mathcal O(N_s N_\tau N^2 N_k\log N_k)$ and
+$\mathcal O(N_\tau N^2 N_k\log N_k)$, respectively.
+The discrete cosine transform in Eq. {eq}`rpa-chi0-discrete`
+costs $\mathcal O(N_q N_\omega N_\tau N^2)$.
 
-[^rpa-g-sign]: LibRPA's `MeanField::get_gf_cplx_imagtimes_Rs` returns
-    the negative of the Green's function defined here for both time
-    branches. Its limit as $\tau\to 0^-$ is therefore $-D^{ab}_\sigma(\mathbf R)$.
-    The two minus signs cancel in Eq. {eq}`rpa-chi0-gg`.
+At fixed time and frequency grids, constructing the Green's
+functions thus gives the leading cost in system size,
+$\mathcal O(N^3 N_k)$, compared with $\mathcal O(N^4 N_k^2)$ for the
+conventional reciprocal-space approach.
+
+[^trs-degenerate-out-prod]: For degenerate states, we can choose time-reversed bases
+    within the corresponding degenerate subspaces without affecting the sum of the outer products.

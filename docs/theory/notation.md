@@ -45,8 +45,10 @@ auxiliary basis.
 | $N_{\rm aux}$ | Number of auxiliary functions per unit cell |
 | $C^\mu_{ab}$, $C_{ab}$ | RI coefficient of $P_\mu$ in the fit of $\rho_{ab}$ and the vector of coefficients for the pair $ab$ |
 | $C^{\mu\mathbf T}_{a\mathbf R,b\mathbf R'}$ | The same RI coefficient with the cells of the auxiliary function and the two orbitals shown explicitly |
-| $C^\mu_{ab}(\mathbf R)$ | RI-LVL coefficient on the center of $a$ for the orbital pair $a\mathbf 0,b\mathbf R$, as in Eq. {eq}`exx-ri-lvl-expansion` |
-| $\mathcal C^\mu_{ab}(\mathbf k)$ | Lattice Fourier transform of $C^\mu_{ab}(\mathbf R)$ with phase $e^{i\mathbf k\cdot\mathbf R}$ |
+| $C^\mu_{ab}(\mathbf k,\mathbf k')$ | RI coefficient of the Bloch orbital product $\varphi^*_{a\mathbf k}\varphi_{b\mathbf k'}$ in the auxiliary basis at momentum transfer $\mathbf k'-\mathbf k$ |
+| $\tilde{C}^\mu_{ab}(\mathbf R)$ | Center-resolved RI-LVL coefficient on the center of $a$ for the orbital pair $a\mathbf 0,b\mathbf R$, as in Eq. {eq}`exx-ri-lvl-expansion` |
+| $\tilde{C}^\mu_{ab}(\mathbf k)$ | Lattice Fourier transform of $\tilde C^\mu_{ab}(\mathbf R)$ with phase $e^{i\mathbf k\cdot\mathbf R}$ |
+| $\overline C^\mu_{ab}(\mathbf R)$ | RI-LVL coefficient obtained by folding equivalent images into the Born–von Karman supercell, as in Eq. {eq}`rpa-ri-folded` |
 | $L_{ab}$, $v_{ab}^{\rm loc}$ | Inverse Coulomb matrix and vector of three-center integrals in the local fit of orbital pair $ab$ |
 | $D^{ab}_\sigma(\mathbf R)$ | Coefficient of $\varphi_{a\mathbf 0}(\mathbf r)\varphi^*_{b\mathbf R}(\mathbf r')$ in the density matrix for spin $\sigma$ |
 
@@ -95,14 +97,14 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | :--- | :--- |
 | $\psi_{n\mathbf k\sigma}$, $\epsilon_{n\mathbf k\sigma}$ | Bloch state and energy of band $n$ at $\mathbf k$ in spin channel $\sigma$. The spin index (also written $s$) is often implicit. |
 | $u_{n\mathbf k}$ | Cell-periodic part of a Bloch state |
-| $N_s$, $N_{\rm occ}$, $N_{\rm unocc}$ | Numbers of spin channels, occupied bands, and empty bands |
-| $E_F$, $e_n$ | Fermi energy and state energy relative to it, $e_n=\epsilon_n-E_F$ |
+| $N_s$, $N_{\rm occ}$, $N_{\rm vir}$ | Numbers of explicitly represented spin channels, occupied bands, and empty bands |
+| $E_F$, $e_{n\mathbf k\sigma}$ | Fermi energy and KS state energy relative to it, $e_{n\mathbf k\sigma}=\epsilon_{n\mathbf k\sigma}-E_F$ |
 | $f_{n\mathbf k\sigma}$ | Occupation per spin state, $0\le f_{n\mathbf k\sigma}\le 1$ |
 | $g_\sigma$ | Spin multiplicity, 1 for explicit spin channels and 2 for a single spin-degenerate channel |
-| $w_{\sigma n\mathbf k}$ | Weighted occupation $g_\sigma w_{\mathbf k}f_{n\mathbf k\sigma}$ |
 | $\Delta_{mn}(\mathbf k)$ | Vertical interband energy difference $\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$ at fixed $\mathbf k$ |
-| $\Delta$ | Energy of an occupied–empty transition, $\epsilon_{m,\mathbf k+\mathbf q}-\epsilon_{n\mathbf k}$ |
+| $\Delta$ | Energy of an occupied–empty transition, $\epsilon_{m\mathbf k'\sigma}-\epsilon_{n\mathbf k\sigma}>0$ |
 | $v^\alpha_{mn}(\mathbf k)$ | Velocity matrix element $\langle\psi_{m\mathbf k}\vert v^\alpha\vert\psi_{n\mathbf k}\rangle$ along Cartesian direction $\alpha$ |
+| $\rho_{n\mathbf k\sigma,m\mathbf k'\sigma}$ | Transition density $\psi^*_{n\mathbf k\sigma}\psi_{m\mathbf k'\sigma}$ |
 | $D^\mu_{\sigma nm}(\mathbf k,\mathbf q)$ | Transition density coefficient for $\psi^*_{n\mathbf k\sigma}\psi_{m,\mathbf k+\mathbf q,\sigma}$ with the factor $1/N_k$ removed, as in Eq. {eq}`rpa-transition-density` |
 
 ## Response and screened interaction
@@ -110,14 +112,16 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | Symbol | Definition |
 | :--- | :--- |
 | $\tau$, $i\omega$ | Imaginary time and imaginary frequency |
-| $N_\omega$ | Number of imaginary frequencies |
-| $T_{jl}$ | Matrix element for the cosine transform from $\tau_l$ to $i\omega_j$, including both time branches |
+| $N_\tau$, $N_\omega$ | Numbers of positive imaginary-time nodes and imaginary-frequency nodes |
+| $T_{jl}$ | Matrix element of the discrete cosine transform from $\tau_l$ to $i\omega_j$, including both time branches, as in Eq. {eq}`rpa-chi0-discrete` |
 | $w_j^\omega$ | Weight at $\omega_j$ for integration over positive frequencies with measure $d\omega$ |
 | $G^0$, $G$ | Noninteracting Green's function of the reference system and interacting Green's function |
-| $g_{n\mathbf k\sigma}(\tau)$ | Imaginary-time contribution of state $(n,\mathbf k,\sigma)$ to $G^0$ in the band basis |
+| $g_{n\mathbf k\sigma}(\tau)$ | Imaginary-time Green's function of a KS state, as in Eq. {eq}`rpa-green-band` |
+| $G^0_{ab,\sigma}(\mathbf k,\tau)$ | NAO expansion coefficient of the noninteracting Green's function at wave vector $\mathbf k$, as in Eq. {eq}`rpa-green-k` |
 | $G^0_{ab,\sigma}(\mathbf R,\tau)$ | NAO expansion coefficient of $G^0_\sigma$ for orbitals $a\mathbf 0$ and $b\mathbf R$, as in Eq. {eq}`rpa-green-nao` |
 | $\hat V_{\rm ee}$ | Many-electron Coulomb interaction operator $\sum_{i<j}v(\mathbf r_i,\mathbf r_j)$ |
 | $\chi_0$, $\chi^0$ | Independent-particle response |
+| $\chi_{0,\mu\nu}(\mathbf R,\tau)$ | Imaginary-time response coefficient for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-chi0-cells` |
 | $\chi_\lambda$ | Density response to an external potential with the Coulomb interaction scaled by $\lambda$ |
 | $\chi_{\lambda,\mu\nu}(\mathbf R,i\omega)$ | Expansion coefficient of $\chi_\lambda$ for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-lattice-fourier` |
 | $\Pi$, $\widetilde\Pi$ | $V\chi_0$ and its symmetrized form $V^{1/2}\chi_0 V^{1/2}$ |

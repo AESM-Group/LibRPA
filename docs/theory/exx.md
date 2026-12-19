@@ -19,13 +19,15 @@ normalized in a Born–von Karman supercell of $N_k$ unit cells.
 The occupation number $f_{n\mathbf k\sigma}$ ranges
 from 0 to 1, and the factor $1/2$ avoids double counting of electron
 pairs.
+The sum over $\sigma$ includes both spin channels, even when
+they are degenerate.
 In real space, the nonlocal exchange operator $\hat\Sigma^{\rm x}_\sigma$ is defined as
 $$
 \Sigma^{\rm x}_\sigma(\mathbf r,\mathbf r')
 =- v(\mathbf r, \mathbf r')
 \sum_{m\mathbf k'} f_{m\mathbf k'\sigma}\,
  \psi_{m\mathbf k'\sigma}(\mathbf r)
- \psi^*_{m\mathbf k'\sigma}(\mathbf r')
+ \psi^*_{m\mathbf k'\sigma}(\mathbf r'),
 $$
 where $v(\mathbf r, \mathbf r') = 1/|\mathbf r-\mathbf r'|$ is the bare Coulomb interaction.
 Projecting this expression onto the KS orbitals gives the exchange matrix element
@@ -99,7 +101,7 @@ $$
 D^{bc}_{\sigma}(\mathbf k) = \sum_{n} f_{n\mathbf k\sigma}
   c^{b}_{n\sigma}(\mathbf k)
   c^{c*}_{n\sigma}(\mathbf k),
-$$
+$$ (exx-density-matrix-k)
 and introduce the exchange operator in the one-electron basis
 $$
 \begin{aligned}
@@ -185,9 +187,10 @@ We retain the complex conjugation signs on the real-space orbitals for clarity,
 although the AOs are usually chosen to be real.
 Here we have used the inverse Fourier transform for the density matrix
 $$
-\mathbf D(\mathbf R) =
-\frac{1}{N_k} \sum_{\mathbf k} e^{-i\mathbf k\cdot\mathbf R} \mathbf D(\mathbf k).
-$$
+\mathbf D_\sigma(\mathbf R)
+=\frac{1}{N_k} \sum_{\mathbf k} e^{-i\mathbf k\cdot\mathbf R}
+\mathbf D_\sigma(\mathbf k).
+$$ (exx-density-matrix-r)
 
 To simplify the expression, we use translational symmetry to eliminate one of the four lattice sums.
 Making the substitutions $\mathbf R \to \mathbf R + \mathbf T$, $\mathbf R' \to \mathbf R' + \mathbf T$, and $\mathbf T' \to \mathbf T' + \mathbf T$, we obtain
@@ -366,47 +369,40 @@ associated with the product.
 
 Let $a\in I$, $b\in J$, $c\in K$, and $d\in L$ denote NAOs
 centered on atoms $I$, $J$, $K$, and $L$, respectively.
-Using the RI-LVL expansion introduced on the [RI](ri.md) page,
-the two orbital products in the four-center integral can be written as
-
+Applying the [RI-LVL approximation](ri.md#local-approximation-to-ri-v)
+to an orbital pair density, we obtain
 $$
 \begin{aligned}
 \varphi_{a\mathbf 0}(\mathbf r) \varphi_{b\mathbf R}(\mathbf r)
 \simeq {}&
- \sum_{\mu\in I} C^\mu_{ab}(\mathbf R)
+ \sum_{\mu\in I} \tilde{C}^\mu_{ab}(\mathbf R)
  P_{\mu\mathbf 0}(\mathbf r)
- + \sum_{\mu\in J} C^\mu_{ba}(-\mathbf R)
+ + \sum_{\mu\in J} \tilde{C}^\mu_{ba}(-\mathbf R)
  P_{\mu\mathbf R}(\mathbf r),
 \end{aligned}
 $$ (exx-ri-lvl-expansion)
 where we have used the permutation symmetry and translational
-invariance of the RI coefficients and introduced the shorthand
-notation
+invariance of the RI coefficients.
+Here $\tilde{C}^\mu_{ab}(\mathbf R)$ denotes the center-resolved
+RI-LVL coefficient associated with the ABF $\mu$ on the center
+of $a$ for the orbital pair $a\mathbf 0,b\mathbf R$.
 
-$$
-C^\mu_{ab}(\mathbf R)
-:= C^{\mu\mathbf 0}_{a\mathbf 0,b\mathbf R},
-\qquad \mu\in I.
-$$
-For an on-site orbital product, we adopt the convention that
-each term carries half of the single-center expansion coefficient.
 Applying Eq. {eq}`exx-ri-lvl-expansion` to the two orbital products
 in the four-center integral gives
-
 $$
 \begin{aligned}
 \varphi_{a\mathbf 0}(\mathbf r) \varphi_{b\mathbf R'}(\mathbf r)
 \simeq {}&
- \sum_{\mu\in I} C^\mu_{ab}(\mathbf R')
+ \sum_{\mu\in I} \tilde{C}^\mu_{ab}(\mathbf R')
  P_{\mu\mathbf 0}(\mathbf r)
- + \sum_{\mu\in J} C^\mu_{ba}(-\mathbf R')
+ + \sum_{\mu\in J} \tilde{C}^\mu_{ba}(-\mathbf R')
  P_{\mu\mathbf R'}(\mathbf r), \\
  \varphi_{c\mathbf R''}(\mathbf r')
  \varphi_{d\mathbf R}(\mathbf r')
  \simeq {}&
-  \sum_{\nu\in K} C^\nu_{cd}(\mathbf R-\mathbf R'')
+  \sum_{\nu\in K} \tilde{C}^\nu_{cd}(\mathbf R-\mathbf R'')
   P_{\nu\mathbf R''}(\mathbf r')
- + \sum_{\nu\in L} C^\nu_{dc}(\mathbf R''-\mathbf R)
+ + \sum_{\nu\in L} \tilde{C}^\nu_{dc}(\mathbf R''-\mathbf R)
  P_{\nu\mathbf R}(\mathbf r').
  \end{aligned}
 $$
@@ -423,24 +419,24 @@ $$
  D^{bc}_{\sigma}(\mathbf R''-\mathbf R')
  \Bigg[
  \sum_{\mu\in I}\sum_{\nu\in K}
- C^\mu_{ab}(\mathbf R')
+ \tilde{C}^\mu_{ab}(\mathbf R')
  V_{\mu\nu}(\mathbf R'')
- C^\nu_{cd}(\mathbf R-\mathbf R'') \\
+ \tilde{C}^\nu_{cd}(\mathbf R-\mathbf R'') \\
 &\qquad+
  \sum_{\mu\in I}\sum_{\nu\in L}
- C^\mu_{ab}(\mathbf R')
+ \tilde{C}^\mu_{ab}(\mathbf R')
  V_{\mu\nu}(\mathbf R)
- C^\nu_{dc}(\mathbf R''-\mathbf R) \\
+ \tilde{C}^\nu_{dc}(\mathbf R''-\mathbf R) \\
 &\qquad+
  \sum_{\mu\in J}\sum_{\nu\in K}
- C^\mu_{ba}(-\mathbf R')
+ \tilde{C}^\mu_{ba}(-\mathbf R')
  V_{\mu\nu}(\mathbf R''-\mathbf R')
- C^\nu_{cd}(\mathbf R-\mathbf R'') \\
+ \tilde{C}^\nu_{cd}(\mathbf R-\mathbf R'') \\
 &\qquad+
  \sum_{\mu\in J}\sum_{\nu\in L}
- C^\mu_{ba}(-\mathbf R')
+ \tilde{C}^\mu_{ba}(-\mathbf R')
  V_{\mu\nu}(\mathbf R-\mathbf R')
- C^\nu_{dc}(\mathbf R''-\mathbf R)
+ \tilde{C}^\nu_{dc}(\mathbf R''-\mathbf R)
  \Bigg].
 \end{aligned}
 $$ (exx-real-space)

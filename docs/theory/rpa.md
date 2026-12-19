@@ -503,7 +503,7 @@ where $I$ is the identity matrix.
 To solve for $V\chi_\lambda$, we first examine the eigenvalues of $\Pi$.
 For a time-reversal-invariant reference,
 $\chi_0$ is Hermitian and negative semidefinite on the imaginary-frequency axis,
-as we will see by [pairing transitions](chi0.md#pairing-transitions-at-fixed-momentum-transfer).
+as shown by the [reduction to occupied-empty transitions](chi0.md#reduction-to-occupied-empty-transitions).
 Although $\Pi=V\chi_0$ is not necessarily Hermitian, we can
 introduce its symmetrized form
 $$
@@ -595,14 +595,8 @@ expression in Eq. {eq}`rpa-energy`.
 
 The analytical integration over the coupling strength leaves
 two numerical tasks in Eq. {eq}`rpa-energy`: constructing the
-independent-particle response $\chi_0(\mathbf q,i\omega)$ and
-evaluating the frequency integral.
-
-The [independent-particle density response](chi0.md) can be
-calculated either by explicitly summing over band transitions
-or using the space-time method.
-Both approaches yield the same response matrix in the auxiliary
-basis, apart from numerical approximations.
+[independent-particle response](chi0.md) $\chi_0(\mathbf q,i\omega)$
+and evaluating the frequency integral.
 
 ### Frequency integration
 
@@ -613,8 +607,12 @@ $$
 \int_0^\infty d\omega\,F(\omega)
 \simeq\sum_j w_j^\omega F(\omega_j).
 $$
-In the space-time method, the frequency nodes are obtained
-from [minimax grids](chi0.md#minimax-grids).
+In the space-time method, we use
+{ref}`minimax grids <minimax-grids>` for the imaginary-time
+and imaginary-frequency nodes.
+The frequency integration weights $w_j^\omega$ are distinct
+from the transformation matrix $T_{jl}$ in
+Eq. {eq}`rpa-chi0-discrete`.
 With $\Pi_j(\mathbf q)=V(\mathbf q)\chi_0(\mathbf q,i\omega_j)$,
 the energy is
 $$
