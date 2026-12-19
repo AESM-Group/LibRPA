@@ -13,12 +13,15 @@
 import os
 import re
 import sys
+from copy import copy
 from docutils import nodes
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 from pybtex.plugin import register_plugin
 from pybtex.style.formatting.alpha import Style as AlphaStyle
 from pybtex.style.labels import BaseLabelStyle
+from sphinxcontrib.bibtex.citation_target import parse_citation_targets
+from sphinxcontrib.bibtex.domain import BibtexDomain
 sys.path.insert(0, os.path.abspath('.'))
 
 
@@ -60,6 +63,24 @@ extensions = [
     "sphinxcontrib.doxylink",
     "sphinxcontrib.bibtex",
 ]
+
+
+class SourceOrderBibtexDomain(BibtexDomain):
+    def resolve_xref(self, env, fromdocname, builder, typ, target, node, contnode):
+        # sphinxcontrib-bibtex formats references in self.citations order.
+        # Give this group its own ordering without changing the bibliography.
+        domain = self
+        if "," in target:
+            groups = {t.key: [] for t in parse_citation_targets(target)}
+            for citation in self.citations:
+                if citation.key in groups:
+                    groups[citation.key].append(citation)
+            citations = [c for group in groups.values() for c in group]
+            domain = copy(self)
+            domain.data = dict(self.data, citations=citations)
+        return BibtexDomain.resolve_xref(
+            domain, env, fromdocname, builder, typ, target, node, contnode
+        )
 
 
 class BibKeyLabels(BaseLabelStyle):
@@ -240,6 +261,7 @@ def set_sidebar_defaults(app, pagename, templatename, context, doctree):
 
 
 def setup(app):
+    app.add_domain(SourceOrderBibtexDomain, override=True)
     app.connect("source-read", prepare_markdown)
     app.connect("doctree-read", mark_math_continuations)
     app.connect("html-page-context", enable_bibliography_math, priority=400)
