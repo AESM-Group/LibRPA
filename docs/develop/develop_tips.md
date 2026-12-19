@@ -43,7 +43,7 @@ event triggers.
 | `scheduler.yml` | Controls event triggers, concurrency, path filtering, and job dependencies |
 | `checks.yml` | Checks the runtime option definitions, the Fortran stub module, and the Python scripts |
 | `risk-tier.yml` | Gives the minimum risk tier and checks the PR description. See "Risk tiers" |
-| `ci-oneapi.yml` | Builds LibRPA with oneAPI, runs unit and regression tests, and checks FFT use in the four-rank LibRI regressions |
+| `ci-oneapi.yml` | Builds LibRPA with oneAPI and runs the unit tests and the regression tests |
 | `ci-gpu.yml` | Builds and installs CPU+CUDA and CPU+HIP in toolkit containers; compiles tests and links an installed consumer without GPU execution |
 | `deploy-ghpages-doc.yml` | Builds the documentation independently |
 
