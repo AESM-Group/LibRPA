@@ -413,9 +413,11 @@ int main(int argc, char **argv)
     test_response();
     test_cs_inputs();
     // Both local routes use the spatial FFT before the minimax cosine transform.
-    for (LibrpaParallelRouting routing : {LIBRPA_ROUTING_ATOMPAIR, LIBRPA_ROUTING_RTAU})
+    for (const auto &[routing, spins] :
+         {std::pair{LIBRPA_ROUTING_ATOMPAIR, 1}, std::pair{LIBRPA_ROUTING_ATOMPAIR, 2},
+          std::pair{LIBRPA_ROUTING_RTAU, 1}, std::pair{LIBRPA_ROUTING_RTAU, 2}})
     {
-        Fixture f(2, routing, true);
+        Fixture f(spins, routing, true);
         f.ds.tfg.reset(16);
         f.ds.tfg.generate_minimax(0.8, 3.0);
         f.method = LIBRPA_METHOD_SPACE_TIME;
