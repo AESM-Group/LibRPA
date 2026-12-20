@@ -1,5 +1,6 @@
 #include "reader_nao_overlap.h"
 #include "../../src/math/spatial_fft.h"
+#include "../../src/utils/profiler.h"
 
 #include <cmath>
 #include <complex>
@@ -399,9 +400,11 @@ std::vector<librpa_int::ComplexMatrix> fourier_nao_overlap(
             }
             for (std::size_t i = 0; i < kfrac_list.size(); ++i)
                 dst.push_back(result.emplace_back(overlap.dimension, overlap.dimension).c);
+            librpa_int::global::profiler.start("nao_overlap_fourier_fft");
             SpatialFFT fft(SpatialFFT::Kind::complex_r_to_q, *period,
                            librpa_int::Matrix3::IDENTITY, kfrac_list);
             fft.r_to_q(cells, src, dst, result.front().size, 1.);
+            librpa_int::global::profiler.stop("nao_overlap_fourier_fft");
             return result;
         }
     }

@@ -2652,11 +2652,7 @@ void Chi0::build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &
 
     Chi0QMap partial;
     Chi0QMap &out = split_cells ? partial : chi0_q;
-    for (const double freq : tfg.get_freq_nodes())
-        for (const Vector3_Order<double> &q : qs)
-            for (const atpair_t &pair : pairs)
-                out[freq][q][pair.first][pair.second].create(atbasis_abf[pair.first],
-                                                             atbasis_abf[pair.second]);
+    create_chi0_q_blocks(out, tfg.get_freq_nodes(), qs, pairs, atbasis_abf);
 
     const bool parallel_pairs = pairs.size() >= as_size(omp_get_max_threads());
 #pragma omp parallel if(parallel_pairs)

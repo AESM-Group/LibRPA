@@ -13,6 +13,7 @@
 #include "../math/utils_matrix_m_mpi.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
+#include "testutils.h"
 
 using namespace librpa_int;
 namespace fs = std::filesystem;
@@ -127,6 +128,113 @@ int main(int argc, char **argv)
             }
         gw.build_spacetime(LIBRPA_ROUTING_LIBRI, aux, cs, wc, desc_wc);
         gw.build_sigc_matrix_KS_kgrid_blacs(blacs);
+
+        if (comm.nprocs == 1)
+        {
+            // The writer stores one R block in this fixture. Duplicate its payload
+            // as a second, distinct R block so the k-local SCF k-grid projection
+            // is eligible for the FFT rather than the direct summation.
+            const std::string two_block_dir = directory + "_two_blocks";
+            fs::remove_all(two_block_dir);
+            fs::copy(directory, two_block_dir, fs::copy_options::recursive);
+            for (std::size_t f = 0; f != grids.size(); ++f)
+            {
+                const auto fn = sigc_file(two_block_dir, as_int(f), comm.myid);
+                std::ifstream input(fn, std::ios::binary);
+                const std::string data((std::istreambuf_iterator<char>(input)),
+                                       std::istreambuf_iterator<char>());
+                input.close();
+                const std::size_t record_bytes = 7 * sizeof(int) + sizeof(std::size_t);
+                const std::size_t head = static_cast<std::size_t>(POS_FIRST_RECORD);
+                std::uint64_t n_blocks = 0;
+                std::memcpy(&n_blocks, data.data() + POS_N_BLOCKS, sizeof(n_blocks));
+                assert(n_blocks == 1);
+                std::string record = data.substr(head, record_bytes);
+                int R1[3];
+                std::memcpy(R1, record.data(), sizeof(R1));
+                std::size_t old_offset = 0;
+                std::memcpy(&old_offset, record.data() + 7 * sizeof(int), sizeof(old_offset));
+                std::string record2 = record;
+                bool found_other_R = false;
+                for (const auto &candidate : pbc.Rlist)
+                    if (!(candidate.x == R1[0] && candidate.y == R1[1] &&
+                          candidate.z == R1[2]))
+                    {
+                        const int R2[3] = {candidate.x, candidate.y, candidate.z};
+                        std::memcpy(record2.data(), R2, sizeof(R2));
+                        found_other_R = true;
+                        break;
+                    }
+                assert(found_other_R);
+                const std::string payload = data.substr(old_offset);
+                const std::size_t first_offset = old_offset + record_bytes;
+                const std::size_t second_offset = first_offset + payload.size();
+                std::memcpy(record.data() + 7 * sizeof(int), &first_offset,
+                            sizeof(first_offset));
+                std::memcpy(record2.data() + 7 * sizeof(int), &second_offset,
+                            sizeof(second_offset));
+                const std::uint64_t two = 2;
+                std::string output = data.substr(0, head);
+                std::memcpy(output.data() + POS_N_BLOCKS, &two, sizeof(two));
+                output += record;
+                output += record2;
+                output += payload;
+                output += payload;
+                std::ofstream out(fn, std::ios::binary | std::ios::trunc);
+                out.write(output.data(), static_cast<std::streamsize>(output.size()));
+                assert(out);
+            }
+
+            const auto desc_klocal = kctx.create_array_desc(2, 2, 2, 2);
+            G0W0 gw_klocal(mf, basis, pbc, symmetry, grids, kctx, kctx,
+                           desc_klocal, desc_klocal, true, false);
+            gw_klocal.output_sigc_ks_mat_kf = true;
+            gw_klocal.read_sigc(two_block_dir);
+            require_fft_path("gw_projection_fft", [&] {
+                gw_klocal.build_sigc_matrix_KS_kgrid_blacs(blacs);
+            });
+            const auto mesh_sigc = gw_klocal.sigc_is_ik_f_KS;
+            auto assert_k0_matches = [&](const auto &expected_map) {
+                double magnitude = 0.0, error = 0.0;
+                for (const auto &[spin, k_mats] : expected_map)
+                {
+                    const auto k0 = k_mats.find(0);
+                    if (k0 == k_mats.end()) continue;
+                    for (const auto &[freq, expected] : k0->second)
+                    {
+                        const auto &actual = gw_klocal.sigc_is_ik_f_KS.at(spin).at(0).at(freq);
+                        assert(actual.nr() == expected.nr() && actual.nc() == expected.nc());
+                        for (int i = 0; i != expected.nr(); ++i)
+                            for (int j = 0; j != expected.nc(); ++j)
+                            {
+                                error = std::max(error,
+                                                 std::abs(actual(i, j) - expected(i, j)));
+                                magnitude = std::max(magnitude, std::abs(expected(i, j)));
+                            }
+                    }
+                }
+                assert(magnitude > 1e-12 && error < 1e-12);
+            };
+
+            const auto original_kfrac = pbc.kfrac_list;
+            pbc.kfrac_list = {{0.0, 0.0, 0.0}, {0.3, 0.0, 0.0}};
+            require_fft_path("gw_projection_fft", [&] {
+                gw_klocal.build_sigc_matrix_KS_kgrid_blacs(blacs);
+            }, false);
+            pbc.kfrac_list = original_kfrac;
+            assert_k0_matches(mesh_sigc);
+
+            require_fft_path("gw_projection_fft", [&] {
+                gw_klocal.build_sigc_matrix_KS_band_blacs(
+                    mf.get_eigenvectors(), pbc.kfrac_list, {}, blacs);
+            });
+            const auto band_mesh_sigc = gw_klocal.sigc_is_ik_f_KS;
+            require_fft_path("gw_projection_fft", [&] {
+                gw_klocal.build_sigc_matrix_KS_band_blacs(
+                    mf.get_eigenvectors(), {{0.0, 0.0, 0.0}, {0.3, 0.0, 0.0}}, {}, blacs);
+            }, false);
+            assert_k0_matches(band_mesh_sigc);
+        }
 
         // Headers describe the writer, and all files of the output share one run identifier.
         std::uint64_t run_id = 0;

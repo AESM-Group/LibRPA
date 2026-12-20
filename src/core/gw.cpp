@@ -2742,8 +2742,10 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                         if (!fft)
                                             fft.emplace(SpatialFFT::Kind::complex_r_to_q, *mesh,
                                                         Matrix3::IDENTITY, kfrac_target);
+                                        global::profiler.start("gw_projection_fft");
                                         project_bvk_pair(*fft, bvk_remap, IJ, R_sigc, n_I, n_J,
                                                          n_target_kpoints, sigc_I_Jik_mat[I]);
+                                        global::profiler.stop("gw_projection_fft");
                                         continue;
                                     }
                                     for (int ik = 0; ik != n_target_kpoints; ++ik)

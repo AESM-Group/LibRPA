@@ -1648,8 +1648,10 @@ void Exx::build_KS_blacs(const std::map<int, std::map<int, std::map<int, Complex
                                         ? SpatialFFT::Kind::real_r_to_q
                                         : SpatialFFT::Kind::complex_r_to_q;
                                     if (!fft) fft.emplace(kind, *mesh, Matrix3::IDENTITY, kfrac_target);
+                                    global::profiler.start("exx_projection_fft");
                                     project_bvk_pair(*fft, bvk_remap, {I, J}, R_exx, n_I, n_J,
                                                      n_target_kpoints, exx_I_Jik_mat[I]);
+                                    global::profiler.stop("exx_projection_fft");
                                     continue;
                                 }
                                 for (int ik = 0; ik != n_target_kpoints; ++ik)

@@ -37,6 +37,7 @@
 #include "../mpi/kpoint_blacs_parallel_context.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
+#include "testutils.h"
 
 using librpa_int::ArrayDesc;
 using librpa_int::AtomicBasis;
@@ -294,7 +295,7 @@ void test_qsgw_native_baseline_preserves_aliased_tail()
 void assert_complex_close(const std::complex<double> &actual, const std::complex<double> &expected,
                           const double tolerance)
 {
-    if (std::abs(actual - expected) >= tolerance)
+    if (!(std::abs(actual - expected) < tolerance))
     {
         std::cerr << "actual=" << actual << " expected=" << expected
                   << " diff=" << std::abs(actual - expected) << std::endl;
@@ -304,7 +305,7 @@ void assert_complex_close(const std::complex<double> &actual, const std::complex
 
 void require_double_close(const double actual, const double expected, const double tolerance)
 {
-    if (std::abs(actual - expected) >= tolerance)
+    if (!(std::abs(actual - expected) < tolerance))
     {
         std::cerr << "actual=" << actual << " expected=" << expected
                   << " diff=" << std::abs(actual - expected) << std::endl;
@@ -1849,18 +1850,31 @@ void test_headwing_world_fourier_uses_all_R_blocks_at_nonzero_k()
 
     const auto targets = librpa_int::build_headwing_full_bz_fourier_targets(
         {{0.0, 0.0, 0.0}, {0.25, 0.0, 0.0}});
-    const auto Cs_IJ_k =
-        librpa_int::fourier_headwing_cs_to_ijk(Cs_data, basis_wfc, basis_abf, targets);
+    librpa_int::HeadwingCsIJKMap Cs_IJ_k;
+    require_fft_path("headwing_fourier_fft", [&] {
+        Cs_IJ_k = librpa_int::fourier_headwing_cs_to_ijk(
+            Cs_data, basis_wfc, basis_abf, targets);
+    }, false);
 
     const auto &blocks = Cs_IJ_k.at(0);
     assert_complex_close(blocks.at({0, 0})(0, 0, 0), {4.0, 0.0}, 1e-12);
     assert_complex_close(blocks.at({0, 1})(0, 0, 0), {3.0, 3.0}, 1e-12);
 
     // Complete shifted mesh, with target IDs independent of the input order.
-    const librpa_int::HeadwingCsIJKMap shifted = librpa_int::fourier_headwing_cs_to_ijk(
-        Cs_data, basis_wfc, basis_abf, {{7, 0, {.25, 0., 0.}}, {3, 1, {-.25, 0., 0.}}});
+    librpa_int::HeadwingCsIJKMap shifted;
+    require_fft_path("headwing_fourier_fft", [&] {
+        shifted = librpa_int::fourier_headwing_cs_to_ijk(
+            Cs_data, basis_wfc, basis_abf, {{7, 0, {.25, 0., 0.}}, {3, 1, {-.25, 0., 0.}}});
+    });
     assert_complex_close(shifted.at(0).at({0, 7})(0, 0, 0), {3., 3.}, 1e-12);
     assert_complex_close(shifted.at(0).at({0, 3})(0, 0, 0), {3., -3.}, 1e-12);
+
+    librpa_int::HeadwingCsIJKMap one_point;
+    require_fft_path("headwing_fourier_fft", [&] {
+        one_point = librpa_int::fourier_headwing_cs_to_ijk(
+            Cs_data, basis_wfc, basis_abf, {{7, 0, {.25, 0., 0.}}});
+    }, false);
+    assert_complex_close(one_point.at(0).at({0, 7})(0, 0, 0), {3., 3.}, 1e-12);
 }
 
 void test_headwing_symmetry_fourier_target_ids_are_deterministic()

@@ -270,7 +270,9 @@ HeadwingCsIJKMap fourier_headwing_cs_to_ijk(
             RI::Tensor<cplxdb> &tensor = inserted_result.first->second;
             dst.push_back(std::begin(*tensor.data));
         }
+        global::profiler.start("headwing_fourier_fft");
         fft->r_to_q(cells, src, dst, mu * ni * nj, 1.);
+        global::profiler.stop("headwing_fourier_fft");
     }
 
     std::vector<std::shared_ptr<std::valarray<complex<double>>>> fourier_results(

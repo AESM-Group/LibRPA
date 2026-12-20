@@ -13,7 +13,7 @@ namespace
 void require_close(const std::complex<double> &actual, const std::complex<double> &expected,
                    const double tolerance)
 {
-    if (std::abs(actual - expected) >= tolerance)
+    if (!(std::abs(actual - expected) < tolerance))
     {
         std::cerr << "actual=" << actual << " expected=" << expected
                   << " diff=" << std::abs(actual - expected) << std::endl;

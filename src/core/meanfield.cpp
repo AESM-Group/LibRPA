@@ -11,6 +11,7 @@
 #include "pbc.h"
 #include "../utils/constants.h"
 #include "../utils/error.h"
+#include "../utils/profiler.h"
 #include "../math/lapack_connector.h"
 
 namespace librpa_int {
@@ -1101,8 +1102,10 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
                 src.push_back({block.c, false});
                 dst.push_back(block.c);
             }
+            global::profiler.start("meanfield_transform_fft");
             SpatialFFT fft(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, ks);
             fft.q_to_r(cells, src, dst, result.begin()->second.size, nk);
+            global::profiler.stop("meanfield_transform_fft");
             return result;
         }
     }

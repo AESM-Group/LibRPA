@@ -497,7 +497,7 @@ static void assert_complex_matrix_near(const librpa_int::ComplexMatrix &got,
         throw std::runtime_error(std::string(label) + ": matrix shape mismatch");
     for (int i = 0; i != got.nr; ++i)
         for (int j = 0; j != got.nc; ++j)
-            if (std::abs(got(i, j) - expected(i, j)) > tol)
+            if (!(std::abs(got(i, j) - expected(i, j)) < tol))
                 throw std::runtime_error(std::string(label) + ": element mismatch");
 }
 
@@ -946,23 +946,42 @@ void test_shifted_mean_field_mesh()
             w(i, 1) = {.1 * i, .5};
         }
     }
-    const std::map<Vector3_Order<int>, ComplexMatrix> dm =
-        mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
-    const std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf =
-        mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, rs, mask);
+    std::map<Vector3_Order<int>, ComplexMatrix> dm;
+    require_fft_path("meanfield_transform_fft", [&] {
+        dm = mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
+    });
+    std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf;
+    require_fft_path("meanfield_transform_fft", [&] {
+        gf = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, rs, mask);
+    });
     for (const Vector3_Order<int> &r : rs)
     {
         const ComplexMatrix ref = mf.get_dmat_cplx_R(0, 0, 0, ks, r);
-        assert((dm.at(r) - ref).get_max_abs() < 1.e-12);
+        assert_complex_matrix_near(dm.at(r), ref, 1.e-12, "shifted mean-field density");
         for (const double tau : {-.7, .3})
         {
             ComplexMatrix expected(2, 2);
             for (int ik = 0; ik < 3; ++ik)
                 expected += std::polar(1., -2. * std::acos(-1.) * ks[ik].x * r.x)
                           * mf.get_gf_cplx_imagtime(0, 0, 0, ik, tau, mask);
-            assert((gf.at(tau).at(r) - expected).get_max_abs() < 1.e-12);
+            assert_complex_matrix_near(gf.at(tau).at(r), expected, 1.e-12,
+                                       "shifted mean-field Green function");
         }
     }
+    const std::vector<Vector3_Order<int>> partial_rs{rs.front()};
+    std::map<Vector3_Order<int>, ComplexMatrix> dm_direct;
+    require_fft_path("meanfield_transform_fft", [&] {
+        dm_direct = mf.get_dmat_cplx_Rs(0, 0, 0, ks, partial_rs);
+    }, false);
+    assert_complex_matrix_near(dm_direct.at(rs.front()), dm.at(rs.front()), 1.e-12,
+                               "direct mean-field density");
+    std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf_direct;
+    require_fft_path("meanfield_transform_fft", [&] {
+        gf_direct = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, {-.7, .3}, partial_rs, mask);
+    }, false);
+    for (const double tau : {-.7, .3})
+        assert_complex_matrix_near(gf_direct.at(tau).at(rs.front()), gf.at(tau).at(rs.front()),
+                                   1.e-12, "direct mean-field Green function");
 }
 
 void test_gf_band_mask()

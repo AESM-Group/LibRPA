@@ -22,9 +22,11 @@ weights and sine or cosine matrices.
   and expanded symmetry partners use separate output storage.
 - χ₀ releases R blocks after their last use. Its complex q output has
   separate storage. The Coulomb transform preserves V(q) for screening.
-- On regular meshes, the k-local EXX and GW self-energy projections use
-  the positive phase at each remapped lattice image. Their band-path
-  projections still evaluate the requested points directly.
+- With k-distributed eigenvectors, the k-local EXX and GW self-energy
+  projections use the positive phase at each remapped lattice image.
+  For both SCF and band targets, they use the FFT when the targets form
+  a complete Cartesian mesh with more than one point and the local atom
+  pair has more than one R block. Otherwise they sum the phases directly.
 - Density matrices and Green functions already include k-point weights.
   Their local inverse transforms reuse output storage without applying a
   second factor of 1/N. Distributed k sums retain their existing reductions.

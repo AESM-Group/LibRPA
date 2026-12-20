@@ -41,20 +41,6 @@ static ArrayDesc make_permanent_wfc_desc(
     return context.create_array_desc(nao, nstates, block_ao, block_state);
 }
 
-template <class Run>
-static void require_fft_path(const std::string &timer, Run &&run)
-{
-    // Numerically equivalent GEMM fallback must not make these path checks
-    // vacuous; the timer exists only inside project_k_slice's FFT branch.
-    auto saved_profiler = std::move(global::profiler);
-    global::profiler = Profiler{};
-    run();
-    if (global::profiler.get_profile_string(LIBRPA_VERBOSE_DEBUG).find(timer) ==
-        std::string::npos)
-        throw std::runtime_error("Expected FFT path was not used: " + timer);
-    global::profiler = std::move(saved_profiler);
-}
-
 static MeanField init_mf_pbc(int nk, int nb, int nocc, double gap,
                              std::vector<Vector3_Order<double>> &kfrac_list,
                              std::vector<Vector3_Order<int>> &Rs)
