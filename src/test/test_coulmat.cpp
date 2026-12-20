@@ -6,11 +6,13 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "../core/coulmat.h"
 #include "../io/global_io.h"
 #include "../mpi/base_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "fft_test_log.h"
 
@@ -315,6 +317,43 @@ void test_ordered_vq_with_time_reversal()
     }
 }
 
+void test_malformed_block_fails_collectively()
+{
+    const MpiCommHandler &comm = global::mpi_comm_global_h;
+    const PeriodicBoundaryData pbc = make_full_pbc();
+    AtomicBasis basis_abf(std::vector<std::size_t>{1, 1});
+    basis_abf.set_l_shells({{0}, {0}});
+    atpair_k_cplx_mat_t vq;
+    const bool owner = comm.myid == comm.nprocs - 1;
+    if (owner)
+        vq[0][1][pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
+
+    std::string failure;
+    try
+    {
+        collective_all_stage(
+            comm, "EXX Coulomb Fourier transform",
+            [&]()
+            {
+                bool replicated = false;
+                (void)FT_Vq(comm, basis_abf, SymmetryContext{}, vq, pbc, true, false,
+                            &replicated);
+            });
+    }
+    catch (const std::exception &error)
+    {
+        failure = error.what();
+    }
+    int failed = failure.empty() ? 0 : 1;
+    int failed_ranks = 0;
+    comm.allreduce(&failed, &failed_ranks, 1, MPI_SUM);
+    assert(failed_ranks == comm.nprocs);
+    if (owner)
+        assert(failure.find("Invalid EXX Coulomb q block") != std::string::npos);
+    else
+        assert(failure.find("failed on another rank") != std::string::npos);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -327,6 +366,7 @@ int main(int argc, char* argv[])
     test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
+    test_malformed_block_fails_collectively();
 
     global::finalize_global_io();
     global::finalize_global_mpi();

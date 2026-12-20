@@ -31,6 +31,7 @@
 #include "../io/global_io.h"
 #include "../math/complexmatrix.h"
 #include "../math/utils_matrix_m_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "../utils/error.h"
 // #include "../utils/libri_utils.h"
@@ -779,9 +780,15 @@ void librpa_int::api::build_gw_sigma_for_task(
         const auto &coul = opts.use_fullcoul_exx ? pds->vq : pds->vq_cut;
         profiler.start("ft_vq_cut", "Fourier transform truncated Coulomb");
         bool coul_mat_is_replicated = false;
-        const auto VR = librpa_int::FT_Vq(
-            pds->comm_h, basis_aux_exx, pds->symmetry_context, coul, pds->pbc, true,
-            opts.use_symmetry_exx == LIBRPA_SWITCH_ON, &coul_mat_is_replicated);
+        atpair_R_mat_t VR;
+        collective_all_stage(
+            pds->comm_h, "EXX Coulomb Fourier transform",
+            [&]()
+            {
+                VR = librpa_int::FT_Vq(
+                    pds->comm_h, basis_aux_exx, pds->symmetry_context, coul, pds->pbc, true,
+                    opts.use_symmetry_exx == LIBRPA_SWITCH_ON, &coul_mat_is_replicated);
+            });
         profiler.stop("ft_vq_cut");
 
         profiler.start("g0w0_exx_real_work");
