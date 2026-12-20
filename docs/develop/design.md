@@ -10,7 +10,9 @@ LibRPA is designed to provide efficient and scalable implementations of various 
 
 LibRPA uses its built-in double-precision CPU FFT in all builds. No external
 FFT library, CMake option or input keyword is needed. Each rank transforms
-its local matrix blocks with OpenMP. The FFT adds no MPI communication.
+its local matrix blocks with OpenMP. The local FFT kernel uses no MPI
+communication. Standalone EXX and G₀W₀ collectively check for Coulomb
+preparation errors, including packing errors before the symmetry matrix sum.
 The minimax time and frequency transforms still use their original quadrature
 weights and sine or cosine matrices.
 
@@ -41,7 +43,8 @@ Missing R or q inputs contribute zero on the full Born–von Karman grid.
 Each rank reads out only its requested points. For a shifted mesh, the FFT
 applies the shift as a phase on the actual R coordinates. Different shifts
 require separate FFTs. Crystal symmetry rotations and time reversal restore
-q-star members before the inverse FFT. A one-point transform is the identity.
+q-star members before the inverse FFT. A length-one FFT kernel leaves its
+input unchanged. The shift phase and the scale set by the caller still apply.
 
 The FFT uses mixed radices and Bluestein’s algorithm for axes with prime
 factors above 31. Floating-point summation order can change roundoff.
