@@ -20,6 +20,7 @@ from mdit_py_plugins.dollarmath import dollarmath_plugin
 from pybtex.plugin import register_plugin
 from pybtex.style.formatting.alpha import Style as AlphaStyle
 from pybtex.style.labels import BaseLabelStyle
+from sphinx import addnodes
 from sphinxcontrib.bibtex.citation_target import parse_citation_targets
 from sphinxcontrib.bibtex.domain import BibtexDomain
 sys.path.insert(0, os.path.abspath('.'))
@@ -236,6 +237,46 @@ def number_tutorial_figures(app, builder):
             }
 
 
+def collect_theory_numbers(app, env):
+    """Rebuild Theory pages when equation or figure numbers change."""
+    if app.builder.name != 'html':
+        return []
+
+    numbers = {}
+    for tree in env.tocs[app.config.root_doc].findall(addnodes.toctree):
+        if tree.get('caption') != 'Theory':
+            continue
+        for section, docname in enumerate(tree['includefiles'], start=1):
+            numbers[docname] = {
+                kind: {label: (section, i) for i, label in enumerate(labels, start=1)}
+                for kind, labels in env.toc_fignumbers.get(docname, {}).items()
+                if kind in ('displaymath', 'figure')
+            }
+
+    previous = getattr(env, 'theory_numbers', {})
+    env.theory_numbers = numbers
+    if numbers != previous:
+        return (numbers.keys() | previous.keys()) & env.found_docs
+    return []
+
+
+def apply_theory_numbers(app, builder):
+    """Use the same numbers for equations, figures and their references."""
+    if builder.name != 'html':
+        return
+
+    # Enable the shared numbering table only while writing HTML. Keep the
+    # original per-page equation numbering outside the Theory toctree.
+    builder.config.math_numfig = True
+    for docname, numbers in builder.env.toc_fignumbers.items():
+        if docname in builder.env.theory_numbers:
+            numbers.update(builder.env.theory_numbers[docname])
+        elif 'displaymath' in numbers:
+            numbers['displaymath'] = {
+                label: (i,) for i, label in enumerate(numbers['displaymath'], start=1)
+            }
+
+
 def enable_bibliography_math(app, pagename, templatename, context, doctree):
     # Sphinx cannot detect inline TeX in titles supplied by BibTeX.
     if pagename == "theory/references":
@@ -268,4 +309,7 @@ def setup(app):
     # The theme installs generate_toctree_html at the default priority (500).
     app.connect("html-page-context", set_sidebar_defaults, priority=501)
     app.connect('include-read', add_changelog_heading_ids)
+    # Sphinx collects equations and figures in toctree order at priority 500.
+    app.connect('env-get-updated', collect_theory_numbers, priority=501)
+    app.connect('write-started', apply_theory_numbers)
     app.connect('write-started', number_tutorial_figures)
