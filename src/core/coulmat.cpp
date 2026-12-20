@@ -9,6 +9,7 @@
 #include "../utils/constants.h"
 #include "../io/global_io.h"
 #include "../math/utils_matrix_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "symmetry_context.h"
 #include "symmetry_fft.h"
 #include "coulmat.h"
@@ -107,6 +108,7 @@ static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blo
             const auto q_iter = find_matching_symmetry_qpoint(atom_j_pair.second, q_ibz_internal);
             if (q_iter != atom_j_pair.second.end())
             {
+                if (!q_iter->second) throw std::runtime_error("Null symmetry V(q) block");
                 blocks_ibz[atom_i][atom_j] = *q_iter->second;
             }
         }
@@ -197,17 +199,22 @@ static librpa_int::symmetry_atom_block_matrix_map_t build_symmetry_blocks_from_d
 
 static librpa_int::symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_collective(
     const MpiCommHandler& comm_h,
-    const librpa_int::symmetry_atom_block_matrix_map_t& blocks_ibz_local,
+    const atpair_k_cplx_mat_t& blocks_by_q_ibz,
+    const Vector3_Order<double>& q_ibz_internal,
     const std::map<atom_t, size_t>& atom_nabf)
 {
     if (comm_h.nprocs <= 1)
     {
-        return blocks_ibz_local;
+        return collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
     }
 
-    const auto dense_local =
-        build_dense_symmetry_hermitian_matrix_from_local_blocks(blocks_ibz_local, atom_nabf);
-    ComplexMatrix dense_global(dense_local.nr, dense_local.nc);
+    // No rank may enter the matrix sum until all owners have packed their blocks.
+    ComplexMatrix dense_local, dense_global;
+    collective_all_stage(comm_h, "EXX symmetry Coulomb packing", [&]() {
+        const auto local = collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        dense_local = build_dense_symmetry_hermitian_matrix_from_local_blocks(local, atom_nabf);
+        dense_global.create(dense_local.nr, dense_local.nc);
+    });
     allreduce_ComplexMatrix(dense_local, dense_global, comm_h.comm);
     return build_symmetry_blocks_from_dense_matrix(dense_global, atom_nabf);
 }
@@ -251,9 +258,8 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     {
         const auto q_ibz_internal = pbc.klist.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
-        auto blocks_ibz =
-            collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
-        blocks_ibz = gather_symmetry_ibz_blocks_collective(comm_h, blocks_ibz, atom_nabf);
+        auto blocks_ibz = gather_symmetry_ibz_blocks_collective(
+            comm_h, blocks_by_q_ibz, q_ibz_internal, atom_nabf);
         if (blocks_ibz.empty())
         {
             continue;

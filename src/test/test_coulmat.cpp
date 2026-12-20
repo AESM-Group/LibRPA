@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <complex>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "librpa_compute.h"
+#include "librpa_input.h"
 #include "../api/instance_manager.h"
 #include "../core/coulmat.h"
 #include "../io/global_io.h"
@@ -318,9 +320,37 @@ void test_ordered_vq_with_time_reversal()
     }
 }
 
-void test_malformed_block_fails_collectively(bool gw)
+void test_malformed_symmetry_block_fails_collectively()
 {
-    const MpiCommHandler &comm = global::mpi_comm_global_h;
+    const auto &comm = global::mpi_comm_global_h;
+    if (comm.nprocs == 1) return;
+    const auto pbc = make_reduced_pbc();
+    auto symmetry = make_two_atom_inversion_context(pbc);
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+    atpair_k_cplx_mat_t vq;
+    const bool owner = comm.myid == comm.nprocs - 1;
+    if (owner) vq[0][1][pbc.klist.at(0)] = std::make_shared<ComplexMatrix>(2, 1);
+
+    std::string failure;
+    try
+    {
+        FT_Vq(comm, basis, symmetry, vq, pbc, true, true);
+    }
+    catch (const std::runtime_error &error)
+    {
+        failure = error.what();
+    }
+    int failed = failure.empty() ? 0 : 1;
+    int failed_ranks = 0;
+    comm.allreduce(&failed, &failed_ranks, 1, MPI_SUM);
+    assert(failed_ranks == comm.nprocs);
+    assert(failure.find(owner ? "block dimension mismatch" : "failed on another rank")
+           != std::string::npos);
+}
+
+auto make_exx_handler(const MpiCommHandler &comm)
+{
     std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> handler(
         librpa_create_handler(comm.comm), librpa_destroy_handler);
     const auto ds = api::get_dataset_instance(handler.get());
@@ -328,22 +358,47 @@ void test_malformed_block_fails_collectively(bool gw)
     ds->basis_wfc.set(std::vector<std::size_t>{1, 1});
     ds->basis_aux.set(std::vector<std::size_t>{1, 1});
     ds->mf.set(1, 3, 2, 2, 1);
+    ds->mf.get_efermi() = 0.;
     for (int ik = 0; ik < 3; ++ik)
     {
         ds->mf.get_eigenvals()[0](ik, 0) = -0.5;
         ds->mf.get_eigenvals()[0](ik, 1) = 0.5 + ik;
         ds->mf.get_weight()[0](ik, 0) = 2. / 3.;
         ds->mf.get_weight()[0](ik, 1) = 0.;
+        ComplexMatrix wfc(2, 2);
+        wfc(0, 0) = wfc(1, 1) = 1.;
+        ds->mf.get_eigenvectors()[0][0][ik] = std::move(wfc);
     }
     ds->scfk_blacs_ctxt.init({1, comm.nprocs}, comm.comm, 3);
     ds->desc_wfc_kb_full = ds->scfk_blacs_ctxt.create_array_desc(2, 2, 1, 1);
+#ifdef LIBRPA_USE_LIBRI
+    ds->cs_data.use_libri = true;
+    if (comm.is_root())
+    {
+        RI::Tensor<double> c({1, 1, 1});
+        c(0, 0, 0) = 0.5;
+        ds->cs_data.data_libri[0][{0, {0, 0, 0}}] = c;
+    }
+#endif
+    return handler;
+}
+
+void test_malformed_block_fails_collectively(bool gw)
+{
+    const auto &comm = global::mpi_comm_global_h;
+    auto handler = make_exx_handler(comm);
+    const auto ds = api::get_dataset_instance(handler.get());
     const bool owner = comm.myid == comm.nprocs - 1;
     if (owner)
-        ds->vq_cut[0][1][ds->pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
+        ds->vq_cut[0][0][ds->pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
 
     LibrpaOptions opts;
     librpa_init_options(&opts);
+#ifdef LIBRPA_USE_LIBRI
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+#else
     opts.parallel_routing = LIBRPA_ROUTING_ATOMPAIR;
+#endif
     opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
     opts.nfreq = 6;
     // In restart mode GW prepares EXX before reading files or building chi0.
@@ -368,6 +423,29 @@ void test_malformed_block_fails_collectively(bool gw)
         assert(failure.find("Invalid EXX Coulomb q block") != std::string::npos);
     else
         assert(failure.find("EXX Coulomb Fourier transform failed on another rank") != std::string::npos);
+    assert(!ds->p_exx);
+
+#ifdef LIBRPA_USE_LIBRI
+    // Correct the same block via the public setter. The lazy getter must rebuild EXX.
+    auto evaluate = [&](LibrpaHandler *h) {
+        const int iks[] = {0, 1, 2};
+        const double re = 2., im = 0.;
+        if (owner)
+            for (int ik : iks)
+                librpa_set_aux_cut_coulomb_k_atom_pair(h, ik, 0, 0, 1, 1, &re, &im, 0.);
+        std::array<double, 3> values{};
+        librpa_get_exx_pot_kgrid(h, &opts, 1, 3, iks, 0, 1, values.data());
+        return values;
+    };
+    const auto retried = evaluate(handler.get());
+    auto fresh = make_exx_handler(comm);
+    const auto expected = evaluate(fresh.get());
+    for (std::size_t ik = 0; ik < expected.size(); ++ik)
+    {
+        assert(std::abs(expected[ik]) > 1.e-12);
+        assert(std::abs(retried[ik] - expected[ik]) < 1.e-12);
+    }
+#endif
 }
 
 }  // namespace
@@ -382,6 +460,7 @@ int main(int argc, char* argv[])
     test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
+    test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);
     test_malformed_block_fails_collectively(true);
 
