@@ -192,18 +192,25 @@ change to a script is an H condition.
 
 ### Agent review
 
-The author runs the agent review before asking for a review, for example with
-`/code-review high <pull request number>` in Claude Code. `AGENTS.md` tells the
-agent to use `REVIEW.md`, and `CLAUDE.md` imports `AGENTS.md`. The agent review is advisory and is not a CI check.
+The author runs an agent review before requesting a human review, for example
+with `/code-review high <pull request number>` in Claude Code. `AGENTS.md` tells
+the agent to use `REVIEW.md`, and `CLAUDE.md` imports `AGENTS.md`. Agent reviews
+are advisory and do not count as CI checks.
 
-Record the status of each agent review in the template: completed, failed, or
-not run. A failed
-review with no findings does not show that the change is correct. If the review
-did not complete, the reviewer examines the full change.
+Record the status of each agent review in the pull request template as
+`completed`, `failed`, or `not run`. A failed review with no findings does
+not show that the change is correct. If the agent review did not complete,
+the human reviewer examines the full change.
 
-Use a maximum of three rounds of agent review and fixes. This limit does not
-mean that the pull request passes. After the third round, the author examines
-the approach with a maintainer.
+Limit automatic agent reviews to three rounds per pull request, including the
+initial review. Human reviews do not count toward this limit. Reaching the
+limit does not imply approval.
+
+After the third round, the author and a maintainer examine the approach and
+any unresolved findings. The maintainer may request another round, for
+example if the implementation has changed substantially or a question about
+numerical correctness remains open. Each additional round requires an
+explicit request from a maintainer.
 
 ### Numerical errors
 
