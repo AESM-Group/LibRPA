@@ -251,6 +251,38 @@ void check_large_sparse_grid()
     assert(std::abs(mode - Z(0., 2.)) < 1.e-12);
 }
 
+void check_small_shifts()
+{
+    constexpr double delta = 0x1p-41;
+    for (const double first : {delta, 0.})
+    {
+        const std::vector<Q> qs{{first, 0, 0}, {.5 + delta, 0, 0}};
+        const Cell dims{2, 1, 1};
+        assert(SpatialFFT::mesh_period(qs) == dims);
+        SpatialFFT forward(SpatialFFT::Kind::real_r_to_q, dims, Matrix3::IDENTITY, qs);
+        SpatialFFT inverse(SpatialFFT::Kind::q_to_r, dims, Matrix3::IDENTITY, qs);
+        // The shifts are indistinguishable at x = 0. Reuse each plan at translated cells.
+        for (int x : {0, 1024, -1024})
+        {
+            const std::vector<R> cells{{0, 1, 0}, {x, 0, 0}};
+            const double zero = 0., one = 1.;
+            Z a, b;
+            forward.r_to_q(cells, std::vector<const double *>{&zero, &one}, {&a, &b}, 1, 1.);
+            // x is even, so the half-grid contribution to the phase is unity.
+            const Z p = std::polar(1., TWO_PI * first * x);
+            const Z q = std::polar(1., TWO_PI * delta * x);
+            assert(std::abs(a - p) < 1.e-12);
+            assert(std::abs(b - q) < 1.e-12);
+
+            a = 1.;
+            b = 2.;
+            inverse.q_to_r(cells, {{&a, false}, {&b, false}}, {&a, &b}, 1, 2.);
+            assert(std::abs(a - 3.) < 1.e-12);
+            assert(std::abs(b - std::conj(p + 2. * q)) < 1.e-12);
+        }
+    }
+}
+
 void check_mixed_offsets()
 {
     const std::vector<R> cells{{0,0,0}, {1,0,0}, {-2,0,0}, {7,0,0}};
@@ -323,6 +355,7 @@ int main()
     check<double>({1, 1, 1}, 2.);
     check<Z>({2, 37, 3}, 1.);
     check<double, 3>({1, 1, 74}, 2.);
+    check_small_shifts();
     check_mixed_offsets();
     check_large_sparse_grid();
     std::cout << "Spatial FFT direct sums and round trips passed\n";

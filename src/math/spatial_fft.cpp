@@ -113,7 +113,14 @@ struct SpatialFFT::Plan
             return {std::cos(angle), std::sin(angle)};
         }
     };
+    struct Mode
+    {
+        std::array<double, 3> shift;
+        int index;
+    };
+    std::vector<Mode> modes;
     std::vector<Grid> grids;
+    std::array<double, 3> grouped_extent{};
     std::size_t nq = 0, stride = 0, work_size = 0;
     std::vector<Z> work;
     std::vector<int> permutation;
@@ -240,6 +247,8 @@ struct SpatialFFT::Plan
     void prepare(const Matrix3 &lat, const std::vector<Vector3_Order<double>> &qs)
     {
         nq = qs.size();
+        modes.reserve(nq);
+        bool may_split = false;
         for (std::size_t i = 0; i < nq; ++i)
         {
             const std::array<double, 3> f = (lat * qs[i]).to_array();
@@ -251,27 +260,18 @@ struct SpatialFFT::Plan
                 if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<int>::max())
                     throw std::invalid_argument("Invalid spatial FFT coordinate");
                 const double nearest = std::round(x);
-                const bool on_grid = std::abs(x - nearest) <= 1.e-12;
-                mode[d] = static_cast<int>(on_grid ? nearest : std::floor(x));
-                shift[d] = on_grid ? 0. : (x - mode[d]) / dims[d];
+                const bool near_integer = std::abs(x - nearest) <= 1.e-12;
+                mode[d] = static_cast<int>(near_integer ? nearest : std::floor(x));
+                // Rounding selects the FFT mode. The residual still contributes to the phase at R.
+                shift[d] = std::fma(f[d], double(dims[d]), -double(mode[d])) / dims[d];
             }
-            std::vector<Grid>::iterator it = std::find_if(grids.begin(), grids.end(), [&](const Grid &g) {
-                for (int d = 0; d < 3; ++d)
-                    if (std::abs(shift[d] - g.shift[d]) * dims[d] > 1.e-12) return false;
-                return true;
-            });
-            if (it == grids.end())
-            {
-                grids.push_back({shift, {}});
-                it = grids.end() - 1;
-            }
-            it->modes.emplace_back(i, index_on_grid(mode, dims));
+            if (i && shift != modes.front().shift) may_split = true;
+            modes.push_back({shift, index_on_grid(mode, dims)});
         }
-        if (grids.empty()) grids.push_back({});
         prepare_axes();
-        // Different shifts contribute to the same outputs. Save a tile of q
-        // inputs before scattering the first contribution in place.
-        const std::size_t slots = n + (kind == Kind::q_to_r && grids.size() > 1 ? nq : 0);
+        // Reserve space for an in-place inverse before the caller queries scratch_bytes().
+        // Distinct shifts can require separate transforms for sufficiently large R.
+        const std::size_t slots = n + (kind == Kind::q_to_r && may_split ? nq : 0);
         if (slots * tile * sizeof(Value) + work_size * sizeof(Z) > scratch_limit) lanes = 1;
         stride = slots * lanes;
         const std::size_t bytes = stride * sizeof(Value) + work_size * sizeof(Z);
@@ -279,6 +279,34 @@ struct SpatialFFT::Plan
             omp_get_max_threads(), std::max<std::size_t>(1, scratch_limit / bytes));
         buffers.reset(new Value[threads * stride]);
         work.resize(threads * work_size);
+    }
+
+    void group_modes(const std::array<double, 3> &extent)
+    {
+        if (!grids.empty() && extent == grouped_extent) return;
+        grids.clear();
+        for (std::size_t i = 0; i < nq; ++i)
+        {
+            const Mode &mode = modes[i];
+            // Bound the phase error in radians for every actual translation in this batch.
+            std::vector<Grid>::iterator it =
+                std::find_if(grids.begin(), grids.end(),
+                             [&](const Grid &g)
+                             {
+                                 double bound = 0.;
+                                 for (int d = 0; d < 3; ++d)
+                                     bound += extent[d] * std::abs(mode.shift[d] - g.shift[d]);
+                                 return TWO_PI * bound <= 1.e-12;
+                             });
+            if (it == grids.end())
+            {
+                grids.push_back({mode.shift, {}});
+                it = grids.end() - 1;
+            }
+            it->modes.emplace_back(i, mode.index);
+        }
+        if (grids.empty()) grids.push_back({});
+        grouped_extent = extent;
     }
 
     template <int width, bool interleaved, class Source, class Destination>
@@ -290,8 +318,15 @@ struct SpatialFFT::Plan
             throw std::invalid_argument("Inconsistent spatial FFT dimensions");
         if (!elements || dst.empty()) return;
         std::vector<int> r_index;
+        r_index.reserve(rs.size());
+        std::array<double, 3> extent{};
         for (const Vector3_Order<int> &r : rs)
-            r_index.push_back(index_on_grid(r.to_array(), dims));
+        {
+            const Cell cell = r.to_array();
+            r_index.push_back(index_on_grid(cell, dims));
+            for (int d = 0; d < 3; ++d) extent[d] = std::max(extent[d], std::abs(double(cell[d])));
+        }
+        group_modes(extent);
 
         struct Loader
         {
