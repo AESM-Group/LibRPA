@@ -1082,21 +1082,9 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                 }
                 else
                 {
-                    auto wg = mf.get_weight()[is];
-                    if (tau > 0)
-                        for (std::size_t i = 0; i != wg.size; i++)
-                        {
-                            // wg.c[i] = 1.0 / nkpts *nspins - wg.c[i];
-                            if (use_soc)
-                                wg.c[i] = 1.0 / nkpts - wg.c[i];
-                            else
-                                wg.c[i] = 1.0 / nkpts - wg.c[i] / 2 * nspins;  //
-                            if (wg.c[i] < 0) wg.c[i] = 0;
-                        }
-                    else
-                    {
-                        if (!use_soc) wg *= 0.5 * nspins;
-                    }
+                    const auto &wg = mf.get_weight()[is];
+                    const double scale_spin = use_soc ? 1.0 : 0.5 * nspins;
+                    const double kpoint_weight = 1.0 / nkpts;
                     matrix scale(nkpts, nbands);
                     // tau-energy phase
                     scale = -tau * (mf.get_eigenvals()[is] - mf.get_efermi());
@@ -1105,7 +1093,8 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                     {
                         // NOTE: enforce non-positive phase
                         if (scale.c[ie] > 0) scale.c[ie] = 0;
-                        scale.c[ie] = std::exp(scale.c[ie]) * wg.c[ie];
+                        const double occ_weight = wg.c[ie] * scale_spin;
+                        scale.c[ie] = std::exp(scale.c[ie]) * gf_imagtime_weight(tau, occ_weight, kpoint_weight);
                     }
                     /* print_matrix("exp(-dE*tau)", scale); */
                     for (int ik = 0; ik != nkpts; ik++)
@@ -1122,7 +1111,6 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                         }
                         gf_Rt_is_global += (kphase * transpose(ev1, false) * scaled_wfc_conj).real();
                     }
-                    if (tau < 0) gf_Rt_is_global *= -1.;
                 }
                 omp_lock_t gf_lock;
                 omp_init_lock(&gf_lock);
@@ -1343,28 +1331,16 @@ static void build_gf_Rt_libri_serial(
         }
     }
 
-    auto wg = mf.get_weight()[ispin];
-    if (tau > 0)
-    {
-        for (size_t i = 0; i != wg.size; i++)
-        {
-            if (use_soc)
-                wg.c[i] = 1.0 / nkpts - wg.c[i];
-            else
-                wg.c[i] = 1.0 / nkpts - wg.c[i] / 2 * nspins;  //
-            if (wg.c[i] < 0) wg.c[i] = 0;
-        }
-    }
-    else
-    {
-        if (!use_soc) wg *= 0.5 * nspins;
-    }
+    const auto &wg = mf.get_weight()[ispin];
+    const double scale_spin = use_soc ? 1.0 : 0.5 * nspins;
+    const double kpoint_weight = 1.0 / nkpts;
     auto scale = - tau * (mf.get_eigenvals()[ispin] - mf.get_efermi());
     for (size_t ie = 0; ie != scale.size; ie++)
     {
         // NOTE: enforce non-positive phase
         if (scale.c[ie] > 0) scale.c[ie] = 0;
-        scale.c[ie] = std::exp(scale.c[ie]) * wg.c[ie];
+        const double occ_weight = wg.c[ie] * scale_spin;
+        scale.c[ie] = std::exp(scale.c[ie]) * gf_imagtime_weight(tau, occ_weight, kpoint_weight);
     }
 
     for (const auto &R_IJs : map_R_IJs)
@@ -1398,8 +1374,6 @@ static void build_gf_Rt_libri_serial(
                 gf_cplx += mat;
             }
         }
-        if (tau < 0) gf_cplx *= -1.;
-
         // Divide the full matrix to atom-pair blocks
         omp_lock_t gf_lock;
         omp_init_lock(&gf_lock);

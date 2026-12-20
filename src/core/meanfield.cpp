@@ -572,7 +572,6 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs(
 
     for (const auto tau : imagtimes)
     {
-        const double tau_sign = tau > 0.0 ? 1.0 : -1.0;
         for (std::size_t ientry = 0; ientry != restore_entries.size(); ++ientry)
         {
             const auto& entry = restore_entries[ientry];
@@ -583,7 +582,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs(
             {
                 const double occ_weight = mf.get_weight()[ispin](entry.ik_mf, ib) * scale_spin;
                 prefactors[static_cast<std::size_t>(ib)] =
-                    tau > 0.0 ? std::max(0.0, entry.kpoint_weight - occ_weight) : occ_weight;
+                    gf_imagtime_weight(tau, occ_weight, entry.kpoint_weight);
             }
 
             const auto gf_ibz = build_gf_cplx_imagtime_with_prefactor(
@@ -605,7 +604,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs(
                     {
                         gf_tau_R[tau][R].create(mf.get_n_aos(), mf.get_n_aos());
                     }
-                    gf_tau_R[tau][R] += (entry.star_factor * tau_sign * kphase) * gf_member;
+                    gf_tau_R[tau][R] += (entry.star_factor * kphase) * gf_member;
                 }
             }
         }
@@ -654,7 +653,6 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_spinor(
 
     for (const auto tau : imagtimes)
     {
-        const double tau_sign = tau > 0.0 ? 1.0 : -1.0;
         for (std::size_t ientry = 0; ientry != restore_entries.size(); ++ientry)
         {
             const auto& entry = restore_entries[ientry];
@@ -665,7 +663,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_spinor(
             {
                 const double occ_weight = mf.get_weight()[ispin](entry.ik_mf, ib) * scale_spin;
                 prefactors[static_cast<std::size_t>(ib)] =
-                    tau > 0.0 ? std::max(0.0, entry.kpoint_weight - occ_weight) : occ_weight;
+                    gf_imagtime_weight(tau, occ_weight, entry.kpoint_weight);
             }
 
             // Four source blocks at the representative, zero-filled when a
@@ -716,7 +714,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_spinor(
                 {
                     const double angle = -(k_bz_target * R) * TWO_PI;
                     const auto kphase = std::complex<double>(std::cos(angle), std::sin(angle));
-                    const auto factor = entry.star_factor * tau_sign * kphase;
+                    const auto factor = entry.star_factor * kphase;
                     auto& gf_R = gf_tau_R[tau][R];
                     if (gf_R.b00.nr == 0)
                     {
@@ -1110,24 +1108,15 @@ ComplexMatrix MeanField::get_gf_cplx_imagtime(int ispin, int ispinor_bra, int is
 
     const double scale_spin = 0.5 * n_spins * n_spinor;
 
-    std::vector<double> wg_sk(wg[ispin].c + n_states * ikpt, wg[ispin].c + n_states * (ikpt + 1));
-    std::vector<double> wg_empty_sk(wg_sk);
-    for (int ib = 0; ib < n_states; ib++)
-    {
-        wg_sk[ib] *= scale_spin;
-        wg_empty_sk[ib] = 1.0 / n_kpoints - wg_empty_sk[ib] * scale_spin;
-        if (wg_empty_sk[ib] < 0.0) wg_empty_sk[ib] = 0.0;
-    }
-    const auto &prefac_occ = tau > 0 ? wg_empty_sk : wg_sk;
-
+    const double kpoint_weight = 1.0 / n_kpoints;
     std::vector<double> scale(eskb[ispin].c + n_states * ikpt, eskb[ispin].c + n_states * (ikpt + 1));
     for (int ib = 0; ib < n_states; ib++)
     {
+        const double occ_weight = wg[ispin](ikpt, ib) * scale_spin;
         scale[ib] = -tau * (scale[ib] - efermi);
         if (scale[ib] > 0) scale[ib] = 0.0;
         scale[ib] = !band_mask.empty() && !band_mask[ib] ? 0.0
-            : std::exp(scale[ib]) * prefac_occ[ib];
-        if (tau <= 0) scale[ib] *= -1.0;
+            : std::exp(scale[ib]) * gf_imagtime_weight(tau, occ_weight, kpoint_weight);
     }
     const auto wfc_bra = find_wfc(ispin, ispinor_bra, ikpt);
     const auto wfc_ket = find_wfc(ispin, ispinor_ket, ikpt);
@@ -1152,31 +1141,19 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> MeanField::get_gf_
 
     std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> gf_tau_R;
     const double scale_spin = 0.5 * n_spins * n_spinor;
-    // NOTE: occupation must be copied here, not reference
-    auto wg_empty = wg[ispin];
-    // cout << "In get_gf_cplx_imagtimes_Rs ispin " << ispin << endl << wg_empty << endl;
-    for (size_t i = 0; i != wg_empty.size; i++)
-    {
-        wg_empty.c[i] = 1.0 / n_kpoints - wg_empty.c[i] * scale_spin;
-        if (wg_empty.c[i] < 0) wg_empty.c[i] = 0;
-        // printf("%d %f\n", i, wg_empty.c[i]);
-    }
-    // cout << "wg_empty " << wg_empty << endl;
-    const auto wg_occ = wg[ispin] * scale_spin;
-    // cout << "wg_occ " << wg_occ << endl;
+    const double kpoint_weight = 1.0 / n_kpoints;
     for (const auto &tau : imagtimes)
     {
         gf_tau_R[tau] = {};
         // cout << "tau " << tau << endl;
         // Empty local R, cycle after initialize the tau container
         if (Rs.size() == 0) continue;
-        const auto &prefac_occ = tau > 0 ? wg_empty : wg_occ;
-        // cout << "prefac_occ " << prefac_occ << endl;
         const auto scale = -tau * (eskb[ispin] - efermi);
         for (size_t ie = 0; ie != scale.size; ie++)
         {
+            const double occ_weight = wg[ispin].c[ie] * scale_spin;
             if (scale.c[ie] > 0) scale.c[ie] = 0;
-            scale.c[ie] = std::exp(scale.c[ie]) * prefac_occ.c[ie];
+            scale.c[ie] = std::exp(scale.c[ie]) * gf_imagtime_weight(tau, occ_weight, kpoint_weight);
         }
         // ofs_myid cout << "tau " << tau << endl << scale << endl;
         for (int ik = 0; ik != n_kpoints; ik++)
@@ -1198,12 +1175,11 @@ std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> MeanField::get_gf_
             {
                 double ang = -kfrac_list[ik] * R * TWO_PI;
                 auto kphase = std::complex<double>(cos(ang), sin(ang));
-                auto phase = kphase * (tau > 0 ? 1.0 : -1.0);
                 if (gf_tau_R.count(tau) == 0 || gf_tau_R.at(tau).count(R) == 0)
                 {
                     gf_tau_R[tau][R].create(n_aos, n_aos);
                 }
-                gf_tau_R[tau][R] += gf_k * phase;
+                gf_tau_R[tau][R] += gf_k * kphase;
             }
         }
         // zmy debug, print

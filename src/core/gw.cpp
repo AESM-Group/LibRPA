@@ -1996,6 +1996,9 @@ void G0W0::build_spacetime(
                                                        auto block_scale_factor_,
                                                        auto make_freq_value_, size_t elem_size_)
                 {
+                    // LibRI contracts G^0 W^c. Include the minus sign of Sigma^c = -G^0 W^c
+                    // in both the even and odd parts before output and Fourier transformation.
+                    const auto sigma_prefactor = -block_scale_factor_;
                     for (const auto &[I, J_R_sigc_posi] : sigc_posi_tau_in_)
                     {
                         const auto n_I = this->atbasis_wfc.get_atom_nb(I);
@@ -2019,8 +2022,8 @@ void G0W0::build_spacetime(
                             const auto it_R = std::find(Rlist.cbegin(), Rlist.cend(), R);
                             const auto iR = std::distance(Rlist.cbegin(), it_R);
 
-                            const auto sigc_cos = block_scale_factor_ * (sigc_posi_block + sigc_nega_block);
-                            const auto sigc_sin = block_scale_factor_ * (sigc_posi_block - sigc_nega_block);
+                            const auto sigc_cos = sigma_prefactor * (sigc_posi_block + sigc_nega_block);
+                            const auto sigc_sin = sigma_prefactor * (sigc_posi_block - sigc_nega_block);
 
                             ++n_IJR_myid;
 
