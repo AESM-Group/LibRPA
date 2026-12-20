@@ -1,3 +1,5 @@
+#include <omp.h>
+
 #include <array>
 #include <cmath>
 #include <complex>
@@ -262,6 +264,33 @@ void test_cs_inputs()
 
 // The conventional method on a minimax grid uses only its frequency nodes. With LibRI, the
 // space-time method on the same grid must agree within the time-to-frequency transform error.
+void test_gf_block_counts(LibrpaParallelRouting routing)
+{
+    const int threads = omp_get_max_threads();
+    if (threads < 2) return;
+    auto counts = [routing]() {
+        Fixture f(1, routing, true);
+        f.ds.tfg.reset(6);
+        f.ds.tfg.generate_minimax(0.8, 3.0);
+        f.method = LIBRPA_METHOD_SPACE_TIME;
+        f.chi->gf_threshold = 1.e-4;
+        f.build();
+        const auto totals = f.chi->gf_block_counts();
+        const auto atoms = f.ds.basis_wfc.n_atoms;
+        // One spin, both signs of tau and every ordered atom pair at every R.
+        const auto expected = 2 * f.ds.tfg.get_time_nodes().size() * f.ds.pbc.Rlist.size()
+                              * atoms * atoms;
+        if (!totals.first || !totals.second || totals.first + totals.second != expected)
+            throw std::runtime_error("Incorrect saved/discarded Green's function block counts");
+        return totals;
+    };
+    omp_set_num_threads(1);
+    const auto serial = counts();
+    omp_set_num_threads(threads);
+    if (counts() != serial)
+        throw std::runtime_error("Green's function block counts depend on the thread count");
+}
+
 void test_minimax(int spins, int n_bands, bool immediate = false)
 {
     Fixture f(spins);
@@ -412,6 +441,8 @@ int main(int argc, char **argv)
     global::init_global_io();
     test_response();
     test_cs_inputs();
+    test_gf_block_counts(LIBRPA_ROUTING_ATOMPAIR);
+    test_gf_block_counts(LIBRPA_ROUTING_RTAU);
     // Both local routes use the spatial FFT before the minimax cosine transform.
     for (const auto &[routing, spins] :
          {std::pair{LIBRPA_ROUTING_ATOMPAIR, 1}, std::pair{LIBRPA_ROUTING_ATOMPAIR, 2},

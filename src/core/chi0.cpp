@@ -1116,7 +1116,8 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                 }
                 omp_lock_t gf_lock;
                 omp_init_lock(&gf_lock);
-#pragma omp parallel for schedule(dynamic)
+                std::size_t saved = 0, discarded = 0;
+#pragma omp parallel for schedule(dynamic) reduction(+:saved,discarded)
                 for (int I = 0; I != natom; I++)
                 {
                     const auto I_num = atbasis_wfc[I];
@@ -1139,16 +1140,17 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                             omp_set_lock(&gf_lock);
                             gf_is_R_tau[is][isoc1][isoc2][I][J][R][tau] = std::move(tmp_green);
                             omp_unset_lock(&gf_lock);
-                            gf_save++;
+                            ++saved;
                         }
                         else
                         {
-                            gf_discard++;
+                            ++discarded;
                         }
                     }
                 }
                 omp_destroy_lock(&gf_lock);
-#pragma omp barrier
+                gf_save += saved;
+                gf_discard += discarded;
             }
         }
     }
