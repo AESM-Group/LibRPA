@@ -2683,8 +2683,7 @@ void Chi0::build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &
                 const double tau = tfg.get_time_nodes()[it];
                 vector<matrix> field(cells.size());
                 vector<const double *> src(cells.size());
-#pragma omp parallel for if(!parallel_pairs) schedule(dynamic)
-                for (std::size_t ir = 0; ir < cells.size(); ++ir)
+                const auto build_cell = [&](std::size_t ir)
                 {
                     matrix &block = field[ir];
                     block.create(nr, nc);
@@ -2694,6 +2693,15 @@ void Chi0::build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &
                                 block += compute_chi0_s_munu_tau_R(
                                     Cs.data_IJR, spin, a, b, i, j, tau, cells[ir]);
                     src[ir] = block.c;
+                };
+                if (parallel_pairs)
+                {
+                    for (std::size_t ir = 0; ir < cells.size(); ++ir) build_cell(ir);
+                }
+                else
+                {
+#pragma omp parallel for schedule(dynamic)
+                    for (std::size_t ir = 0; ir < cells.size(); ++ir) build_cell(ir);
                 }
                 fft.r_to_q(cells, src, dst, std::size_t(nr) * nc, 2. / nspin);
                 // The minimax time grid still uses the cosine transform.
