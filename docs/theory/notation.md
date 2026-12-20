@@ -98,7 +98,7 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | $\psi_{n\mathbf k\sigma}$, $\epsilon_{n\mathbf k\sigma}$ | Bloch state and energy of band $n$ at $\mathbf k$ in spin channel $\sigma$. The spin index (also written $s$) is often implicit. |
 | $u_{n\mathbf k}$ | Cell-periodic part of a Bloch state |
 | $N_s$, $N_{\rm occ}$, $N_{\rm vir}$ | Numbers of explicitly represented spin channels, occupied bands, and empty bands |
-| $E_F$, $e_{n\mathbf k\sigma}$ | Fermi energy and KS state energy relative to it, $e_{n\mathbf k\sigma}=\epsilon_{n\mathbf k\sigma}-E_F$ |
+| $\mu$, $e_{n\mathbf k\sigma}$ | Chemical potential and KS state energy relative to it, $e_{n\mathbf k\sigma}=\epsilon_{n\mathbf k\sigma}-\mu$ |
 | $f_{n\mathbf k\sigma}$ | Occupation per spin state, $0\le f_{n\mathbf k\sigma}\le 1$ |
 | $g_\sigma$ | Spin multiplicity, 1 for explicit spin channels and 2 for a single spin-degenerate channel |
 | $\Delta_{mn}(\mathbf k)$ | Vertical interband energy difference $\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$ at fixed $\mathbf k$ |
@@ -111,19 +111,21 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 
 | Symbol | Definition |
 | :--- | :--- |
-| $\tau$, $i\omega$ | Imaginary time and imaginary frequency |
+| $i\tau$, $i\omega$ | Imaginary time and imaginary frequency |
 | $N_\tau$, $N_\omega$ | Numbers of positive imaginary-time nodes and imaginary-frequency nodes |
-| $T_{jl}$ | Matrix element of the discrete cosine transform from $\tau_l$ to $i\omega_j$, including both time branches, as in Eq. {eq}`rpa-chi0-discrete` |
+| $T_{jl}$ | Matrix element of the discrete cosine transform from $i\tau_l$ to $i\omega_j$, including both time branches, as in Eq. {eq}`rpa-chi0-discrete` |
 | $w_j^\omega$ | Weight at $\omega_j$ for integration over positive frequencies with measure $d\omega$ |
 | $G^0$, $G$ | Noninteracting Green's function of the reference system and interacting Green's function |
-| $g_{n\mathbf k\sigma}(\tau)$ | Imaginary-time Green's function of a KS state, as in Eq. {eq}`rpa-green-band` |
-| $G^0_{ab,\sigma}(\mathbf k,\tau)$ | NAO expansion coefficient of the noninteracting Green's function at wave vector $\mathbf k$, as in Eq. {eq}`rpa-green-k` |
-| $G^0_{ab,\sigma}(\mathbf R,\tau)$ | NAO expansion coefficient of $G^0_\sigma$ for orbitals $a\mathbf 0$ and $b\mathbf R$, as in Eq. {eq}`rpa-green-nao` |
+| $g_{n\mathbf k\sigma}(i\tau)$ | Imaginary-time Green's function of a KS state, as in Eq. {eq}`rpa-green-band` |
+| $G^0_{ab,\sigma}(\mathbf k,i\tau)$ | NAO expansion coefficient of the noninteracting Green's function at wave vector $\mathbf k$, as in Eq. {eq}`rpa-green-k` |
+| $G^0_{ab,\sigma}(\mathbf R,i\tau)$ | NAO expansion coefficient of $G^0_\sigma$ for orbitals $a\mathbf 0$ and $b\mathbf R$, as in Eq. {eq}`rpa-green-nao` |
 | $\hat V_{\rm ee}$ | Many-electron Coulomb interaction operator $\sum_{i<j}v(\mathbf r_i,\mathbf r_j)$ |
 | $\chi_0$, $\chi^0$ | Independent-particle response |
-| $\chi_{0,\mu\nu}(\mathbf R,\tau)$ | Imaginary-time response coefficient for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-chi0-cells` |
+| $\chi_{0,\mu\nu}(\mathbf R,i\tau)$ | Imaginary-time response coefficient for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-chi0-cells` |
 | $\chi_\lambda$ | Density response to an external potential with the Coulomb interaction scaled by $\lambda$ |
 | $\chi_{\lambda,\mu\nu}(\mathbf R,i\omega)$ | Expansion coefficient of $\chi_\lambda$ for ABFs $\mu\mathbf 0$ and $\nu\mathbf R$, as in Eq. {eq}`rpa-lattice-fourier` |
+| $P_\lambda$ | Irreducible polarization function, the density response to the sum of the external and induced Hartree potentials |
+| $f_{\rm xc}^\lambda$ | Exchange-correlation kernel at coupling strength $\lambda$ |
 | $\Pi$, $\widetilde\Pi$ | $V\chi_0$ and its symmetrized form $V^{1/2}\chi_0 V^{1/2}$ |
 | $\chi_d$ | Contribution to $\chi_0$ from transitions within the chosen subspace in constrained RPA |
 | $V$, $V_{\mu\nu}(\mathbf q)$ | Bare Coulomb matrix and its elements in the auxiliary basis at momentum transfer $\mathbf q$ |
@@ -145,6 +147,7 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | :--- | :--- |
 | $\Sigma^{\rm x}$, $\Sigma^{\rm c}$ | Exchange and correlation parts of the GW self-energy |
 | $v_{\rm xc}$, $E^{\rm QP}$ | Diagonal matrix element of the mean-field exchange-correlation potential and quasiparticle energy |
+| $E_F$ | Mean-field Fermi energy |
 | $\Delta\Sigma(E)$ | Difference between the real part of the diagonal self-energy at $E-E_F$ and $v_{\rm xc}$ |
 | $Z$ | Quasiparticle renormalization factor in the linearized GW equation |
 | $z_\ell$, $f_\ell$ | Imaginary-frequency node $i\omega_\ell$ and sample $f(z_\ell)$ of the function to be continued |

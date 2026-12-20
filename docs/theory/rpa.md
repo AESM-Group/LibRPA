@@ -420,14 +420,6 @@ $$
 $$
 The response operator in Eq. {eq}`rpa-response-expansion` can
 then be represented by $P\chi_\lambda P^\dagger$.
-For nonorthogonal ABFs, the expansion coefficients differ from
-the projected matrix elements,
-$$
-\langle P_\mu|\chi_\lambda|P_\nu\rangle
-\simeq(S\chi_\lambda S)_{\mu\nu},
-\qquad S=P^\dagger P,
-$$
-where $S$ is the overlap matrix of the ABFs.
 Substituting the response expansions into the operator product
 in Eq. {eq}`rpa-dyson` gives
 $$
@@ -440,9 +432,7 @@ The Dyson equation for the expansion coefficients therefore reads
 $$
 \chi_\lambda=\chi_0+\lambda\chi_0 V\chi_\lambda.
 $$ (rpa-dyson-matrix)
-For linearly independent ABFs, the expansion coefficients are
-unique. Neither $S^{-1}$ nor $V^{-1}$ is required to obtain
-this equation.
+For linearly independent ABFs, the expansion coefficients are unique.
 Similarly, cyclic permutation under the trace gives
 $$
 \operatorname{Tr}(vP\chi_\lambda P^\dagger)
@@ -607,9 +597,8 @@ $$
 \int_0^\infty d\omega\,F(\omega)
 \simeq\sum_j w_j^\omega F(\omega_j).
 $$
-In the space-time method, we use
-{ref}`minimax grids <minimax-grids>` for the imaginary-time
-and imaginary-frequency nodes.
+In the space-time method, we use minimax grids for the imaginary-time
+and imaginary-frequency nodes {cite:p}`AziziM23`.
 The frequency integration weights $w_j^\omega$ are distinct
 from the transformation matrix $T_{jl}$ in
 Eq. {eq}`rpa-chi0-discrete`.
@@ -629,10 +618,10 @@ At each momentum transfer $\mathbf q$ and imaginary frequency
 $i\omega_j$, constructing $\Pi_j(\mathbf q)$ by dense matrix
 multiplication and evaluating the determinant in
 Eq. {eq}`rpa-energy-discrete` by dense matrix factorization
-both cost $\mathcal O(N_{\rm aux}^3)$.
+both cost $O(N_{\rm aux}^3)$.
 The total cost of evaluating the correlation energy from
 the response matrices is therefore
-$\mathcal O(N_q N_\omega N_{\rm aux}^3)$.
+$O(N_q N_\omega N_{\rm aux}^3)$.
 
 To estimate the overall computational cost, let $N$ denote
 the number of atoms per unit cell.
@@ -640,12 +629,12 @@ For a fixed basis size per atom, $N_{\rm aux}$ grows linearly
 with $N$.
 Keeping the Brillouin-zone sampling and frequency grid fixed,
 the evaluation of the correlation energy from the response
-matrices thus scales as $\mathcal O(N^3)$.
+matrices thus scales as $O(N^3)$.
 
 The overall scaling depends on how we construct $\chi_0$.
 The [conventional reciprocal-space approach](chi0.md#conventional-reciprocal-space-approach)
-requires $\mathcal O(N^4)$ operations, whereas the
+requires $O(N^4)$ operations, whereas the
 [space-time method](chi0.md#space-time-method) reduces this
-cost to $\mathcal O(N^3)$ {cite:p}`ShiR24,ShiR25`.
+cost to $O(N^3)$ {cite:p}`ShiR24,ShiR25`.
 The resulting RPA correlation energy calculations therefore
-scale as $\mathcal O(N^4)$ and $\mathcal O(N^3)$, respectively.
+scale as $O(N^4)$ and $O(N^3)$, respectively.

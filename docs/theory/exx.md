@@ -336,11 +336,11 @@ atoms per unit cell and assume a fixed $\mathbf k$-point sampling.
 Both the number of NAOs and the number of ABFs then scale linearly
 with $N$.
 Neglecting sparsity, the storage of the three-index RI expansion
-coefficients scales as $\mathcal O(N^3)$, while a direct evaluation
+coefficients scales as $O(N^3)$, while a direct evaluation
 of Eq. {eq}`exx-ri` for all exchange matrix elements scales as
-$\mathcal O(N^6)$.
+$O(N^6)$.
 By performing the tensor contractions successively, the
-computational cost can be reduced to $\mathcal O(N^4)$.
+computational cost can be reduced to $O(N^4)$.
 
 In principle, the computational cost can be further reduced by
 exploiting the spatial locality of the NAOs and the resulting
@@ -445,12 +445,12 @@ over $\mathbf T$ and $\mathbf T'$ have been eliminated, and each
 auxiliary basis index now runs over ABFs on a single atom.
 
 Owing to the finite spatial extent of the NAOs, the number of
-nonvanishing orbital products scales as $\mathcal O(N)$ at fixed
+nonvanishing orbital products scales as $O(N)$ at fixed
 atomic density.
-Since each orbital product involves only $\mathcal O(1)$ ABFs,
-the storage of the RI coefficients scales as $\mathcal O(N)$,
+Since each orbital product involves only $O(1)$ ABFs,
+the storage of the RI coefficients scales as $O(N)$,
 and the evaluation of Eq. {eq}`exx-real-space` scales as
-$\mathcal O(N^2)$.
+$O(N^2)$.
 The computational cost can be further reduced by exploiting the
 spatial decay of the density matrix.
 
