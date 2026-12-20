@@ -332,9 +332,11 @@ Below are a few specific guidelines for LibRPA:
   utility components such as `src/math`, `src/mpi`, `src/io`, or `src/utils`;
   implement those pieces in the appropriate place and assemble the core
   algorithm under `src/core`.
-- Source files outside `src/core` should not include headers from `src/core`;
-  C APIs and dataset instances in `src/api` are the exceptions.
-- Implement public behavior in the C API first; the C++ API
+- Source files outside `src/core` should not include headers from `src/core`.
+  - Unit tests in `src/test` may include these headers.
+  - In `src/api`, only the C API implementation, the code that manages
+    `Dataset` instances, and their internal helpers may include these headers.
+- Implement public behavior in the C API first. The C++ API
   (`src/api/librpa.cpp`) and Fortran bindings (`binding/fortran`) should wrap
   that C layer.
 - Keep the C++ linear-algebra wrappers `la_connector.h/.cpp`,
