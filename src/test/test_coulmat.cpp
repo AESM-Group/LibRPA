@@ -9,10 +9,11 @@
 #include <string>
 #include <vector>
 
+#include "librpa_compute.h"
+#include "../api/instance_manager.h"
 #include "../core/coulmat.h"
 #include "../io/global_io.h"
 #include "../mpi/base_mpi.h"
-#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "fft_test_log.h"
 
@@ -317,28 +318,43 @@ void test_ordered_vq_with_time_reversal()
     }
 }
 
-void test_malformed_block_fails_collectively()
+void test_malformed_block_fails_collectively(bool gw)
 {
     const MpiCommHandler &comm = global::mpi_comm_global_h;
-    const PeriodicBoundaryData pbc = make_full_pbc();
-    AtomicBasis basis_abf(std::vector<std::size_t>{1, 1});
-    basis_abf.set_l_shells({{0}, {0}});
-    atpair_k_cplx_mat_t vq;
+    std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> handler(
+        librpa_create_handler(comm.comm), librpa_destroy_handler);
+    const auto ds = api::get_dataset_instance(handler.get());
+    ds->pbc = make_full_pbc();
+    ds->basis_wfc.set(std::vector<std::size_t>{1, 1});
+    ds->basis_aux.set(std::vector<std::size_t>{1, 1});
+    ds->mf.set(1, 3, 2, 2, 1);
+    for (int ik = 0; ik < 3; ++ik)
+    {
+        ds->mf.get_eigenvals()[0](ik, 0) = -0.5;
+        ds->mf.get_eigenvals()[0](ik, 1) = 0.5 + ik;
+        ds->mf.get_weight()[0](ik, 0) = 2. / 3.;
+        ds->mf.get_weight()[0](ik, 1) = 0.;
+    }
+    ds->scfk_blacs_ctxt.init({1, comm.nprocs}, comm.comm, 3);
+    ds->desc_wfc_kb_full = ds->scfk_blacs_ctxt.create_array_desc(2, 2, 1, 1);
     const bool owner = comm.myid == comm.nprocs - 1;
     if (owner)
-        vq[0][1][pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
+        ds->vq_cut[0][1][ds->pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
 
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+    opts.parallel_routing = LIBRPA_ROUTING_ATOMPAIR;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    // In restart mode GW prepares EXX before reading files or building chi0.
+    opts.read_sigc_mat_rf = LIBRPA_SWITCH_ON;
     std::string failure;
     try
     {
-        collective_all_stage(
-            comm, "EXX Coulomb Fourier transform",
-            [&]()
-            {
-                bool replicated = false;
-                (void)FT_Vq(comm, basis_abf, SymmetryContext{}, vq, pbc, true, false,
-                            &replicated);
-            });
+        if (gw)
+            librpa_build_g0w0_sigma(handler.get(), &opts);
+        else
+            librpa_build_exx(handler.get(), &opts);
     }
     catch (const std::exception &error)
     {
@@ -351,7 +367,7 @@ void test_malformed_block_fails_collectively()
     if (owner)
         assert(failure.find("Invalid EXX Coulomb q block") != std::string::npos);
     else
-        assert(failure.find("failed on another rank") != std::string::npos);
+        assert(failure.find("EXX Coulomb Fourier transform failed on another rank") != std::string::npos);
 }
 
 }  // namespace
@@ -366,7 +382,8 @@ int main(int argc, char* argv[])
     test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
-    test_malformed_block_fails_collectively();
+    test_malformed_block_fails_collectively(false);
+    test_malformed_block_fails_collectively(true);
 
     global::finalize_global_io();
     global::finalize_global_mpi();

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -15,7 +16,7 @@
 #include "../io/output_matrix.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
-#include "testutils.h"
+#include "fft_projection_test.h"
 
 using namespace librpa_int;
 
@@ -122,8 +123,7 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
                 }
         mf.get_eigenvectors() = local_wfc;
     }
-    // The band wave-function descriptor is unused by this fixture but must
-    // still refer to a live object; the last flag enables the symmetry context.
+    // SCF and band projections share the k-point context and wave-function descriptor.
     Exx exx(mf, basis, pbc, ctx, kctx, kctx, desc, desc, qstar, true);
     exx.output_dir = "test_exx_output_" + std::to_string(comm.nprocs) + "_" +
                      std::to_string(qstar) + std::to_string(clear_sector) +
@@ -244,6 +244,12 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
             positions, boundary_rs, {4, 1, 1}, Matrix3::IDENTITY);
         assert(boundary_remap.at({0, 0}).at(boundary_rs.back()).size() == 2);
 
+        // The projection entry point takes the global communicator. Its
+        // k-local rotation uses the split communicator in kctx internally.
+        BlacsCtxtHandler blacs(comm.comm);
+        blacs.init();
+        blacs.set_square_grid();
+
         auto check_boundary_projection = [&](auto &all_channels)
         {
             // Rebuild the local real-space blocks as a boundary-image fixture
@@ -259,11 +265,11 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
                                 if (Rmap.empty()) continue;
                                 using Matrix = typename std::decay_t<decltype(Rmap)>::mapped_type;
                                 using Value = typename Matrix::type;
-                                const Matrix base = Rmap.begin()->second.copy();
+                                const Matrix base = Rmap.begin()->second;
                                 Rmap.clear();
                                 for (const auto &r : boundary_rs)
                                 {
-                                    Matrix block = base;
+                                    Matrix block = base.copy();
                                     if constexpr (std::is_same_v<Value, double>)
                                         block(0, 0) = 1.0 + 0.5 * r.x;
                                     else
@@ -272,27 +278,18 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
                                 }
                             }
 
-            require_fft_path("exx_projection_fft", [&] {
-                exx.build_KS_band_blacs(local_wfc,
-                                        {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}}, boundary_remap,
-                                        kctx.blacs_h);
-            });
-            const auto mesh_ks = exx.exx_KS;
-            require_fft_path("exx_projection_fft", [&] {
-                exx.build_KS_band_blacs(local_wfc,
-                                        {{0.0, 0.0, 0.0}, {0.3, 0.0, 0.0}}, boundary_remap,
-                                        kctx.blacs_h);
-            }, false);
-            auto assert_same_ks = [&](const auto &expected) {
-                const auto &lhs = expected.at(0).at(0);
-                const auto &rhs = exx.exx_KS.at(0).at(0);
-                assert(lhs.nr() == rhs.nr() && lhs.nc() == rhs.nc());
+            auto compare = [&](const Matz &fft, const Matz &direct)
+            {
+                assert(fft.nr() == direct.nr() && fft.nc() == direct.nc());
                 double local_error = 0.0, local_magnitude = 0.0;
-                for (int i = 0; i != lhs.nr(); ++i)
-                    for (int j = 0; j != lhs.nc(); ++j)
+                for (int i = 0; i != fft.nr(); ++i)
+                    for (int j = 0; j != fft.nc(); ++j)
                     {
-                        local_error = std::max(local_error, std::abs(lhs(i, j) - rhs(i, j)));
-                        local_magnitude = std::max(local_magnitude, std::abs(lhs(i, j)));
+                        const double diff = std::abs(fft(i, j) - direct(i, j));
+                        // Report nonfinite values collectively, even on empty peers.
+                        local_error = std::isfinite(diff) ? std::max(local_error, diff)
+                                                         : std::numeric_limits<double>::infinity();
+                        local_magnitude = std::max(local_magnitude, std::abs(fft(i, j)));
                     }
                 double global_error = 0.0, global_magnitude = 0.0;
                 MPI_Allreduce(&local_error, &global_error, 1, MPI_DOUBLE, MPI_MAX, comm.comm);
@@ -300,19 +297,19 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
                               comm.comm);
                 assert(global_magnitude > 1e-12 && global_error < 1e-12);
             };
-            assert_same_ks(mesh_ks);
+            check_shifted_projections("exx_projection_fft", exx.exx_KS,
+                [&](const auto &ks) {
+                    exx.build_KS_band_blacs(local_wfc, ks, boundary_remap, blacs);
+                }, compare);
 
             mf.get_eigenvectors() = local_wfc;
-            pbc.kfrac_list = {{0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}};
-            require_fft_path("exx_projection_fft", [&] {
-                exx.build_KS_kgrid_blacs(kctx.blacs_h);
-            });
-            const auto kgrid_mesh_ks = exx.exx_KS;
-            pbc.kfrac_list = {{0.0, 0.0, 0.0}, {0.3, 0.0, 0.0}};
-            require_fft_path("exx_projection_fft", [&] {
-                exx.build_KS_kgrid_blacs(kctx.blacs_h);
-            }, false);
-            assert_same_ks(kgrid_mesh_ks);
+            const auto original_kfrac = pbc.kfrac_list;
+            check_shifted_projections("exx_projection_fft", exx.exx_KS,
+                [&](const auto &ks) {
+                    pbc.kfrac_list = ks;
+                    exx.build_KS_kgrid_blacs(blacs);
+                }, compare);
+            pbc.kfrac_list = original_kfrac;
         };
         if (n_spinor == 1)
             check_boundary_projection(exx.exx_IJR);

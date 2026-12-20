@@ -145,6 +145,7 @@ target_compile_options(test_sternheimer_rpa PRIVATE -UNDEBUG)
 target_compile_options(test_sternheimer_symmetry PRIVATE -UNDEBUG)
 # Numerical Coulomb collection and complete magnetic operators.
 add_test(NAME test_coulmat_mpi COMMAND mpirun -np 4 $<TARGET_FILE:test_coulmat>)
+set_tests_properties(test_coulmat_mpi PROPERTIES TIMEOUT 120)
 if(LIBRPA_USE_LIBRI)
   config_test(test_magnetic_gw_model 1)
   add_test(NAME test_magnetic_gw_model_mpi COMMAND mpirun -np 4 $<TARGET_FILE:test_magnetic_gw_model>)
@@ -250,17 +251,20 @@ if(LIBRPA_USE_LIBRI)
   # write into one directory in turn (four ranks, then two), so that the files of ranks 2
   # and 3 are leftovers; the restarts must use only the files of the last run. Another
   # pair writes with one rank and restarts with four, so that some ranks read no file.
+  # The one-rank restart deliberately reads <write-dir>_two_blocks, the
+  # sibling directory an older version of the projection fixture overwrote.
   set(_sigc_exe $<TARGET_FILE:test_sigc_matrix_output>)
+  set(_sigc_restart_dir sigc_xnp_r1_two_blocks)
   add_test(NAME test_sigc_xnp_write4
-    COMMAND mpirun -np 4 ${_sigc_exe} --write-dir sigc_xnp_shared --clean)
+    COMMAND mpirun -np 4 ${_sigc_exe} --write-dir ${_sigc_restart_dir} --clean)
   add_test(NAME test_sigc_xnp_write2_over4
-    COMMAND mpirun -np 2 ${_sigc_exe} --write-dir sigc_xnp_shared)
+    COMMAND mpirun -np 2 ${_sigc_exe} --write-dir ${_sigc_restart_dir})
   add_test(NAME test_sigc_xnp_restart1_from2
     COMMAND mpirun -np 1 ${_sigc_exe} --write-dir sigc_xnp_r1
-            --restart-dir sigc_xnp_shared --clean)
+            --restart-dir ${_sigc_restart_dir} --clean)
   add_test(NAME test_sigc_xnp_restart4_from2
     COMMAND mpirun -np 4 ${_sigc_exe} --write-dir sigc_xnp_r4a
-            --restart-dir sigc_xnp_shared --clean)
+            --restart-dir ${_sigc_restart_dir} --clean)
   add_test(NAME test_sigc_xnp_write1
     COMMAND mpirun -np 1 ${_sigc_exe} --write-dir sigc_xnp_one --clean)
   add_test(NAME test_sigc_xnp_restart4_from1

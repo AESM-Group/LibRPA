@@ -55,6 +55,16 @@ void check_fractional_mesh()
     assert(!SpatialFFT::mesh_period({{0,0,0}, {.5,0,0}, {1,0,0}, {1.5,0,0}}));
     assert(!SpatialFFT::mesh_period({{0,0,0}, {.5,.5,0}}));
     assert(!SpatialFFT::mesh_period({{0,0,0}, {.2,0,0}, {.5,0,0}}));
+
+    // Keep the inferred period at four so the last point tests mode uniqueness
+    // and coordinate tolerance separately, after the grid-size check.
+    std::vector<Q> line{{0,0,0}, {.25,0,0}, {.5,0,0}, {.75,0,0}};
+    const Cell four{4, 1, 1};
+    assert(SpatialFFT::mesh_period(line) == four);
+    line.back().x = 1.;
+    assert(!SpatialFFT::mesh_period(line));
+    line.back().x = .74;
+    assert(!SpatialFFT::mesh_period(line));
 }
 
 // A strong adjacent field must not set the error floor of a weak one.
