@@ -59,10 +59,10 @@ void check_fractional_mesh()
 }
 
 template <class Matrix>
-void check_bvk_projection()
+void check_bvk_projection(const std::vector<Q> &ks)
 {
-    // The boundary translations +2 and -2 have distinct phases on this mesh.
-    const std::vector<Q> ks{{.375,0,0}, {-.375,0,0}, {.125,0,0}, {-.125,0,0}};
+    // R = +2 and R = -2 are both images of the same BvK translation; their
+    // phases must be averaged with equal weight.
     const std::vector<R> rs{{0,0,0}, {1,0,0}, {2,0,0}};
     const AtomPairBvKRemap<atom_t> remap(std::map<atom_t, Q>{{0,{0,0,0}}}, rs,
                                          {4,1,1}, Matrix3::IDENTITY);
@@ -297,8 +297,15 @@ int main()
 {
     check_local_interleaved_inverse();
     check_fractional_mesh();
-    check_bvk_projection<Matd>();
-    check_bvk_projection<Matz>();
+    // The first mesh cancels the boundary contribution at every k point;
+    // the second gives a nonzero average and catches lost/unweighted images.
+    for (const std::vector<Q> &ks :
+         {std::vector<Q>{{.375,0,0}, {-.375,0,0}, {.125,0,0}, {-.125,0,0}},
+          std::vector<Q>{{1./16,0,0}, {5./16,0,0}, {-7./16,0,0}, {-3./16,0,0}}})
+    {
+        check_bvk_projection<Matd>(ks);
+        check_bvk_projection<Matz>(ks);
+    }
     check_independent_real_fields();
     check_sparse_shifted_fft();
     // Exercise multiple OpenMP tiles and a partial final tile.
