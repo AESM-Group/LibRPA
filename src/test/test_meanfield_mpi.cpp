@@ -18,6 +18,8 @@
 #include "../math/scalapack_connector.h"
 
 #include "../io/stl_io_helper.h"
+#include "../utils/constants.h"
+#include "../utils/profiler.h"
 #include "mpi_test_config.h"
 #include "testutils.h"
 
@@ -37,6 +39,20 @@ static ArrayDesc make_permanent_wfc_desc(
     const int block_state =
         get_capped_blacs_block_size(nstates, wfc_gemm_block_size_opt, context.blacs_h);
     return context.create_array_desc(nao, nstates, block_ao, block_state);
+}
+
+template <class Run>
+static void require_fft_path(const std::string &timer, Run &&run)
+{
+    // Numerically equivalent GEMM fallback must not make these path checks
+    // vacuous; the timer exists only inside project_k_slice's FFT branch.
+    auto saved_profiler = std::move(global::profiler);
+    global::profiler = Profiler{};
+    run();
+    if (global::profiler.get_profile_string(LIBRPA_VERBOSE_DEBUG).find(timer) ==
+        std::string::npos)
+        throw std::runtime_error("Expected FFT path was not used: " + timer);
+    global::profiler = std::move(saved_profiler);
 }
 
 static MeanField init_mf_pbc(int nk, int nb, int nocc, double gap,
@@ -380,6 +396,143 @@ static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, 
                 {
                     const int iglob = desc_gf.indx_l2g_r(iloc);
                     assert(fequal(rmat(iloc, jloc), gf_ref.at(tau).at(R)(iglob, jglob),
+                                  cplxdb{1e-12, 0.0}));
+                }
+            }
+        }
+    }
+}
+
+static void test_split_blacs_fft_density_and_gf()
+{
+    if (size_global < 2 || size_global % 2 != 0) return;
+
+    constexpr int nk = 256;
+    constexpr int nao = 4;
+    constexpr int nb = 4;
+    constexpr int nocc = 2;
+    constexpr int nr_per_owner = 65;
+    static_assert((nk / 2) * nr_per_owner >= 32 * nk,
+                  "split BLACS fixture must reach the interleaved FFT threshold");
+
+    std::vector<Vector3_Order<double>> kfrac_list;
+    kfrac_list.reserve(nk);
+    for (int ik = 0; ik != nk; ++ik)
+        kfrac_list.emplace_back(Vector3_Order<double>{double(ik) / nk, 0, 0});
+
+    const auto set_common_mf_data = [](MeanField &mf)
+    {
+        mf.get_efermi() = 0.0;
+        mf.get_weight()[0].zero_out();
+        for (int ik = 0; ik != nk; ++ik)
+        {
+            for (int ib = 0; ib != nocc; ++ib)
+                mf.get_weight()[0](ik, ib) = 2.0 / nk;
+            const double kx = static_cast<double>(ik) / nk;
+            for (int ib = 0; ib != nb; ++ib)
+                mf.get_eigenvals()[0](ik, ib) =
+                    -0.8 + 0.5 * ib + 0.12 * std::cos(TWO_PI * kx + 0.6 * ib);
+        }
+    };
+    const auto set_wfc = [](MeanField &mf, int ik)
+    {
+        auto &eig = mf.get_eigenvectors()[0][0][ik];
+        eig.create(nb, nao);
+        const double prefactor = 1.0 / std::sqrt(static_cast<double>(nao));
+        const double kx = static_cast<double>(ik) / nk;
+        for (int ib = 0; ib != nb; ++ib)
+            for (int iao = 0; iao != nao; ++iao)
+            {
+                // k-dependent row permutation and column phase ramps keep every
+                // k-point's wavefunctions unitary and genuinely complex.
+                const int dft_row = (ib + ik) % nb;
+                const double angle = TWO_PI *
+                    (static_cast<double>(dft_row * iao) / nao + kx * (iao + 1));
+                eig.c[ib + nb * iao] = std::polar(prefactor, angle);
+            }
+    };
+
+    MeanField mf_ref(1, nk, nb, nao);
+    set_common_mf_data(mf_ref);
+    for (int ik = 0; ik != nk; ++ik) set_wfc(mf_ref, ik);
+
+    // Two k-point groups disable the full-mesh shortcut and leave two R-list
+    // owners. Each owner requests 65 R points for its 128 local k points,
+    // selecting the interleaved FFT with its distinct input/output strides.
+    const int groups = 2;
+    KPointBlacsProcessShape shape(groups, size_global / groups, false);
+    KPointBlacsParallelContext context(shape, mpi_comm_global_h.comm, nk);
+    assert(context.comm_kpoint_h.nprocs == 2);
+    assert(context.kpoints_local().size() == static_cast<std::size_t>(nk / 2));
+    const auto desc_wfc = make_permanent_wfc_desc(context, nao, nb);
+    const auto desc_wfc_full = context.create_array_desc(nao, nb, nao, nb);
+    const auto desc_dm = context.create_array_desc(nao, nao);
+
+    MeanField mf(1, nk, nb, nao);
+    set_common_mf_data(mf);
+    for (int ik = 0; ik != nk; ++ik)
+    {
+        if (context.kpoint_blacs_root_global_rank(ik) != myid_global) continue;
+        set_wfc(mf, ik);
+    }
+    redistribute_meanfield_eigvecs_kblacs(
+        mf, context, desc_wfc_full, desc_wfc, "test split BLACS FFT");
+
+    std::vector<Vector3_Order<int>> Rs;
+    Rs.reserve(nr_per_owner);
+    for (int ir = -nr_per_owner / 2; ir <= nr_per_owner / 2; ++ir)
+        Rs.emplace_back(Vector3_Order<int>{ir, 0, 0});
+    assert(Rs.size() == nr_per_owner);
+
+    std::map<Vector3_Order<int>, Matz> dmat_Rs;
+    require_fft_path("project_k_slice_fft_interleaved", [&] {
+        dmat_Rs = get_dmat_cplx_Rs_kblacs_para(
+            0, mf, kfrac_list, Rs, context, desc_wfc, desc_dm);
+    });
+    assert(dmat_Rs.size() == Rs.size());
+    for (const auto &R : Rs)
+    {
+        const auto ref = mf_ref.get_dmat_cplx_R(0, 0, 0, kfrac_list, R);
+        const auto &rmat = dmat_Rs.at(R);
+        assert(rmat.nr() == desc_dm.m_loc());
+        assert(rmat.nc() == desc_dm.n_loc());
+        for (int jloc = 0; jloc != desc_dm.n_loc(); ++jloc)
+        {
+            const int jglob = desc_dm.indx_l2g_c(jloc);
+            for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
+            {
+                const int iglob = desc_dm.indx_l2g_r(iloc);
+                assert(fequal(rmat(iloc, jloc), ref(iglob, jglob)));
+            }
+        }
+    }
+
+    const std::vector<double> imagtimes{0.75, -0.4};
+    std::map<double, std::map<Vector3_Order<int>, Matz>> gf_Rs;
+    require_fft_path("project_k_slice_fft_interleaved", [&] {
+        gf_Rs = get_gf_cplx_imagtimes_Rs_kblacs_para(
+            0, mf, kfrac_list, imagtimes, Rs, context, desc_wfc, desc_dm);
+    });
+    const auto gf_ref =
+        mf_ref.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac_list, imagtimes, Rs);
+    assert(gf_Rs.size() == imagtimes.size());
+    for (const double tau : imagtimes)
+    {
+        const auto &gf_tau = gf_Rs.at(tau);
+        assert(gf_tau.size() == Rs.size());
+        for (const auto &R : Rs)
+        {
+            const auto &rmat = gf_tau.at(R);
+            assert(rmat.nr() == desc_dm.m_loc());
+            assert(rmat.nc() == desc_dm.n_loc());
+            for (int jloc = 0; jloc != desc_dm.n_loc(); ++jloc)
+            {
+                const int jglob = desc_dm.indx_l2g_c(jloc);
+                for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
+                {
+                    const int iglob = desc_dm.indx_l2g_r(iloc);
+                    assert(fequal(rmat(iloc, jloc),
+                                  gf_ref.at(tau).at(R)(iglob, jglob),
                                   cplxdb{1e-12, 0.0}));
                 }
             }
@@ -1247,8 +1400,12 @@ int main (int argc, char *argv[])
     // Fictious examples
     test_dmat_cplx_Rs_kpara(3, 8, 2);
     test_dmat_cplx_Rs_kpara(15, 4, 2);
-    test_dmat_cplx_Rs_kpara(512, 8, 2);
-    test_gf_cplx_Rs_kpara(512, 8, 2, 1.0, -0.5);
+    require_fft_path("project_k_slice_fft_contiguous", [] {
+        test_dmat_cplx_Rs_kpara(512, 8, 2);
+    });
+    require_fft_path("project_k_slice_fft_contiguous", [] {
+        test_gf_cplx_Rs_kpara(512, 8, 2, 1.0, -0.5);
+    });
     test_gf_cplx_Rs_kpara(3, 7, 2, 1.0, 1.0);
     test_gf_cplx_Rs_kpara(15, 3, 2, 0.5, -1.0);
     test_gf_cplx_Rs_kpara(3, 7, 2, 1.0, -1.0, 1);
@@ -1263,6 +1420,7 @@ int main (int argc, char *argv[])
     test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(true, true);
     test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc();
     test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(true);
+    test_split_blacs_fft_density_and_gf();
     test_dm_gf_kblacs_para_redistributed_full_wfc();
     test_dmat_kblacs_reduced_kstar_matches_symmetry_restore();
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier();

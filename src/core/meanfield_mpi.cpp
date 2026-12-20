@@ -806,6 +806,10 @@ static void project_k_slice(const std::vector<Vector3_Order<double>> &ks,
                 cells.emplace_back(coordinates[3*i], coordinates[3*i+1], coordinates[3*i+2]);
             SpatialFFT fft(SpatialFFT::Kind::q_to_r, *period, Matrix3::IDENTITY, local);
             const double scale = ks.size();
+            const std::string fft_timer = interleaved
+                ? "project_k_slice_fft_interleaved"
+                : "project_k_slice_fft_contiguous";
+            global::profiler.start(fft_timer);
             if (interleaved)
                 fft.q_to_r_interleaved(cells, kmat.ptr(), rmat.ptr(), elements, scale);
             else
@@ -818,6 +822,7 @@ static void project_k_slice(const std::vector<Vector3_Order<double>> &ks,
                     dst.push_back(rmat.ptr() + i * elements);
                 fft.q_to_r(cells, src, dst, elements, scale);
             }
+            global::profiler.stop(fft_timer);
             return;
         }
     }
