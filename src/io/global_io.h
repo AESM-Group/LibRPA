@@ -169,10 +169,17 @@ void printf_comm_root(const librpa_int::MpiCommHandler &comm_h, const char* s, A
 
 //! Similar to lib_printf_coll, but one can specify any communicator
 template <typename... Args>
-void printf_comm_coll(const librpa_int::MpiCommHandler &comm_h, const char* s, Args&&... args) noexcept
+void printf_comm_coll(const MpiCommHandler &comm_h, LibrpaVerbose level, const char* s,
+                      Args&&... args) noexcept
 {
     comm_h.check_initialized();
-    global::detail::lib_printf_coll_impl(comm_h, LIBRPA_VERBOSE_INFO, s, std::forward<Args>(args)...);
+    global::detail::lib_printf_coll_impl(comm_h, level, s, std::forward<Args>(args)...);
+}
+
+template <typename... Args>
+void printf_comm_coll(const MpiCommHandler &comm_h, const char* s, Args&&... args) noexcept
+{
+    printf_comm_coll(comm_h, LIBRPA_VERBOSE_INFO, s, std::forward<Args>(args)...);
 }
 
 } /* end of namespace librpa_int */

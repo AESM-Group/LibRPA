@@ -1,7 +1,10 @@
 #include <cassert>
+#include <cstdio>
 #include <stdexcept>
+#include <string>
 
 #include "../mpi/base_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "mpi_test_config.h"
 #include "testutils.h"
 
@@ -313,6 +316,46 @@ void test_find_mpi_owner_rank()
     assert(owner == -1);
 }
 
+void test_collective_stage_diagnostics()
+{
+    MpiCommHandler comm(MPI_COMM_WORLD, true);
+    const bool owner = comm.myid == 1 || comm.myid == 3;
+    const std::string reason = "bad block " + std::to_string(comm.myid);
+    auto *log = std::tmpfile();
+    if (!log) throw std::runtime_error("Cannot capture collective diagnostics");
+    auto *previous = global::pfile_redirect;
+    const auto level = global::output_level;
+    global::pfile_redirect = log;
+    global::output_level = LIBRPA_VERBOSE_CRITICAL;
+    bool caught = false;
+    try
+    {
+        collective_all_stage(comm, "packing", [&]() {
+            if (owner) throw std::invalid_argument(reason);
+        });
+    }
+    catch (const std::invalid_argument &error)
+    {
+        caught = owner && error.what() == reason;
+    }
+    catch (const std::runtime_error &error)
+    {
+        caught = !owner && std::string(error.what()).find("failed on another rank")
+                               != std::string::npos;
+    }
+    global::output_level = level;
+    global::pfile_redirect = previous;
+    std::rewind(log);
+    std::string output;
+    char line[128];
+    while (std::fgets(line, sizeof(line), log)) output += line;
+    std::fclose(log);
+    assert(caught);
+    const std::string expected = "packing failed on rank 1: bad block 1\n"
+                                 "packing failed on rank 3: bad block 3\n";
+    assert(output == (comm.is_root() ? expected : ""));
+}
+
 int main(int argc, char *argv[])
 {
     int provided;
@@ -330,6 +373,7 @@ int main(int argc, char *argv[])
     test_handler_allreduce();
     test_handler_bcast();
     test_find_mpi_owner_rank();
+    test_collective_stage_diagnostics();
 
     MPI_Finalize();
 
