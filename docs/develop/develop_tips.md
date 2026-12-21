@@ -12,6 +12,8 @@ The recommended workflow is:
 6. Address review comments. Resolve each review thread with a fix or a reason.
 7. Merge with a squash merge.
 
+### Pull requests
+
 A squash merge keeps each pull request as one commit on `master`, so that one
 `git revert` undoes it. Use a Conventional Commits title for the pull request,
 because this title becomes the commit title.
@@ -29,7 +31,7 @@ The `Risk tier` workflow counts the added lines of production code and gives a
 warning above these limits. It does not count `thirdparty/`, `regression_tests/`,
 documentation, tests, and the generated Fortran stub module.
 
-### Continuous integration
+## Continuous integration
 
 `scheduler.yml` runs on each pull request and each push to `master`.
 For pull requests, it calls `risk-tier.yml` first. After Risk tier passes,
@@ -85,7 +87,7 @@ stop. On `master`, a run that started does not stop, and a new run waits in a
 queue until it ends. If more commits arrive during this time, only the latest
 one stays in the queue.
 
-### Risk tiers
+## Risk tiers
 
 The change sets the tier, not the author. A reviewer or an agent can raise the
 tier, but cannot lower it.
@@ -154,6 +156,8 @@ conditions are true:
 
 A reviewer then examines the merged change in the next 7 days.
 
+## Testing and validation
+
 ### Numerical evidence
 
 Give evidence that supports the claim. Each type of evidence has limits.
@@ -176,21 +180,67 @@ The standard depends on the type of change:
 
 ### Regression tests and verification scripts
 
-A regression test compares the output of a case with stored reference values.
-Put the input in `regression_tests/testcases/<case>`, the reference values in
-`regression_tests/refs/<case>`, and the test in `regression_tests/testsuite.xml`.
-Use a comparator in `regression_tests/backend/comparisons/`, or add one.
+Choose the test according to where the expected result comes from.
 
-A script in `regression_tests/verification/` runs several calculations in one
-job and compares the results with each other, for example a continuous run with
-a restarted run, two MPI layouts, or a value with the same value calculated
-again from other output. The script uses the inputs in
-`regression_tests/testcases/`, which the regression tests also use, so a change
-to these inputs affects both. The script does not keep reference values. If a
-check needs reference values, make it a regression test. The tolerances in these scripts are numerical gates, so a
-change to a script is an H condition.
+- For a **regression test**, store reference outputs in
+  `regression_tests/refs/<case>/`. Register the case in
+  `regression_tests/testsuite.xml`, specify the quantities to check and
+  select a comparator from `regression_tests/backend/comparisons/` or add one.
+- For a **verification script**, compare results produced in the same job.
+  For example, compare two MPI layouts, a continuous run with a restarted
+  run, or a quantity with a value derived independently from other output.
+  Put the script in `regression_tests/verification/`. It keeps no reference
+  outputs. Its tolerances determine whether the check passes, so changing
+  the script is an [H condition](#risk-tiers).
 
-### Agent review
+Both use inputs in `regression_tests/testcases/<case>/`. Check which cases
+and scripts share an input before changing it. Use the smallest case that
+still exercises the condition. For example, if a bug requires a rank with
+an empty local block, verify that the matrix size and MPI layout actually
+produce one.
+
+Generate reference outputs from actual runs. Record the generating commit
+in the case's `refhash` label in `testsuite.xml`. If you extract or convert
+values, document the input files, commands and units in the case's `README.md`
+so another developer can reproduce them. Never edit numerical values by hand.
+Keep existing references when the results agree within tolerance. Give the
+physical reason for each reference change. See `regression_tests/README.md`
+for the procedure.
+
+### Running tests
+
+Run the checks that need no build from the repository root.
+
+```bash
+python utilities/check_librpa_options.py
+python -m unittest discover -s utilities -p 'test_*.py'
+python -m unittest discover -s regression_tests/backend/comparisons -p 'test_cmp_*.py'
+PYTHONPATH="$PWD/regression_tests:$PWD" python -m unittest discover -s regression_tests/backend -p 'test_*.py'
+```
+
+CMake prepares the dependencies during configuration. For an offline build,
+[download the archives in advance](../user_guide/install.md#offline-installation).
+After [building with tests enabled](../user_guide/install.md#run-tests),
+run `ctest --test-dir build --output-on-failure` for the unit tests.
+Add `-R '^test_meanfield_mpi$'` to select the four-rank mean-field test.
+
+For driver regressions, run the following commands in `regression_tests/`.
+The first command lists the cases selected for a LibRI build on four ranks.
+The second runs them and compares the outputs with the stored references.
+
+```bash
+./run_regression.py list --use-libri -n 4
+./run_regression.py full ../build/chi0_main.exe --use-libri -n 4 -d workspace_np4 -o np4.log
+```
+
+Choose a fresh workspace and log file for each run. The `-f` option reuses
+a workspace and can overwrite previous results. Omit `--use-libri` for a
+build without LibRI. To select a single case, append
+`--only g0w0_aims_Si_sym_libri` to both commands. Build and runtime filters
+still apply. Check the names and number of cases that ran, since the runner
+can return success even when it selected no tests.
+
+## Agent review
 
 The author runs an agent review before requesting a human review, for example
 with `/code-review high <pull request number>` in Claude Code. `AGENTS.md` tells
@@ -212,7 +262,7 @@ example if the implementation has changed substantially or a question about
 numerical correctness remains open. Each additional round requires an
 explicit request from a maintainer.
 
-### Numerical errors
+## Numerical errors
 
 A revert does not correct results that users already calculated. If a fix
 corrects a wrong number, record these items in the `Fixed` section of
@@ -224,16 +274,20 @@ corrects a wrong number, record these items in the `Fixed` section of
 
 ## Fortran binding
 
-When updating the Fortran binding, make sure that the `LibrpaOptions` derived
-type in `binding/fortran/librpa_f03.f90` matches the definition in
-`include/librpa_options.h`.
-
-After modifying `librpa_f03.f90`, run the stub-conversion script so that the
-stub module stays synchronized with the main binding module.
+After changing `binding/fortran/librpa_f03.f90`, regenerate the stub from
+the main module. Run the following command from the repository root.
 
 ```bash
-cd binding/fortran
-../../utilities/convert_fortran_module_to_stub.py librpa_f03.f90 librpa_f03_stubs.f90
+(cd binding/fortran && ../../utilities/convert_fortran_module_to_stub.py librpa_f03.f90 librpa_f03_stubs.f90)
+```
+
+The Fortran binding is off by default. This example enables it in a separate
+build directory and runs the binding tests with LibRI.
+
+```bash
+cmake -B build_fortran -DLIBRPA_ENABLE_FORTRAN_BIND=ON -DLIBRPA_ENABLE_TEST=ON -DLIBRPA_USE_LIBRI=ON
+cmake --build build_fortran -j 8
+ctest --test-dir build_fortran -R '^test_f03_binding' --output-on-failure
 ```
 
 ## Code style
@@ -362,25 +416,122 @@ Below are a few specific guidelines for LibRPA:
   helper functions that mutate internal objects should remain `static` in the
   prototype task source, `driver/tasks/{proto}.cpp`.
 
-## Adding new runtime options
+## MPI data ownership
 
-- Prefer `output_` or `use_` prefixes for `LibrpaSwitch` options when they
-  describe the behavior clearly; use another verb prefix when it is more precise,
-  such as `read_sigc_mat_rf`.
-- Option with a few available values can either be an `int` type starting with `option_`,
-  or a dedicated `enum` type defined in `librpa_enums.h`.
-- Try to keep the option name short, favorably no longer than 25 characters.
-- Doxygen docstrings in `driver/driver.h` and `include/librpa_options.h` are
-  the source of truth for runtime-parameter documentation. Put the explanation,
-  default value, status, version information, and deprecation note there.
-- Add the option to the appropriate block in
-  `docs/user_guide/runtime_parameters.yml`; this controls where the generated
-  user-guide table places the keyword.
-- Use `utilities/check_librpa_options.py` to cross-check the consistency between the C
-  struct, Fortran interface and high-level wrapper of `LibrpaOptions`.
-  CI runs this check before the build.
-- When adding a new enum type in `librpa_enums.h`, also add it to the integer
-  types in `parse_c_field_kind` of `utilities/check_librpa_options.py`.
-  Otherwise the check reports an unknown type for the option.
+For a calculation using `KPointBlacsParallelContext`, first identify the
+group that owns a k-point. Then use the matrix descriptor to find the
+elements owned by each rank in that group. The context is defined in
+`src/mpi/kpoint_blacs_parallel_context.h`.
 
-See [third-party maintenance](thirdparty.md) for dependency updates and offline preparation.
+1. `kpoint_owner(ik)` gives the index of the group assigned k-point `ik`.
+   Compare it with `kpoint_group_id()` or call `owns_kpoint(ik)`. All ranks
+   in a group see the same list of k-points in `kpoints_local()`.
+2. `comm_blacs_h` connects the ranks within a k-point group. They share
+   a BLACS grid. `comm_kpoint_h` connects ranks with the same `blacs_rank()`
+   across groups. For example, with `CONTIGUOUS_BLACS` and two groups of two
+   ranks, global rank 0 shares `comm_blacs_h` with rank 1 and
+   `comm_kpoint_h` with rank 2.
+3. Use the matrix's `ArrayDesc` in `src/mpi/base_blacs.h`. For a new matrix,
+   `create_array_desc()` constructs the descriptor on the group's grid.
+   `m_loc()` and `n_loc()` give the local dimensions. A global element
+   `(i, j)` belongs to this rank if both `indx_g2l_r(i)` and `indx_g2l_c(j)`
+   return nonnegative local indices.
+
+### An empty local block
+
+In `src/test/test_meanfield_mpi.cpp`, the test
+`test_dmat_kblacs_reduced_kstar_matches_symmetry_restore` assigns one
+k-point to a single group of four ranks. The wavefunction matrix has one
+row and one column. All four ranks own the k-point, but only one owns
+the matrix element. The test keeps a copy of the source wavefunction on
+every rank, so the presence of a buffer cannot establish ownership.
+
+To count the empty blocks, each rank contributes 1 if either local
+dimension is zero and 0 otherwise. All four ranks call `MPI_Allreduce`
+with `MPI_SUM` on `mpi_comm_global_h.comm`. With four ranks, the result
+`empty_local_wfc_ranks` is 3. A rank with an empty local block must skip
+the element access but still join the reduction. Returning early would
+leave the other ranks waiting.
+
+The same rule applies to collective output. `lib_printf_coll` gathers
+messages and calls a barrier on the global communicator. Every rank must
+reach the call, even if it has no text to print. For a different
+communicator, use `printf_comm_root` for shared text and `printf_comm_coll`
+for per-rank text.
+
+## Common development tasks
+
+### Adding new runtime options
+
+1. For a driver-only option, add the field to `DriverParams` in
+   `driver/driver.h` and set its default in `driver/driver.cpp`.
+   For a library option, add it to `LibrpaOptions` in `include/librpa_options.h`
+   and set its default in `librpa_init_options()` in `src/api/options.cpp`.
+   The C++ class `librpa::Options` inherits the C fields.
+2. For a library option, match the C field order and types in
+   `LibrpaOptions_c` in `binding/fortran/librpa_f03.f90`. Update the
+   high-level `LibrpaOptions` type and both directions of `sync_opts()`,
+   then [regenerate the stub and test the binding](#fortran-binding).
+3. For a keyword in `librpa.in`, add parsing and validation in
+   `driver/inputfile.cpp` and update the option listing in `driver/driver.cpp`.
+   Check that the calculation uses the supplied value and that omitting
+   the keyword gives the documented default.
+4. Document the field in its header. Register `driver.name` or `api.name`
+   in the appropriate block of `docs/user_guide/runtime_parameters.yml`.
+   Run `python utilities/check_librpa_options.py` from the repository root
+   to check the C and Fortran definitions and wrapper. Run
+   `make -B -C docs runtime_parameters` and check the generated entry in
+   `docs/user_guide/runtime_parameters.md`.
+
+#### Names, types and documentation
+
+- Prefer `output_` or `use_` for a `LibrpaSwitch` option. Use another verb
+  when it is more precise, as in `read_sigc_mat_rf`.
+- For an option with a few possible values, use an `int` with the prefix
+  `option_` or define an `enum` in `include/librpa_enums.h`. Register a new
+  enum among the integer types in `parse_c_field_kind` in
+  `utilities/check_librpa_options.py`.
+- Keep option names short, preferably at most 25 characters.
+- The Doxygen comments in `driver/driver.h` and `include/librpa_options.h`
+  supply the explanation, default value, status, version information and
+  any deprecation notice for the generated documentation.
+
+### Extending the public API
+
+1. Declare the C function in the appropriate `include/librpa_*.h` header
+   and implement it under `src/api/`. Document units, dimensions, storage
+   order, ownership and collective calls where applicable. Register new
+   sources in `src/CMakeLists.txt` and new public headers in `include/librpa.h`
+   and the top-level CMake install list.
+2. Wrap the C function in `include/librpa.hpp` and `src/api/librpa.cpp`.
+   For the [Fortran binding](#fortran-binding), update the `bind(c)`
+   interface and high-level procedure. For an example across all three
+   languages, follow `librpa_get_exx_pot_kgrid`. Update the
+   [API guide](../user_guide/api_usage.md) where applicable.
+3. Exercise each affected interface with the same input. Check the returned
+   values against an independent result. For a matrix, choose data that
+   distinguish a transpose or conjugation error.
+
+### Adding a driver task
+
+1. Add a `task_t` value and declare the task function in `driver/task.h`.
+   In `driver/task.cpp`, register the lowercase keyword in `map_lowstr_task`,
+   the description in `map_task_lowstr` and the function in `map_task_func_impl`.
+2. Check which inputs `driver/main.cpp` reads before it calls the task.
+   Implement the task under `driver/tasks/` using the public API. Add the
+   source to `driver/CMakeLists.txt`.
+3. Document the task and its required inputs in the
+   [driver guide](../user_guide/driver_usage.md). Run a small case through
+   `librpa.in` and [test the computed result](#regression-tests-and-verification-scripts).
+
+### Adding a dependency
+
+1. Identify the targets and build configurations that need the dependency.
+   Check its license and document the selection options and prerequisites.
+2. For a CMake-managed source, declare the component in
+   `thirdparty/manifest.cmake`. Follow the [component update procedure](thirdparty.md#updating-a-component)
+   for hashes, patches, license records and source preparation.
+3. Link the dependency to the targets that use it. Test the affected build
+   and numerical paths. For an optional dependency, also build without it.
+   If a [parent project](thirdparty.md#parent-project-integration) can supply
+   the target, test that configuration too.
