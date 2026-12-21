@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from copy import copy
+from dataclasses import dataclass
 from docutils import nodes
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
@@ -23,6 +24,13 @@ from pybtex.style.labels import BaseLabelStyle
 from sphinx import addnodes
 from sphinxcontrib.bibtex.citation_target import parse_citation_targets
 from sphinxcontrib.bibtex.domain import BibtexDomain
+from sphinxcontrib.bibtex.plugin import register_plugin as register_bibtex_plugin
+from sphinxcontrib.bibtex.style.referencing import BracketStyle
+from sphinxcontrib.bibtex.style.referencing.basic_super import (
+    BasicSuperParentheticalReferenceStyle,
+    BasicSuperTextualReferenceStyle,
+)
+from sphinxcontrib.bibtex.style.referencing.label import LabelReferenceStyle
 sys.path.insert(0, os.path.abspath('.'))
 
 
@@ -93,9 +101,25 @@ class LibRPAStyle(AlphaStyle):
     default_label_style = "librpa"
 
 
+@dataclass
+class LibRPAReferenceStyle(LabelReferenceStyle):
+    def __post_init__(self):
+        super().__post_init__()
+        self.role_style["p"] = BasicSuperParentheticalReferenceStyle(
+            bracket=BracketStyle(sep=",")
+        )
+        self.role_style["t"] = BasicSuperTextualReferenceStyle(
+            bracket=self.bracket_textual, person=self.person
+        )
+
+
 register_plugin("pybtex.style.labels", "librpa", BibKeyLabels)
 register_plugin("pybtex.style.formatting", "librpa", LibRPAStyle)
+register_bibtex_plugin(
+    "sphinxcontrib.bibtex.style.referencing", "librpa", LibRPAReferenceStyle
+)
 bibtex_default_style = "librpa"
+bibtex_reference_style = "librpa"
 bibtex_bibfiles = ["references.bib"]
 
 # -- Options for Doxylink -------------------------------------------------
