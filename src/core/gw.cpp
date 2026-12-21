@@ -11,6 +11,7 @@
 #include <functional>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -51,6 +52,7 @@
 #include "utils_complexmatrix.h"
 
 #ifdef LIBRPA_USE_LIBRI
+#include "shrink_wc.h"
 #include <RI/global/Tensor.h>
 #ifndef __GPU_RI
 #include <RI/parallel/Parallel_LRI_Equally_Weighted.h>
@@ -538,19 +540,6 @@ static gw_spinor_ztensor_maps_t restore_symmetry_spinor_ao_rspace_tensor_map_gw(
     return tensors_full;
 }
 #endif
-
-template <typename T>
-static bool is_effectively_zero_matrix(const matrix_m<T> &mat,
-                                       const typename matrix_m<T>::real_t threshold = 1e-15)
-{
-    const auto data = mat.sptr();
-    if (!data) return true;
-    for (size_t i = 0; i != mat.size(); ++i)
-    {
-        if (std::abs((*data)[i]) > threshold) return false;
-    }
-    return true;
-}
 
 static void complete_hermitian_Wc_q_blocks(
     atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old &Wc_q)
@@ -1552,10 +1541,18 @@ void G0W0::build_spacetime(
 #else
     const bool use_atom_pair_Wc = Wc_freq_q_atom_pair != nullptr;
 
-    typedef std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<double>>> dtensor_map;
-    typedef std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<cplxdb>>> ztensor_map;
+    using dtensor_map = ShrinkWcSlice<double>::TensorMap;
+    using ztensor_map = ShrinkWcSlice<cplxdb>::TensorMap;
     std::map<double, dtensor_map> tau_Wc_libri;
     std::map<double, ztensor_map> tau_Wc_libri_cplx;
+
+    // Keep the time grid compressed until each tau is needed by Sigma_c.
+    std::map<double, ap_n_map<std::map<Vector3_Order<double>, Matz>>> Wc_tau_q;
+    std::optional<Chi0> unfold_helper;
+    int full_q = 0;
+    bool restore_wc_symmetry = false;
+    ShrinkWcSlice<double> real_wc;
+    ShrinkWcSlice<cplxdb> complex_wc;
 
     if (use_atom_pair_Wc)
     {
@@ -1577,16 +1574,17 @@ void G0W0::build_spacetime(
                     else if (!qs.empty())
                         local_partial_q = 1;
                 }
-        int full_q = 0, partial_q = 0;
+        int partial_q = 0;
         comm_h.allreduce(&local_full_q, &full_q, 1, MPI_MAX);
         comm_h.allreduce(&local_partial_q, &partial_q, 1, MPI_MAX);
         if (full_q && partial_q)
             throw LIBRPA_RUNTIME_ERROR("compressed W has inconsistent q-grid coverage");
         const auto &wc_qlist = full_q ? pbc.klist_full : pbc.klist_coul;
-        const bool restore_wc_symmetry = this->use_symmetry_context && !full_q;
+        restore_wc_symmetry = this->use_symmetry_context && !full_q;
 
-        Chi0 unfold_helper(mf, atbasis_wfc, *basis_aux_compressed, pbc, symmetry_context, tfg, kblacs_ctxt,
-                           *desc_wfc_in, is_eigvec_k_distributed_, this->use_symmetry_context);
+        unfold_helper.emplace(mf, atbasis_wfc, *basis_aux_compressed, pbc, symmetry_context,
+                              tfg, kblacs_ctxt, *desc_wfc_in, is_eigvec_k_distributed_,
+                              this->use_symmetry_context);
 
         if (output_wc_rf)
         {
@@ -1603,8 +1601,8 @@ void G0W0::build_spacetime(
                 if (freq_iter != Wc_freq_q_atom_pair->end()) Wc_q = freq_iter->second;
 
                 profiler.start("unfold_Wc_abfs", "Do shrink transformation");
-                unfold_helper.unfold_abfs_Wc_q(*sinvS, Wc_q, wc_qlist, *basis_aux_unfold,
-                                               *blacs_ctxt_h);
+                unfold_helper->unfold_abfs_Wc_q(*sinvS, Wc_q, wc_qlist, *basis_aux_unfold,
+                                                *blacs_ctxt_h);
                 profiler.stop("unfold_Wc_abfs");
 
                 profiler.start("construct_Wc_freq_lower_half", "Construct Lower Half of Wc(q,w)");
@@ -1624,87 +1622,14 @@ void G0W0::build_spacetime(
         }
 
         profiler.start("g0w0_build_spacetime_wt_ft_wc", "Tranform Wc (q,w) -> (q,t)");
-        auto Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, std::move(*Wc_freq_q_atom_pair), tfg,
-                                          pbc.get_n_cells_bvk(), pbc.Rlist, wc_qlist);
+        Wc_tau_q = CT_Wc_freq2time_q(comm_h, *basis_aux_compressed, std::move(*Wc_freq_q_atom_pair),
+                                     tfg, pbc.get_n_cells_bvk(), pbc.Rlist, wc_qlist);
         release_free_mem();
         profiler.stop("g0w0_build_spacetime_wt_ft_wc");
 
         lib_printf_root("Time for Fourier transform of Wc in GW (seconds, Wall/CPU): %f %f\n",
                         profiler.get_wall_time_last("g0w0_build_spacetime_wt_ft_wc"),
                         profiler.get_cpu_time_last("g0w0_build_spacetime_wt_ft_wc"));
-
-        const int n_tau = tfg.get_n_grids();
-        profiler.start("g0w0_build_spacetime_ct_ft_wc", "Tranform Wc (q,t) -> (R,t)");
-        for (auto itau = 0; itau != n_tau; ++itau)
-        {
-            const auto tau = tfg.get_time_nodes()[itau];
-            auto &Wc_q = Wc_tau_q[tau];
-
-            profiler.start("unfold_Wc_abfs", "Do shrink transformation");
-            unfold_helper.unfold_abfs_Wc_q(*sinvS, Wc_q, wc_qlist, *basis_aux_unfold,
-                                           *blacs_ctxt_h);
-            profiler.stop("unfold_Wc_abfs");
-
-            profiler.start("construct_Wc_tau_lower_half", "Construct Lower Half of Wc(q,t)");
-            complete_hermitian_Wc_q_blocks(Wc_q);
-            profiler.stop("construct_Wc_tau_lower_half");
-
-            profiler.start("g0w0_build_spacetime_Rq_ft_wc", "Tranform Wc (q,t) -> (R,t)");
-            atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old Wc_R =
-                FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
-                                  pbc.Rlist, false, output_dir, restore_wc_symmetry);
-            profiler.stop("g0w0_build_spacetime_Rq_ft_wc");
-
-            profiler.start("g0w0_build_spacetime_prep_Wc_all", "Prepare LibRI Wc object");
-            for (auto &[I, J_RWc] : Wc_R)
-            {
-                const auto n_I = atbasis_abf.get_atom_nb(I);
-                for (auto &[J, R_Wc] : J_RWc)
-                {
-                    const auto n_J = atbasis_abf.get_atom_nb(J);
-                    for (auto &[R, Wc_block] : R_Wc)
-                    {
-                        if (is_effectively_zero_matrix(Wc_block)) continue;
-                        if (Wc_block.is_col_major()) Wc_block.swap_to_row_major();
-                        if (use_complex_tensor)
-                        {
-                            tau_Wc_libri_cplx[tau][as_int(I)][{as_int(J), {R.x, R.y, R.z}}] =
-                                RI::Tensor<cplxdb>({n_I, n_J}, Wc_block.sptr());
-                        }
-                        else
-                        {
-                            tau_Wc_libri[tau][as_int(I)][{as_int(J), {R.x, R.y, R.z}}] =
-                                RI::Tensor<double>({n_I, n_J}, Wc_block.get_real().sptr());
-                        }
-
-                        if (I == J) continue;
-
-                        const auto minus_R = (-R) % pbc.period;
-                        const auto minus_R_iter = R_Wc.find(minus_R);
-                        if (minus_R_iter == R_Wc.end()) continue;
-                        if (is_effectively_zero_matrix(minus_R_iter->second)) continue;
-
-                        if (use_complex_tensor)
-                        {
-                            const auto Wc_IJ_minus_R =
-                                minus_R_iter->second.get_transpose(true);
-                            tau_Wc_libri_cplx[tau][as_int(J)][{as_int(I), {R.x, R.y, R.z}}] =
-                                RI::Tensor<cplxdb>({n_J, n_I}, Wc_IJ_minus_R.sptr());
-                        }
-                        else
-                        {
-                            const auto Wc_IJ_minus_R =
-                                minus_R_iter->second.get_real().get_transpose();
-                            tau_Wc_libri[tau][as_int(J)][{as_int(I), {R.x, R.y, R.z}}] =
-                                RI::Tensor<double>({n_J, n_I}, Wc_IJ_minus_R.sptr());
-                        }
-                    }
-                }
-            }
-            profiler.stop("g0w0_build_spacetime_prep_Wc_all");
-        }
-        Wc_tau_q.clear();
-        profiler.stop("g0w0_build_spacetime_ct_ft_wc");
     }
     else // !use_atom_pair_Wc
     {
@@ -1750,11 +1675,10 @@ void G0W0::build_spacetime(
                                                 atbasis_abf, ad_Wc);
         }
         profiler.stop("g0w0_build_spacetime_ct_ft_wc");
+        lib_printf_root("Time for Fourier transform of Wc in GW (seconds, Wall/CPU): %f %f\n",
+                        profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc"),
+                        profiler.get_cpu_time_last("g0w0_build_spacetime_ct_ft_wc"));
     }
-
-    lib_printf_root("Time for Fourier transform of Wc in GW (seconds, Wall/CPU): %f %f\n",
-            profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc"),
-            profiler.get_cpu_time_last("g0w0_build_spacetime_ct_ft_wc"));
 
     RI::GW<int, int, 3, double> gw_libri;
     RI::GW<int, int, 3, cplxdb> gw_libri_cplx;
@@ -1898,41 +1822,61 @@ void G0W0::build_spacetime(
         profiler.stop("g0w0_build_spacetime_prepare_gf_index");
     }
 
+    double wc_wall = 0.0, wc_cpu = 0.0;
+    const auto time_nodes = tfg.get_time_nodes();
     const int nfreq = tfg.get_n_grids();
-
-    for (auto itau = 0; itau != nfreq; itau++)
+    for (int itau = 0; itau < nfreq; ++itau)
     {
-        // global::lib_printf("task %d itau %d start\n", mpi_comm_global_h.myid, itau);
-        const auto tau = tfg.get_time_nodes()[itau];
-        // global::lib_printf("task %d Wc_tau_R.count(tau) %zu\n", mpi_comm_global_h.myid, Wc_tau_R.count(tau));
+        const double tau = time_nodes[itau];
+        if (use_atom_pair_Wc)
+        {
+            profiler.start("g0w0_build_spacetime_ct_ft_wc", "Transform Wc (q,t) -> (R,t)");
+            // Ranks without local pairs still participate in unfold and Fourier collectives.
+            auto Wc_q = std::move(Wc_tau_q[tau]);
+            Wc_tau_q.erase(tau);
+            const auto &wc_qlist = full_q ? pbc.klist_full : pbc.klist_coul;
+            profiler.start("unfold_Wc_abfs", "Do shrink transformation");
+            unfold_helper->unfold_abfs_Wc_q(*sinvS, Wc_q, wc_qlist, *basis_aux_unfold,
+                                            *blacs_ctxt_h);
+            profiler.stop("unfold_Wc_abfs");
+            profiler.start("construct_Wc_tau_lower_half", "Construct Lower Half of Wc(q,t)");
+            complete_hermitian_Wc_q_blocks(Wc_q);
+            profiler.stop("construct_Wc_tau_lower_half");
+
+            profiler.start("g0w0_build_spacetime_Rq_ft_wc", "Transform Wc (q,t) -> (R,t)");
+            auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
+                                  pbc.Rlist, false, output_dir, restore_wc_symmetry);
+            profiler.stop("g0w0_build_spacetime_Rq_ft_wc");
+
+            profiler.start("g0w0_build_spacetime_prep_Wc_all", "Prepare LibRI Wc object");
+            if (use_complex_tensor)
+                tau_Wc_libri_cplx.emplace(tau, complex_wc.prepare(Wc_R, pbc.period));
+            else
+                tau_Wc_libri.emplace(tau, real_wc.prepare(Wc_R, pbc.period));
+            profiler.stop("g0w0_build_spacetime_prep_Wc_all");
+            profiler.stop("g0w0_build_spacetime_ct_ft_wc");
+            wc_wall += profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc");
+            wc_cpu += profiler.get_cpu_time_last("g0w0_build_spacetime_ct_ft_wc");
+        }
+
         profiler.start("g0w0_setup_wc_entry_wait", LIBRPA_VERBOSE_DEBUG);
         comm_h.barrier();
         profiler.stop("g0w0_setup_wc_entry_wait");
         profiler.start("g0w0_build_spacetime_3", "Setup LibRI Wc");
         profiler.start("g0w0_setup_wc_set_Ws", LIBRPA_VERBOSE_DEBUG);
         size_t n_obj_wc_libri = 0;
+        const auto set_wc = [&](auto &gw, auto &slices)
+        {
+            // operator[] supplies the empty view on ranks without local blocks.
+            const auto &blocks = slices[tau];
+            for (const auto &w : blocks) n_obj_wc_libri += w.second.size();
+            gw.set_Ws(blocks, this->libri_threshold_Wc);
+            slices.erase(tau);
+        };
         if (use_complex_tensor)
-        {
-            auto it = tau_Wc_libri_cplx.find(tau);
-            const auto &Wc_libri = (it == tau_Wc_libri_cplx.end())? ztensor_map{} : it->second;
-            for (const auto &w: Wc_libri)
-            {
-                n_obj_wc_libri += w.second.size();
-            }
-            gw_libri_cplx.set_Ws(Wc_libri, this->libri_threshold_Wc);
-            if (it != tau_Wc_libri_cplx.end()) tau_Wc_libri_cplx.erase(it);
-        }
+            set_wc(gw_libri_cplx, tau_Wc_libri_cplx);
         else
-        {
-            auto it = tau_Wc_libri.find(tau);
-            const auto &Wc_libri = (it == tau_Wc_libri.end())? dtensor_map{} : it->second;
-            for (const auto &w: Wc_libri)
-            {
-                n_obj_wc_libri += w.second.size();
-            }
-            gw_libri.set_Ws(Wc_libri, this->libri_threshold_Wc);
-            if (it != tau_Wc_libri.end()) tau_Wc_libri.erase(it);
-        }
+            set_wc(gw_libri, tau_Wc_libri);
         profiler.stop("g0w0_setup_wc_set_Ws");
         profiler.start("g0w0_setup_wc_malloc_trim", LIBRPA_VERBOSE_DEBUG);
         release_free_mem();
@@ -2402,11 +2346,19 @@ void G0W0::build_spacetime(
             }
         }
         global::profiler.start("g0w0_build_spacetime_free_Ws");
-        gw_libri.free_Ws();
+        // Drop LibRI's references only after both time signs and all spin
+        // channels have finished. The slice retains its buffers for reuse.
+        if (use_complex_tensor)
+            gw_libri_cplx.free_Ws();
+        else
+            gw_libri.free_Ws();
         global::profiler.stop("g0w0_build_spacetime_free_Ws");
         // Release freed memory to OS, to resolve memory fragments in LibRI
         release_free_mem();
     }
+    if (use_atom_pair_Wc)
+        lib_printf_root("Time for Fourier transform of Wc in GW (seconds, Wall/CPU): %f %f\n",
+                        wc_wall, wc_cpu);
     is_rspace_built_ = true;
 #endif
 
