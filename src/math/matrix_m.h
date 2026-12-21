@@ -548,7 +548,7 @@ public:
         {
             matrix_m<real_t> m(nr(), nc(), this->major_);
             for (size_t i = 0; i < size(); i++)
-                (*m.sptr())[i] = librpa_int::get_real((*data_)[i]);
+                m.ptr()[i] = librpa_int::get_real((*data_)[i]);
             return m;
         }
         else
