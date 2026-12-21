@@ -104,6 +104,14 @@
 
 ### Fixed
 
+- Fixed Wc cleanup in spinor GW. After both time signs and all spinor
+  channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
+  received Wc.
+
+- GW now rejects duplicate or nonfinite time and frequency nodes before
+  building the response. This prevents invalid buffer reuse and lets a
+  caller retry with corrected options on the same handler.
+
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky

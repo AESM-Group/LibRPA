@@ -727,10 +727,14 @@ void librpa_int::api::build_gw_sigma_for_task(
 
     global::ScopedTimer timer("api_build_g0w0_sigma");
 
-    // Prepare time-frequency grids
+    // Both objects refer to the grid we are about to replace. A QP getter
+    // must rebuild the self-energy if this attempt rejects the new nodes.
+    pds->p_g0w0.reset();
+    pds->p_chi0.reset();
     initialize_ds_tfgrids(*pds, opts);
-    // The self-energy needs W(tau). Reject here, before the response is built.
-    if (!pds->tfg.has_time_grids())
+    if (opts.read_sigc_mat_rf != LIBRPA_SWITCH_ON)
+        validate_wc_transform_grid(pds->tfg, pds->comm_h.comm);
+    else if (!pds->tfg.has_time_grids())
         throw LIBRPA_RUNTIME_ERROR(
             "GW self-energy requires a grid with time nodes, such as tfgrids_type = minimax");
     if (opts.chi0_method == LIBRPA_METHOD_CONVENTIONAL)

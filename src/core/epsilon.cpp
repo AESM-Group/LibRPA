@@ -264,9 +264,23 @@ static ComplexMatrix to_complex_matrix(const matrix_m<std::complex<double>>& mat
     return complex_mat;
 }
 
-static matrix_m<std::complex<double>> to_row_major_matrix_m(const ComplexMatrix& mat)
+// Only carry over storage for current keys. Both FFT paths overwrite the whole block.
+static Matz take_wr_block(abf_rspace_complex_block_map_t& previous, atom_t i, atom_t j,
+                          const Vector3_Order<int>& r, int rows, int cols)
 {
-    return matrix_m<std::complex<double>>(mat.nr, mat.nc, mat.c, MAJOR::ROW);
+    if (previous.count(i) && previous.at(i).count(j))
+    {
+        auto old = previous.at(i).at(j).extract(r);
+        if (!old.empty())
+        {
+            Matz& block = old.mapped();
+            // sptr() adds one temporary owner. Never overwrite a shared tile.
+            if (block.nr() == rows && block.nc() == cols && block.is_row_major() &&
+                block.sptr().use_count() == 2)
+                return std::move(block);
+        }
+    }
+    return Matz(rows, cols, MAJOR::ROW);
 }
 
 static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blocks_for_q(
@@ -620,7 +634,8 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     abf_qspace_complex_block_map_t Wc_q,
     const PeriodicBoundaryData& pbc,
     const std::vector<Vector3_Order<int>>& Rlist,
-    const std::map<atom_t, size_t>& atom_nabf)
+    const std::map<atom_t, size_t>& atom_nabf,
+    abf_rspace_complex_block_map_t& previous)
 {
     const auto local_target_pairs = collect_local_target_atom_pairs_from_qspace(Wc_q);
     if (ctx.kstar_grid_mapping.empty())
@@ -683,7 +698,9 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     Wc_q.clear();
     restored.transform(Rlist,
         [&](atom_t i, atom_t j, const Vector3_Order<int> &r, const ComplexMatrix &block) {
-            wr[i][j][r] = to_row_major_matrix_m(block);
+            Matz& out = wr[i][j][r];
+            out = take_wr_block(previous, i, j, r, block.nr, block.nc);
+            if (block.size) std::copy_n(block.c, block.size, out.ptr());
         });
     global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << local_target_pairs.size() << '\n';
     return wr;
@@ -3541,6 +3558,26 @@ void validate_wc_local_matrix_size(const ArrayDesc &desc, const MpiCommHandler &
             "reduce the SCF k-point group count or disable use_kpara_scf_eigvec");
 }
 
+static bool valid_wc_nodes(const std::vector<double> &nodes)
+{
+    std::set<double> seen;
+    for (double node : nodes)
+        if (!std::isfinite(node) || !seen.insert(node).second) return false;
+    return !nodes.empty();
+}
+
+// Repeated frequencies move the same input twice. Repeated times overwrite
+// an output that may still own a source tile. Empty ranks must reject both.
+void validate_wc_transform_grid(const TFGrids &tfg, MPI_Comm comm)
+{
+    int valid[] = {valid_wc_nodes(tfg.get_time_nodes()), valid_wc_nodes(tfg.get_freq_nodes())};
+    MPI_Allreduce(MPI_IN_PLACE, valid, 2, MPI_INT, MPI_MIN, comm);
+    if (!valid[0])
+        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite time nodes");
+    if (!valid[1])
+        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite frequency nodes");
+}
+
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, bool replace_w_head, int option_dielect_func,
@@ -3553,10 +3590,14 @@ WcFreqQResult compute_Wc_freq_q(
     const auto &scf = chi0.kblacs_ctxt;
     const int enabled = chi0.is_mf_eigvec_k_distributed();
     const int n_q_groups = enabled ? scf.process_shape().nprocs_kpoint : 1;
-    const int settings[2] = {enabled, n_q_groups};
-    int minimum[2], maximum[2];
-    world.allreduce(settings, minimum, 2, MPI_MIN);
-    world.allreduce(settings, maximum, 2, MPI_MAX);
+    // Direct screening callers can use frequency-only grids. Check the keys
+    // before q groups move the prepared response out of its frequency map.
+    const int settings[3] = {enabled, n_q_groups, valid_wc_nodes(chi0.tfg.get_freq_nodes())};
+    int minimum[3], maximum[3];
+    world.allreduce(settings, minimum, 3, MPI_MIN);
+    world.allreduce(settings, maximum, 3, MPI_MAX);
+    if (!minimum[2])
+        throw LIBRPA_RUNTIME_ERROR("Wc screening requires a nonempty grid of distinct finite frequency nodes");
     if (minimum[0] != maximum[0] || minimum[1] != maximum[1] ||
         minimum[1] < 1 || world.nprocs % minimum[1] != 0)
         throw LIBRPA_RUNTIME_ERROR(
@@ -4500,11 +4541,8 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matz>> Wc_tau_R;
-    // quick return if empty
-    if (Wc_freq_q.size() == 0) return Wc_tau_R;
-
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_transform_grid(tfg, comm_h.comm);
+    if (Wc_freq_q.empty()) return Wc_tau_R;
 
     // Check the matrix storage order for optional atom-pair export.
     MAJOR major_orig = MAJOR::AUTO;
@@ -4522,7 +4560,6 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     librpa_int::global::lib_printf_root("Converting Wc(q,w) -> W(R,t)\n");
     global::ofs_myid << "Converting Wc(q,w) -> W(R,t)" << std::endl;
     global::ofs_myid << "major_orig_row ? " << std::boolalpha << (major_orig == MAJOR::ROW) << std::endl;
-    comm_h.barrier();
 
     // Perform Fourier transform first, then inverse cosine transform
     auto Wc_freq_R = FT_Wc_freq_q(comm_h, Wc_freq_q, pbc, remove_freq_q,
@@ -4547,8 +4584,7 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_Wc_gamma_real(
     int ifreq_output_wc_start, int ifreq_output_wc_end, bool output_wc_rf_atom_pair,
     const std::string &output_dir, const ArrayDesc &ad_Wc, const AtomicBasis &atbasis_Wc)
 {
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_transform_grid(tfg, ad_Wc.comm());
     global::lib_printf_root("Converting Wc(q,w) -> W(R,t) with real FP64 matrices\n");
     if (output_wc_rf)
     {
@@ -4578,12 +4614,10 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matd>> Wc_tau_R;
+    validate_wc_transform_grid(tfg, comm_h.comm);
     if (Wc_freq_q.empty()) return Wc_tau_R;
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
 
     global::lib_printf_root("Converting Wc(q,w) -> real W(R,t)\n");
-    comm_h.barrier();
     auto Wc_freq_R = FT_Wc_freq_q_real(comm_h, Wc_freq_q, pbc, qpoint_view,
                                        symmetry_context, atbasis_Wc, ad_Wc);
 
@@ -4615,7 +4649,7 @@ CT_FT_Wc_q2R_freq2time(
 
     map<double, atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_R, Wc_freq_R;
-    if (!tfg.has_time_grids()) throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_transform_grid(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
     std::set<std::pair<atom_t, atom_t>> atpairs_unique;
 
@@ -4766,11 +4800,10 @@ CT_Wc_freq2time_q(
     map<double,
         atom_mapping<std::map<Vector3_Order<double>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_q;
-    if (!tfg.has_time_grids()) throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_transform_grid(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
 
     lib_printf_root("Converting Wc(q,w) -> W(q,t)\n");
-    comm_h.barrier();
 
     int bad_local = 0, bad = 0;
     for (const auto &[frequency, atoms] : Wc_freq_q)
@@ -4851,7 +4884,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old Wc_q,
     const TFGrids &, const PeriodicBoundaryData &pbc, const vector<Vector3_Order<int>> &Rlist, const bool,
     const std::string &,
-    const bool use_symmetry_context)
+    const bool use_symmetry_context, abf_rspace_complex_block_map_t &&previous)
 {
     using global::lib_printf_root;
     // major of Wc_freq_q input and Wc_tau_R output
@@ -4898,7 +4931,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             lib_printf_root(
                 "GW symmetry restores IBZ q-stars before the Wc FFT\n");
         Wc_R = accumulate_symmetry_full_wr_from_ibz_q(
-            comm_h, symmetry_context, abf_layouts, std::move(Wc_q), pbc, Rlist, atom_nabf);
+            comm_h, symmetry_context, abf_layouts, std::move(Wc_q), pbc, Rlist, atom_nabf, previous);
         comm_h.barrier();
         lib_printf_root("Done converting Wc q -> R\n");
         return Wc_R;
@@ -4924,7 +4957,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             vector<SpatialFFT::QSource> src;
             // A copied map or a symmetry partner can share an input tile.
             // sptr() itself adds one temporary owner.
-            bool reuse = has_full_q && inputs.size() == Rlist.size();
+            const bool have_previous = previous.count(mu) && previous.at(mu).count(nu);
+            bool reuse = !have_previous && has_full_q && inputs.size() == Rlist.size();
             for (const std::pair<const Vector3_Order<double>, Matz> &q_entry : inputs)
             {
                 const Vector3_Order<double> &q = q_entry.first;
@@ -4961,7 +4995,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                 for (const Vector3_Order<int> &r : Rlist)
                 {
                     Matz &block = blocks[r];
-                    block = Matz(rows, cols, major_Wc);
+                    block = take_wr_block(previous, mu, nu, r, rows, cols);
                     dst.push_back(block.ptr());
                 }
             fft->q_to_r(Rlist, src, dst, elements);
