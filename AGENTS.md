@@ -1,81 +1,66 @@
 # LibRPA
 
-LibRPA computes many-body perturbation theory results with numerical atomic
-orbitals. It is a C++ library with MPI and OpenMP parallelism, C and Fortran
-interfaces, and a standalone driver.
+LibRPA is a C++ library for many-body perturbation theory with numerical atomic
+orbitals. It has C and Fortran interfaces and a standalone driver. The most
+serious failure is a plausible but incorrect result.
 
-The worst failure is a plausible number that is wrong. Compilation does not
-show that a result is correct.
+## Making changes
 
-## Build
+- Preserve local edits, build directories and calculation results. Report
+  unrelated problems separately.
+- Leave changes unstaged unless asked to stage or commit them. Stage only the
+  files or hunks relevant to the task.
+- Keep [library code](docs/develop/develop_tips.md#a-few-c-guidelines)
+  independent of the driver and host-specific conventions.
+- Follow the checklist for [runtime options](docs/develop/develop_tips.md#adding-new-runtime-options),
+  [public APIs and wrappers](docs/develop/develop_tips.md#extending-the-public-api),
+  [driver tasks](docs/develop/develop_tips.md#adding-a-driver-task) or
+  [dependencies](docs/develop/develop_tips.md#adding-a-dependency).
+- After changing `binding/fortran/librpa_f03.f90`,
+  [regenerate the stub and test the binding](docs/develop/develop_tips.md#fortran-binding).
 
-Initialize the submodules before the first build:
+## MPI
 
-```bash
-git submodule update --init --recursive
-```
+- Check [which ranks own the data](docs/develop/develop_tips.md#mpi-data-ownership).
+  Every rank in a communicator must join its collectives, even with no local data.
+- Use `lib_printf_root` for shared output and `lib_printf_coll` for per-rank
+  output. Interleaved output can break the tables parsed by regression tests.
+- For MPI changes, compare results on one and several ranks where both
+  layouts are supported.
 
-Configure and build with tests:
+## Build and test
+
+Run these commands from the repository root, using a fresh build directory
+if `build` already contains another configuration.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON
 cmake --build build -j 8
+ctest --test-dir build --output-on-failure
 ```
 
-## Test
+- See [Running tests](docs/develop/develop_tips.md#running-tests) for checks
+  that need no build and for driver regressions. Use a fresh regression
+  workspace by default. Confirm which cases ran.
+- Give the command and its output when reporting that a check passed.
 
-Run these checks in the repository root. They need no build:
+## Numerical evidence
 
-```bash
-python utilities/check_librpa_options.py
-python -m unittest discover -s utilities -p 'test_*.py'
-python -m unittest discover -s regression_tests/backend/comparisons -p 'test_cmp_*.py'
-PYTHONPATH="$PWD/regression_tests:$PWD" python -m unittest discover -s regression_tests/backend -p 'test_*.py'
-```
+- Give each bug fix a test that fails without it. Choose a
+  [regression test or verification script](docs/develop/develop_tips.md#regression-tests-and-verification-scripts)
+  according to where the expected result comes from.
+- For refactors, keep existing references and quantify any differences from
+  reordering floating-point operations. For method changes, give
+  [independent evidence](docs/develop/develop_tips.md#numerical-evidence).
+- Generate references from actual runs. Never edit numerical values by hand.
+  Give the physical reason for each reference change.
+- Never change references, tolerances, comparators or extraction patterns to
+  make a test pass.
 
-Run the unit tests after a build:
+## Reviews and pull requests
 
-```bash
-cmake --build build --target test
-ctest --test-dir build -R <test name>
-```
-
-After a change to `binding/fortran/librpa_f03.f90`, generate the stub module
-again:
-
-```bash
-(cd binding/fortran && ../../utilities/convert_fortran_module_to_stub.py librpa_f03.f90 librpa_f03_stubs.f90)
-```
-
-Run the regression tests in `regression_tests/`. Use a new workspace for each
-run, or add `-f`.
-
-```bash
-./run_regression.py full ../build/chi0_main.exe -d workspace_np4 --use-libri -n 4
-./run_regression.py full ../build/chi0_main.exe -d workspace_one --use-libri -n 4 --only <test directory>
-```
-
-## Rules
-
-- Read `docs/develop/develop_tips.md` for the architecture rules, the runtime
-  option rules, CI, the risk tiers, and the evidence standards.
-- Use `REVIEW.md` for each code review, which includes local agent reviews such
-  as `/code-review` in Claude Code.
-- Do not change references, tolerances, or comparators to make a test pass. Give
-  the physical reason for each change to an existing reference.
-- Give a bug fix a test that fails without the fix.
-- Do not write to stdout from several ranks without coordination, because this
-  can break the tables that the regression tests parse.
-  - Use `lib_printf_root` for text that is the same on all ranks.
-  - Use `lib_printf_coll` for text that differs by rank. All ranks in the
-    communicator must reach the call, because it gathers the text and then calls
-    a barrier.
-  - Use `printf_comm_root` or `printf_comm_coll` for another communicator.
-- Give the command and its output when you say that a check passes.
-
-## Commits and pull requests
-
-- Use a Conventional Commits title, such as `fix(gw): restore occupations`.
-- Keep one topic in each pull request.
-- Complete `.github/pull_request_template.md`. Give at least the tier from
-  `python utilities/check_risk_tier.py --base <base branch>`.
+- Use [REVIEW.md](REVIEW.md) for every review, including local `/code-review`.
+- Use Conventional Commits titles and keep one topic per pull request.
+- Complete the [PR template](.github/pull_request_template.md). Run
+  `python utilities/check_risk_tier.py --base <base branch>` for the minimum
+  tier and check the [remaining H conditions](docs/develop/develop_tips.md#risk-tiers).
