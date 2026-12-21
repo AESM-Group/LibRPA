@@ -193,9 +193,20 @@ Matz build_qsgw_correlation_potential(
     const int kpoint,
     const CorrelationPotentialSettings& settings)
 {
+    return build_active_correlation_potential(meanfield, source_frequencies, sigma_imaginary_axis,
+                                               spin, kpoint, settings, meanfield.get_n_bands());
+}
+
+Matz build_active_correlation_potential(
+    const MeanField& meanfield, const std::vector<double>& source_frequencies,
+    const std::map<double, Matz>& sigma_imaginary_axis, int spin, int kpoint,
+    const CorrelationPotentialSettings& settings, int active)
+{
     validate_contract(meanfield, source_frequencies, sigma_imaginary_axis,
                       spin, kpoint, settings);
     const int dimension = meanfield.get_n_bands();
+    if (active < 0 || active > dimension)
+        throw std::invalid_argument("QSGW active band count outside matrix");
     const double fermi_energy = meanfield.get_efermi();
 
     std::vector<cplxdb> source_points;
@@ -209,14 +220,15 @@ Matz build_qsgw_correlation_potential(
     }
 
     Matz result(dimension, dimension, MAJOR::ROW);
-    for (int row = 0; row < dimension; ++row)
+    if (active != dimension) result.zero_out();
+    for (int row = 0; row < active; ++row)
     {
         const double row_energy = meanfield.get_eigenvals()[spin](kpoint, row) - fermi_energy;
         const auto diagonal_pade = fit_element(source_points, source_matrices, row, row, settings);
         const cplxdb diagonal = evaluate_element(*diagonal_pade, row_energy);
         result(row, row) = 0.5 * (diagonal + std::conj(diagonal));
 
-        for (int column = row + 1; column < dimension; ++column)
+        for (int column = row + 1; column < active; ++column)
         {
             // Fit both ordered elements: Sigma(i omega) need not be Hermitian.
             // Reuse each fit only at the energies required by the static potential.

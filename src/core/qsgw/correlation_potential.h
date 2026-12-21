@@ -38,5 +38,12 @@ Matz build_qsgw_correlation_potential(
     int kpoint,
     const CorrelationPotentialSettings& settings = {});
 
+// The caller immediately replaces the discarded rows/columns by the cut.
+// Preserve the full shape and validate all inputs, including the discarded data.
+Matz build_active_correlation_potential(
+    const MeanField& meanfield, const std::vector<double>& source_frequencies,
+    const std::map<double, Matz>& sigma_imaginary_axis, int spin, int kpoint,
+    const CorrelationPotentialSettings& settings, int active);
+
 } // namespace qsgw
 } // namespace librpa_int

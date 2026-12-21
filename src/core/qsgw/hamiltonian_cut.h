@@ -24,6 +24,9 @@ struct HamiltonianCutOptions
 
 HamiltonianCutMode hamiltonian_cut_mode_from_int(int mode);
 
+int active_band_count(const MeanField& live, int spin, int kpoint,
+                      const HamiltonianCutOptions& options);
+
 SpinKMatrixMap apply_hamiltonian_cut(
     const SpinKMatrixMap& hamiltonian,
     const SpinKMatrixMap& reference_hamiltonian,

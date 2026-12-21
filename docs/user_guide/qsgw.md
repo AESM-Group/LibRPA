@@ -218,6 +218,12 @@ is restored to its initial DFT energy plus `qsgw_cut_shift_ha`
 (default 2 eV, converted to about 0.07349864435131 Ha); all other off-diagonal entries are zero. The matrix and
 reference basis remain complete.
 
+With mode 1, the static correlation update can skip continuation fits for
+entries that the cut overwrites. The input self-energy is still checked in
+full. Set `qsgw_write_iteration_matrices = true` to evaluate and record the
+complete pre-cut potential. The diagonal QP solve uses the full input in
+either case.
+
 The selected cut applies when assembling the SCF-grid update and again after
 mixing; an optional band-path update uses the same rule. The HR exporter
 serializes this actual post-cut operator immediately before diagonalization.

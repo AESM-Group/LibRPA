@@ -306,7 +306,8 @@ SigmaMatrixMap collect_sigma_root(const librpa_int::G0W0& self_energy, const Mea
 
 SpinKMatrixMap build_correlation_map(const MeanField& live, const SigmaMatrixMap& sigma,
                                      const std::vector<double>& frequencies,
-                                     const LibrpaOptions& options)
+                                     const LibrpaOptions& options,
+                                     const librpa_int::qsgw::HamiltonianCutOptions* cut)
 {
     using namespace librpa_int::qsgw;
     CorrelationPotentialSettings settings;
@@ -321,12 +322,33 @@ SpinKMatrixMap build_correlation_map(const MeanField& live, const SigmaMatrixMap
                                             : options.n_params_anacon_resample;
 
     SpinKMatrixMap result;
+    const int nk = live.get_n_kpoints();
     for (int spin = 0; spin < live.get_n_spins(); ++spin)
     {
-        for (int kpoint = 0; kpoint < live.get_n_kpoints(); ++kpoint)
+        const auto& data = sigma.at(spin);
+        std::vector<Matz> blocks(nk);
+        std::vector<std::exception_ptr> errors(nk);
+        // Keep independent continuation fits local. Do not modify a shared map or unwind
+        // through the OpenMP region. The enclosing root stage propagates failures.
+#pragma omp parallel for schedule(static) if(nk > 1)
+        for (int kpoint = 0; kpoint < nk; ++kpoint)
         {
-            result[spin][kpoint] = build_qsgw_correlation_potential(
-                live, frequencies, sigma.at(spin).at(kpoint), spin, kpoint, settings);
+            try
+            {
+                const int active = cut ? active_band_count(live, spin, kpoint, *cut)
+                                       : live.get_n_bands();
+                blocks[kpoint] = build_active_correlation_potential(
+                    live, frequencies, data.at(kpoint), spin, kpoint, settings, active);
+            }
+            catch (...)
+            {
+                errors[kpoint] = std::current_exception();
+            }
+        }
+        for (int kpoint = 0; kpoint < nk; ++kpoint)
+        {
+            if (errors[kpoint]) std::rethrow_exception(errors[kpoint]);
+            result[spin].emplace(kpoint, std::move(blocks[kpoint]));
         }
     }
     return result;
@@ -1388,13 +1410,17 @@ void Task::run()
             dataset->comm_h, "QSGW Hamiltonian update",
             [&]
             {
+                // A requested matrix trace includes the complete pre-cut potential.
+                const auto* window =
+                    apply_cut && !controls_.qsgw_write_iteration_matrices ? &cut_options : nullptr;
                 const SpinKMatrixMap correlation =
-                    build_correlation_map(dataset->mf, sigma, frequencies, opts);
+                    build_correlation_map(dataset->mf, sigma, frequencies, opts, window);
                 SpinKMatrixMap correlation_band;
                 if (compute_band)
                 {
                     correlation_band =
-                        build_correlation_map(dataset->mf_band, sigma_band, frequencies, opts);
+                        build_correlation_map(dataset->mf_band, sigma_band, frequencies, opts,
+                                              window);
                 }
                 const SpinKMatrixMap raw_uncut = assemble_effective_hamiltonian(
                     reference_hamiltonian, dft_vxc, exchange, correlation,
