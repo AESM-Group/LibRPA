@@ -72,6 +72,10 @@ matching band-path E/C/Vxc payload when the path channel is enabled.
 and optional band channel, with AO and projected maximum/Frobenius diagnostics
 in eV. Enabling feedback does not establish material accuracy or convergence.
 
+The output sink receives the CSV header and then a sequence of append events.
+Each append contains a complete spin and k-point block. Write the text in
+callback order, even when consecutive events have the same iteration index.
+
 For library clients, `LibrpaQsgwControls.update_hartree` enables the same task
 through the C API and the C++ `Handler::create_qsgw_task` wrapper. Supply the
 dedicated root matrix and `LibrpaQsgwLriBlock` array in `LibrpaQsgwInput`; the

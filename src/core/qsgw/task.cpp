@@ -19,6 +19,7 @@
 #include "../../math/utils_matrix_m_mpi.h"
 #include "../../mpi/collective_stage.h"
 #include "../../utils/constants.h"
+#include "../../utils/ordered_text.h"
 #include "../../utils/profiler.h"
 #include "qp_diagnostics.h"
 #include "band_remap.h"
@@ -977,6 +978,7 @@ void Task::run()
             [&]
             {
                 std::ostringstream out;
+                out.exceptions(std::ios::failbit | std::ios::badbit);
                 out << std::scientific << std::setprecision(17);
                 const double electrons =
                     physical_electron_count(dataset->mf, dataset->pbc.weight_k);
@@ -1002,37 +1004,56 @@ void Task::run()
                                 }
                             af = std::sqrt(af);
                             kf = std::sqrt(kf);
-                            const auto row = [&, output_spin = spin + 1, output_k = k + 1](
-                                                 const char* kind, int i, int j, cplxdb z)
+                            // The last twelve fields are invariant over this entire k block.
+                            std::ostringstream stats;
+                            stats.exceptions(std::ios::failbit | std::ios::badbit);
+                            stats << std::scientific << std::setprecision(17)
+                                  << ',' << am << ',' << af << ',' << km << ',' << kf << ',' << kd
+                                  << ',' << am * HA2EV << ',' << af * HA2EV << ',' << km * HA2EV
+                                  << ',' << kf * HA2EV << ',' << kd * HA2EV << ',' << electrons
+                                  << ',' << density_delta_frobenius << '\n';
+                            const auto suffix = stats.str();
+                            std::ostringstream key;
+                            key.exceptions(std::ios::failbit | std::ios::badbit);
+                            key << state << ',' << phase << ',' << channel << ',' << spin + 1
+                                << ',' << k + 1 << ',';
+                            const auto prefix = key.str();
+                            const auto row = [&](std::ostream& dest, const char* kind, int i, int j, cplxdb z)
                             {
-                                out << state << ',' << phase << ',' << channel << ',' << output_spin
-                                    << ',' << output_k << ',' << kind << ',' << i << ',' << j << ','
-                                    << z.real() << ',' << z.imag() << ',' << z.real() * HA2EV << ','
-                                    << z.imag() * HA2EV << ',' << am << ',' << af << ',' << km
-                                    << ',' << kf << ',' << kd << ',' << am * HA2EV << ','
-                                    << af * HA2EV << ',' << km * HA2EV << ',' << kf * HA2EV << ','
-                                    << kd * HA2EV << ',' << electrons << ','
-                                    << density_delta_frobenius << '\n';
+                                dest << prefix << kind << ',' << i << ',' << j << ','
+                                     << z.real() << ',' << z.imag() << ',' << z.real() * HA2EV << ','
+                                     << z.imag() * HA2EV << suffix;
                             };
-                            row("summary", 0, 0, 0.0);
+                            row(out, "summary", 0, 0, 0.0);
                             if (offset == 0)
                             {
-                                for (int i = 0; i != ao.nr(); ++i)
-                                    for (int j = 0; j != ao.nc(); ++j)
-                                        row("ao", i + 1, j + 1, ao(i, j));
-                                for (int i = 0; i != matrix.nr(); ++i)
-                                    for (int j = 0; j != matrix.nc(); ++j)
-                                        row("ks", i + 1, j + 1, matrix(i, j));
+                                const auto write = [&](const char* kind, const auto& block)
+                                {
+                                    utils::ordered_text_rows(block.nr(), block.nc(),
+                                        [&](std::ostream& line, int i)
+                                        {
+                                            line << std::scientific << std::setprecision(17);
+                                            for (int j = 0; j != block.nc(); ++j)
+                                                row(line, kind, i + 1, j + 1, block(i, j));
+                                        },
+                                        [&](const std::string& text) { out << text; });
+                                };
+                                write("ao", ao);
+                                write("ks", matrix);
                             }
                             else
                                 for (int i = 0; i != matrix.nr(); ++i)
-                                    row("ks_diagonal", i + 1, i + 1, matrix(i, i));
+                                    row(out, "ks_diagonal", i + 1, i + 1, matrix(i, i));
+                            // Append complete k blocks in their original order. Keep the callback
+                            // payload bounded independently of the number of k points.
+                            output_text(OutputKind::Hartree, out.str(), state, 0, true);
+                            out.str("");
+                            out.clear();
                         }
                 };
                 write_channel("grid", 0, delta_hartree);
                 if (compute_band)
                     write_channel("band", reference.get_n_kpoints(), delta_hartree_band);
-                output_text(OutputKind::Hartree, out.str(), state, 0, true);
                 if (controls_.qsgw_write_iteration_matrices)
                 {
                     const std::string component = std::string("delta_vh_") + phase;

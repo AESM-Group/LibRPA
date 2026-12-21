@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../src/utils/constants.h"
+#include "../../src/utils/ordered_text.h"
 
 namespace librpa::reader
 {
@@ -197,6 +198,19 @@ void write_full_hamiltonian_csr(std::ostream& output, const librpa_int::Localize
                << "\nMatrix number of H(R): " << support.size() << '\n';
     }
     output << std::setprecision(precision) << std::scientific;
+    const auto locale = output.getloc();
+    // Every row in every cell has the same column indices. Cache one row.
+    std::ostringstream index;
+    index.imbue(locale);
+    index.exceptions(std::ios::failbit | std::ios::badbit);
+    for (int j = 0; j < n; ++j) index << j << ' ';
+    const auto columns = index.str();
+    index.str("");
+    index << '\n';
+    if (modern) index << " # CSR row pointers\n";
+    for (int i = 0; i <= n; ++i) index << i * n << ' ';
+    index << '\n';
+    const auto pointers = index.str();
     for (const auto& r : support)
     {
         const auto found = blocks.find(r);
@@ -204,17 +218,22 @@ void write_full_hamiltonian_csr(std::ostream& output, const librpa_int::Localize
         // the consumers' different zero-nnz payload conventions.
         output << r.x << ' ' << r.y << ' ' << r.z << ' ' << n * n << '\n';
         if (modern) output << " # CSR values\n";
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j)
-                output << (found == blocks.end() ? cplxdb{} : found->second(i, j) * scale) << ' ';
+        librpa_int::utils::ordered_text_rows(n, n,
+            [&](std::ostream& row, int i)
+            {
+                row.imbue(locale);
+                row << std::setprecision(precision) << std::scientific;
+                for (int j = 0; j < n; ++j)
+                {
+                    const auto z = found == blocks.end() ? cplxdb{} : found->second(i, j) * scale;
+                    row << '(' << z.real() << ',' << z.imag() << ") ";
+                }
+            },
+            [&](const std::string& row) { output << row; });
         output << '\n';
         if (modern) output << " # CSR column indices\n";
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j) output << j << ' ';
-        output << '\n';
-        if (modern) output << " # CSR row pointers\n";
-        for (int i = 0; i <= n; ++i) output << i * n << ' ';
-        output << '\n';
+        for (int i = 0; i < n; ++i) output << columns;
+        output << pointers;
     }
 }
 }  // namespace
