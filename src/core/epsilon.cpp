@@ -3558,6 +3558,26 @@ void validate_wc_local_matrix_size(const ArrayDesc &desc, const MpiCommHandler &
             "reduce the SCF k-point group count or disable use_kpara_scf_eigvec");
 }
 
+static bool valid_wc_nodes(const std::vector<double> &nodes)
+{
+    std::set<double> seen;
+    for (double node : nodes)
+        if (!std::isfinite(node) || !seen.insert(node).second) return false;
+    return !nodes.empty();
+}
+
+// Repeated frequencies move the same input twice. Repeated times overwrite
+// an output that may still own a source tile. Empty ranks must reject both.
+void validate_wc_transform_grid(const TFGrids &tfg, MPI_Comm comm)
+{
+    int valid[] = {valid_wc_nodes(tfg.get_time_nodes()), valid_wc_nodes(tfg.get_freq_nodes())};
+    MPI_Allreduce(MPI_IN_PLACE, valid, 2, MPI_INT, MPI_MIN, comm);
+    if (!valid[0])
+        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite time nodes");
+    if (!valid[1])
+        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite frequency nodes");
+}
+
 WcFreqQResult compute_Wc_freq_q(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     double sqrt_coulomb_threshold, bool replace_w_head, int option_dielect_func,
@@ -3570,10 +3590,14 @@ WcFreqQResult compute_Wc_freq_q(
     const auto &scf = chi0.kblacs_ctxt;
     const int enabled = chi0.is_mf_eigvec_k_distributed();
     const int n_q_groups = enabled ? scf.process_shape().nprocs_kpoint : 1;
-    const int settings[2] = {enabled, n_q_groups};
-    int minimum[2], maximum[2];
-    world.allreduce(settings, minimum, 2, MPI_MIN);
-    world.allreduce(settings, maximum, 2, MPI_MAX);
+    // Direct screening callers can use frequency-only grids. Check the keys
+    // before q groups move the prepared response out of its frequency map.
+    const int settings[3] = {enabled, n_q_groups, valid_wc_nodes(chi0.tfg.get_freq_nodes())};
+    int minimum[3], maximum[3];
+    world.allreduce(settings, minimum, 3, MPI_MIN);
+    world.allreduce(settings, maximum, 3, MPI_MAX);
+    if (!minimum[2])
+        throw LIBRPA_RUNTIME_ERROR("Wc screening requires a nonempty grid of distinct finite frequency nodes");
     if (minimum[0] != maximum[0] || minimum[1] != maximum[1] ||
         minimum[1] < 1 || world.nprocs % minimum[1] != 0)
         throw LIBRPA_RUNTIME_ERROR(
@@ -4357,22 +4381,6 @@ static dense_wc_freq_r_real_t FT_Wc_freq_q_real(
     return Wc_freq_R;
 }
 
-// Output maps use tau as the key. Aliased destinations could free a moved
-// input tile while the cosine transform still reads its saved pointer.
-static void validate_wc_time_nodes(const TFGrids &tfg, MPI_Comm comm)
-{
-    std::set<double> unique;
-    int invalid = !tfg.has_time_grids();
-    for (double tau : tfg.get_time_nodes())
-        if (!std::isfinite(tau) || !unique.insert(tau).second)
-            invalid = 1;
-
-    // A rank without atom pairs must reject the grid with the owners.
-    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm);
-    if (invalid)
-        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite time nodes");
-}
-
 // Read a private frequency slice before overwriting uniquely owned input
 // tiles. A missing atom-pair block contributes zero at that frequency.
 template <class T>
@@ -4533,7 +4541,7 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matz>> Wc_tau_R;
-    validate_wc_time_nodes(tfg, comm_h.comm);
+    validate_wc_transform_grid(tfg, comm_h.comm);
     if (Wc_freq_q.empty()) return Wc_tau_R;
 
     // Check the matrix storage order for optional atom-pair export.
@@ -4576,7 +4584,7 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_Wc_gamma_real(
     int ifreq_output_wc_start, int ifreq_output_wc_end, bool output_wc_rf_atom_pair,
     const std::string &output_dir, const ArrayDesc &ad_Wc, const AtomicBasis &atbasis_Wc)
 {
-    validate_wc_time_nodes(tfg, ad_Wc.comm());
+    validate_wc_transform_grid(tfg, ad_Wc.comm());
     global::lib_printf_root("Converting Wc(q,w) -> W(R,t) with real FP64 matrices\n");
     if (output_wc_rf)
     {
@@ -4606,7 +4614,7 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matd>> Wc_tau_R;
-    validate_wc_time_nodes(tfg, comm_h.comm);
+    validate_wc_transform_grid(tfg, comm_h.comm);
     if (Wc_freq_q.empty()) return Wc_tau_R;
 
     global::lib_printf_root("Converting Wc(q,w) -> real W(R,t)\n");
@@ -4641,7 +4649,7 @@ CT_FT_Wc_q2R_freq2time(
 
     map<double, atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_R, Wc_freq_R;
-    validate_wc_time_nodes(tfg, comm_h.comm);
+    validate_wc_transform_grid(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
     std::set<std::pair<atom_t, atom_t>> atpairs_unique;
 
@@ -4792,7 +4800,7 @@ CT_Wc_freq2time_q(
     map<double,
         atom_mapping<std::map<Vector3_Order<double>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_q;
-    validate_wc_time_nodes(tfg, comm_h.comm);
+    validate_wc_transform_grid(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
 
     lib_printf_root("Converting Wc(q,w) -> W(q,t)\n");

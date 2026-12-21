@@ -125,6 +125,9 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> FT_Wc_freq_q(
     const AtomicBasis *atbasis_Wc = nullptr,
     const ArrayDesc *ad_Wc = nullptr);
 
+//! Check both map keys collectively before building or transforming Wc.
+void validate_wc_transform_grid(const TFGrids &tfg, MPI_Comm comm);
+
 //! Dense Wc(q,iw) -> complex Wc(R,tau).
 std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const MpiCommHandler &comm_h,

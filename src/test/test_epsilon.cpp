@@ -1170,7 +1170,7 @@ void test_parallel_matrix_export(const BlacsCtxtHandler &blacs_h)
     global::lib_printf_root("Parallel Matrix Market/CSC export: real/complex COL/ROW controls passed\n");
 }
 
-void test_wc_rejects_duplicate_times(const BlacsCtxtHandler &blacs)
+void test_wc_rejects_invalid_nodes(const BlacsCtxtHandler &blacs, bool repeat_time)
 {
     const auto &comm = blacs.comm_h();
     PeriodicBoundaryData pbc;
@@ -1182,9 +1182,10 @@ void test_wc_rejects_duplicate_times(const BlacsCtxtHandler &blacs)
     const auto &q = pbc.klist.front();
     const auto &r = pbc.Rlist.front();
 
-    // Only the owner has the zero time interval. Empty ranks must also throw.
+    // Only the owner repeats a node. Empty ranks must also throw.
     TFGrids grid(2);
-    grid.generate_evenspaced_tf(0.005, 0.5, 0.005, comm.is_root() ? 0. : 0.5);
+    grid.generate_evenspaced_tf(0.005, comm.is_root() && !repeat_time ? 0. : 0.5,
+                                0.005, comm.is_root() && repeat_time ? 0. : 0.5);
     std::map<double, ap_n_map<std::map<Vector3_Order<double>, Matz>>> pairs;
     std::map<double, std::map<Vector3_Order<double>, Matz>> dense;
     std::map<double, std::map<Vector3_Order<int>, Matd>> gamma;
@@ -1194,19 +1195,34 @@ void test_wc_rejects_duplicate_times(const BlacsCtxtHandler &blacs)
         dense[freq][q] = Matz(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
         gamma[freq][r] = Matd(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
     }
-    const auto expect_rejection = [](auto transform) {
+    const auto expected = repeat_time ? "distinct finite time nodes"
+                                      : "distinct finite frequency nodes";
+    const auto expect_rejection = [expected](auto transform) {
         try
         {
             transform();
         }
         catch (const std::runtime_error &error)
         {
-            if (std::string(error.what()).find("distinct finite time nodes") != std::string::npos)
+            if (std::string(error.what()).find(expected) != std::string::npos)
                 return;
             throw;
         }
-        throw std::runtime_error("Wc transform accepted invalid time nodes");
+        throw std::runtime_error("Wc accepted invalid grid nodes");
     };
+#ifdef LIBRPA_USE_LIBRI
+    if (!repeat_time)
+    {
+        // Screening also consumes frequency-keyed response tiles directly.
+        MeanField mf(1, 1, 1, 1, 1);
+        const SymmetryContext symmetry;
+        KPointBlacsParallelContext ctx(KPointBlacsProcessShape{1, comm.nprocs}, comm.comm, 1);
+        Chi0 chi0(mf, basis, basis, pbc, symmetry, grid, ctx, desc, false, false);
+        expect_rejection([&] {
+            compute_Wc_freq_q(chi0, {}, {}, 0., false, 0, {}, nullptr, blacs, desc);
+        });
+    }
+#endif
     expect_rejection([&] {
         CT_FT_Wc_q2R_freq2time(comm, basis, pairs, grid, pbc, pbc.Rlist, ".");
     });
@@ -1218,14 +1234,16 @@ void test_wc_rejects_duplicate_times(const BlacsCtxtHandler &blacs)
     expect_rejection([&] { CT_Wc_gamma_real(gamma, pbc, grid, false, 0, -1, false, ".", desc, basis); });
 
     TFGrids nonfinite(1);
-    nonfinite.generate_evenspaced_tf(0.005, 0.5, std::numeric_limits<double>::infinity(), 0.);
+    const auto inf = std::numeric_limits<double>::infinity();
+    nonfinite.generate_evenspaced_tf(repeat_time ? 0.005 : inf, 0., repeat_time ? inf : 0.005, 0.);
     expect_rejection([&] { CT_FT_Wc_freq_q(comm, dense, pbc, nonfinite, true); });
-    assert(dense.size() == 2 && gamma.size() == 2);
+    const std::size_t expected_keys = comm.is_root() && !repeat_time ? 1 : 2;
+    assert(dense.size() == expected_keys && gamma.size() == expected_keys);
 
-    // A zero interval is unambiguous for a single node.
+    // Zero intervals are unambiguous for a single node.
     TFGrids single(1);
-    single.generate_evenspaced_tf(0.005, 0.5, 0.005, 0.);
-    gamma.erase(grid.get_freq_nodes()[1]);
+    single.generate_evenspaced_tf(0.005, 0., 0.005, 0.);
+    if (gamma.size() == 2) gamma.erase(grid.get_freq_nodes()[1]);
     const auto out = CT_Wc_gamma_real(gamma, pbc, single, false, 0, -1, false, ".", desc, basis);
     assert(out.size() == 1 && out.count(0.005) == 1);
 }
@@ -2153,7 +2171,8 @@ int main(int argc, char *argv[])
         test_parallel_matrix_export(blacs_h);
         test_dense_wc_gamma_atom_pair_export(blacs_h);
         test_dense_wc_gamma_atom_pair_export(blacs_h, false);
-        test_wc_rejects_duplicate_times(blacs_h);
+        test_wc_rejects_invalid_nodes(blacs_h, true);
+        test_wc_rejects_invalid_nodes(blacs_h, false);
         test_compressed_wc_cosine_consumes_frequency_tiles();
         test_dense_wc_gamma_ct_handles_default_empty_tiles();
         test_dense_wc_real_ct_projects_large_imaginary_residual();
