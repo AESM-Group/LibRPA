@@ -296,7 +296,8 @@ void assert_wq_rspace_maps_close(
     const atom_mapping<std::map<Vector3_Order<int>, matrix_m<std::complex<double>>>>::pair_t_old
         &actual,
     const atom_mapping<std::map<Vector3_Order<int>, matrix_m<std::complex<double>>>>::pair_t_old
-        &expected)
+        &expected,
+    double scale = 1.0)
 {
     for (const auto &[atom_i, expected_row] : expected)
     {
@@ -308,12 +309,13 @@ void assert_wq_rspace_maps_close(
             {
                 assert(actual.at(atom_i).at(atom_j).count(R) != 0);
                 const auto &actual_block = actual.at(atom_i).at(atom_j).at(R);
-                if (std::abs(actual_block(0, 0) - expected_block(0, 0)) >= 1e-12)
+                const auto target = scale * expected_block(0, 0);
+                if (!(std::abs(actual_block(0, 0) - target) < 1e-12))
                 {
                     std::cerr << "atom_pair=(" << atom_i << "," << atom_j << ") R=("
                               << R.x << "," << R.y << "," << R.z << ")" << std::endl;
                 }
-                assert_complex_close(actual_block(0, 0), expected_block(0, 0), 1e-12);
+                assert_complex_close(actual_block(0, 0), target, 1e-12);
             }
         }
     }
@@ -435,30 +437,43 @@ void test_wq_to_wr_reuses_ordered_blocks()
     }
 
     auto wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, pbc.Rlist, false, "", false);
-    const auto &input = wq.at(0).at(1).at(pbc.klist.at(1));
-    for (const auto &R : pbc.Rlist)
+    auto &input = wq.at(0).at(1).at(pbc.klist.at(1));
+    const auto check_ordered_blocks = [&]()
     {
-        const auto &ij = wr.at(0).at(1).at(R);
-        const auto &ji = wr.at(1).at(0).at((-R) % pbc.period);
-        assert(ij.nr() == 2 && ij.nc() == 3 && ij.is_row_major());
-        assert(ji.nr() == 3 && ji.nc() == 2 && ji.is_row_major());
-        const auto phase = std::polar(1.0 / 3.0, -TWO_PI * R.x / 3.0);
-        for (int i = 0; i < 2; ++i)
-            for (int j = 0; j < 3; ++j)
-            {
-                const auto expected = input(i, j) * phase;
-                assert_complex_close(ij(i, j), expected, 1e-12);
-                assert_complex_close(ji(j, i), std::conj(expected), 1e-12);
-            }
-    }
+        for (const auto &R : pbc.Rlist)
+        {
+            const auto &ij = wr.at(0).at(1).at(R);
+            const auto &ji = wr.at(1).at(0).at((-R) % pbc.period);
+            assert(ij.nr() == 2 && ij.nc() == 3 && ij.is_row_major());
+            assert(ji.nr() == 3 && ji.nc() == 2 && ji.is_row_major());
+            const auto phase = std::polar(1.0 / 3.0, -TWO_PI * R.x / 3.0);
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 3; ++j)
+                {
+                    const auto expected = input(i, j) * phase;
+                    assert_complex_close(ij(i, j), expected, 1e-12);
+                    assert_complex_close(ji(j, i), std::conj(expected), 1e-12);
+                }
+        }
+    };
+    check_ordered_blocks();
 
     // A weak reference distinguishes reuse from a fresh allocation at the same address.
     const auto R = pbc.Rlist.front();
     const auto &block = wr.at(0).at(1).at(R);
     const std::weak_ptr<std::valarray<cplxdb>> storage = block.sptr();
     const auto *values = block.ptr();
+
+    // A new nonzero input must overwrite the old data in both directions.
+    input *= cplxdb{0.25, -0.75};
+    wq.at(1).at(0).at(pbc.klist.at(1)) = input.get_transpose(true);
+    wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, pbc.Rlist, false, "", false, std::move(wr));
+    assert(storage.lock() == wr.at(0).at(1).at(R).sptr());
+    assert(wr.at(0).at(1).at(R).ptr() == values);
+    check_ordered_blocks();
+
     wq.erase(1);
-    wq[0][1][pbc.klist.at(1)].zero_out();
+    input.zero_out();
     wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, {R}, false, "", false, std::move(wr));
     assert(wr.size() == 1 && wr.at(0).at(1).size() == 1);
     const auto &updated = wr.at(0).at(1).at(R);
@@ -527,10 +542,20 @@ void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
 
     const auto R = pbc_sym.Rlist.front();
     const std::weak_ptr<std::valarray<cplxdb>> storage = actual.at(0).at(1).at(R).sptr();
+    const auto *values = actual.at(0).at(1).at(R).ptr();
+
+    // The q-star transform is linear. Repeating the same input would
+    // also pass if the transform simply returned the previous output.
+    constexpr double scale = 0.375;
+    for (auto &[i, row] : wq_sym)
+        for (auto &[j, blocks] : row)
+            for (auto &[q, block] : blocks)
+                block *= scale;
     actual = FT_Wc_q2R(global::mpi_comm_global_h, basis_abf, ctx, wq_sym, dummy_tfg,
                        pbc_sym, pbc_sym.Rlist, false, "", true, std::move(actual));
     assert(storage.lock() == actual.at(0).at(1).at(R).sptr());
-    assert_wq_rspace_maps_close(actual, expected);
+    assert(actual.at(0).at(1).at(R).ptr() == values);
+    assert_wq_rspace_maps_close(actual, expected, scale);
 }
 
 /*!
