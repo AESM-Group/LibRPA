@@ -4357,6 +4357,22 @@ static dense_wc_freq_r_real_t FT_Wc_freq_q_real(
     return Wc_freq_R;
 }
 
+// Output maps use tau as the key. Aliased destinations could free a moved
+// input tile while the cosine transform still reads its saved pointer.
+static void validate_wc_time_nodes(const TFGrids &tfg, MPI_Comm comm)
+{
+    std::set<double> unique;
+    int invalid = !tfg.has_time_grids();
+    for (double tau : tfg.get_time_nodes())
+        if (!std::isfinite(tau) || !unique.insert(tau).second)
+            invalid = 1;
+
+    // A rank without atom pairs must reject the grid with the owners.
+    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm);
+    if (invalid)
+        throw LIBRPA_RUNTIME_ERROR("Wc transform requires a nonempty grid of distinct finite time nodes");
+}
+
 // Read a private frequency slice before overwriting uniquely owned input
 // tiles. A missing atom-pair block contributes zero at that frequency.
 template <class T>
@@ -4517,11 +4533,8 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matz>> Wc_tau_R;
-    // quick return if empty
-    if (Wc_freq_q.size() == 0) return Wc_tau_R;
-
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_time_nodes(tfg, comm_h.comm);
+    if (Wc_freq_q.empty()) return Wc_tau_R;
 
     // Check the matrix storage order for optional atom-pair export.
     MAJOR major_orig = MAJOR::AUTO;
@@ -4539,7 +4552,6 @@ std::map<double, std::map<Vector3_Order<int>, Matz>> CT_FT_Wc_freq_q(
     librpa_int::global::lib_printf_root("Converting Wc(q,w) -> W(R,t)\n");
     global::ofs_myid << "Converting Wc(q,w) -> W(R,t)" << std::endl;
     global::ofs_myid << "major_orig_row ? " << std::boolalpha << (major_orig == MAJOR::ROW) << std::endl;
-    comm_h.barrier();
 
     // Perform Fourier transform first, then inverse cosine transform
     auto Wc_freq_R = FT_Wc_freq_q(comm_h, Wc_freq_q, pbc, remove_freq_q,
@@ -4564,8 +4576,7 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_Wc_gamma_real(
     int ifreq_output_wc_start, int ifreq_output_wc_end, bool output_wc_rf_atom_pair,
     const std::string &output_dir, const ArrayDesc &ad_Wc, const AtomicBasis &atbasis_Wc)
 {
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_time_nodes(tfg, ad_Wc.comm());
     global::lib_printf_root("Converting Wc(q,w) -> W(R,t) with real FP64 matrices\n");
     if (output_wc_rf)
     {
@@ -4595,12 +4606,10 @@ std::map<double, std::map<Vector3_Order<int>, Matd>> CT_FT_Wc_freq_q_real(
     const SymmetryContext *symmetry_context)
 {
     std::map<double, std::map<Vector3_Order<int>, Matd>> Wc_tau_R;
+    validate_wc_time_nodes(tfg, comm_h.comm);
     if (Wc_freq_q.empty()) return Wc_tau_R;
-    if (!tfg.has_time_grids())
-        throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
 
     global::lib_printf_root("Converting Wc(q,w) -> real W(R,t)\n");
-    comm_h.barrier();
     auto Wc_freq_R = FT_Wc_freq_q_real(comm_h, Wc_freq_q, pbc, qpoint_view,
                                        symmetry_context, atbasis_Wc, ad_Wc);
 
@@ -4632,7 +4641,7 @@ CT_FT_Wc_q2R_freq2time(
 
     map<double, atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_R, Wc_freq_R;
-    if (!tfg.has_time_grids()) throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_time_nodes(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
     std::set<std::pair<atom_t, atom_t>> atpairs_unique;
 
@@ -4783,11 +4792,10 @@ CT_Wc_freq2time_q(
     map<double,
         atom_mapping<std::map<Vector3_Order<double>, matrix_m<complex<double>>>>::pair_t_old>
         Wc_tau_q;
-    if (!tfg.has_time_grids()) throw LIBRPA_RUNTIME_ERROR("TFGrids object does not have time grids");
+    validate_wc_time_nodes(tfg, comm_h.comm);
     const int ngrids = tfg.get_n_grids();
 
     lib_printf_root("Converting Wc(q,w) -> W(q,t)\n");
-    comm_h.barrier();
 
     int bad_local = 0, bad = 0;
     for (const auto &[frequency, atoms] : Wc_freq_q)

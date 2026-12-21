@@ -111,6 +111,9 @@
   +1 instead of −1 (absolute error 2). The affected
   release range and impact on material QP energies are unknown.
 
+- Wc transforms now reject duplicate or nonfinite time nodes before reusing
+  frequency buffers. Repeated times could cause a read from freed storage.
+
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
