@@ -6,35 +6,47 @@
 \definecolor{wing}{HTML}{C7E6E1}
 \definecolor{body}{HTML}{DAE6F4}
 \begin{document}
-\begin{tikzpicture}[text=ink,font=\sffamily\large,
-  title/.style={font=\sffamily\bfseries\large},
+\begin{tikzpicture}[y=-1cm,text=ink,font=\sffamily\large,
+  matrix label/.style={font=\LARGE,anchor=south east,fill=white,rounded corners=2pt,
+                       minimum width=.95cm,minimum height=.78cm,inner sep=0pt},
   region/.style={align=center,inner sep=0pt},
   separator/.style={draw=ink!60,line width=.55pt}]
+  % Dimensions in cm
+  \def\h{1.5}       % side of the head
+  \def\w{3.55}    % width of the upper wing
+  \def\sep{3.48}  % gap between the matrices
+  \edef\side{\fpeval{\h+\w}}
+  \edef\rightX{\fpeval{\side+\sep}}
+  \edef\labelPos{\fpeval{\side-0.2}}
+
   % Index 0 is the macroscopic mode. The remaining indices form the body.
-  \foreach \x in {0,9.3} {
+  \foreach \panel/\x in {left/0,right/\rightX} {
     \begin{scope}[xshift=\x cm]
-      \fill[head] (0,2.25) rectangle (2,3.85);
-      \fill[wing] (2,2.25) rectangle (5.85,3.85);
-      \fill[wing] (0,0) rectangle (2,2.25);
-      \fill[body] (2,0) rectangle (5.85,2.25);
-      \draw[separator] (2,0) -- (2,3.85) (0,2.25) -- (5.85,2.25);
-      \draw[ink,line width=.8pt] (0,0) rectangle (5.85,3.85);
+      \fill[head] (0,0) rectangle (\h,\h) coordinate[midway] (\panel-head);
+      \fill[wing] (\h,0) rectangle (\side,\h) coordinate[midway] (\panel-upper);
+      \fill[wing] (0,\h) rectangle (\h,\side) coordinate[midway] (\panel-lower);
+      \fill[body] (\h,\h) rectangle (\side,\side) coordinate[midway] (\panel-body);
+      \draw[separator] (\h,0) -- (\h,\side) (0,\h) -- (\side,\h);
+      \draw[ink,line width=.8pt] (0,0) rectangle (\side,\side);
+      \coordinate (\panel-label) at (\labelPos,\labelPos);
     \end{scope}
   }
-  \node[title] at (2.925,4.45) {Density response $\chi_0$};
-  \node[region] at (1,3.05) {Head\\[3pt]$O(q^2)$};
-  \node[region] at (3.925,3.05) {Wing\\[3pt]$O(q)$};
-  \node[region] at (1,1.125) {Wing\\[3pt]$O(q)$};
-  \node[region] at (3.925,1.125) {Body\\[3pt]$O(1)$};
-  \draw[ink,line width=1.1pt,-{Stealth[length=2.6mm]}] (6.2,1.925) -- (8.95,1.925);
-  \node at (7.575,2.42) {$I-V^{1/2}\chi_0 V^{1/2}$};
-  \node at (7.575,1.38) {$\sqrt{V_{00}}\propto 1/q$};
-  \begin{scope}[xshift=9.3cm]
-    \node[title] at (2.925,4.45) {Dielectric matrix $\tilde{\varepsilon}$};
-    \node[region] at (1,3.05) {$h(\hat{\mathbf q})$\\[3pt]$O(1)$};
-    \node[region] at (3.925,3.05) {$\mathbf w^\dagger(\hat{\mathbf q})$\\[3pt]$O(1)$};
-    \node[region] at (1,1.125) {$\mathbf w(\hat{\mathbf q})$\\[3pt]$O(1)$};
-    \node[region] at (3.925,1.125) {$\mathcal B$\\[3pt]$O(1)$};
-  \end{scope}
+
+  \node[region] at (left-head) {Head\\[3pt]$O(q^2)$};
+  \node[region] at (left-upper) {Wing\\[3pt]$O(q)$};
+  \node[region] at (left-lower) {Wing\\[3pt]$O(q)$};
+  \node[region] at (left-body) {Body\\[3pt]$O(1)$};
+  \node[matrix label] at (left-label) {$\chi_0$};
+
+  \draw[ink,line width=1.1pt,-{Stealth[length=2.6mm]}]
+    (\fpeval{\side+0.35},\side/2) -- (\fpeval{\rightX-0.35},\side/2)
+    node[midway,yshift=4.95mm] {$I-V^{1/2}\chi_0 V^{1/2}$}
+    node[midway,yshift=-5.45mm] {$\sqrt{V_{00}}\propto 1/q$};
+
+  \node[region] at (right-head) {$h(\hat{\mathbf q})$\\[3pt]$O(1)$};
+  \node[region] at (right-upper) {$\mathbf w^\dagger(\hat{\mathbf q})$\\[3pt]$O(1)$};
+  \node[region] at (right-lower) {$\mathbf w(\hat{\mathbf q})$\\[3pt]$O(1)$};
+  \node[region] at (right-body) {$\mathcal B$\\[3pt]$O(1)$};
+  \node[matrix label] at (right-label) {$\tilde{\varepsilon}$};
 \end{tikzpicture}
 \end{document}

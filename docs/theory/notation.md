@@ -131,10 +131,8 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | $V$, $V_{\mu\nu}(\mathbf q)$ | Bare Coulomb matrix and its elements in the auxiliary basis at momentum transfer $\mathbf q$ |
 | $V_{\rm t}$ | Truncated Coulomb matrix |
 | $\varepsilon$, $\tilde{\varepsilon}$ | Dielectric matrix $I-V\chi_0$ and its symmetrized form $I-V^{1/2}\chi_0 V^{1/2}$ |
-| $h$, $\mathbf w$, $\mathcal B$ | Head, lower wing, and body of the symmetrized dielectric matrix in the long-wavelength limit |
-| $\boldsymbol\xi_{mn}$ | Velocity matrix element $\mathbf v_{mn}$ divided by the vertical transition energy $\Delta_{mn}$ |
+| $h$, $\mathbf w$, $\mathcal B$ | Head, vertical wing, and body of the symmetrized dielectric matrix in the long-wavelength limit |
 | $u_\lambda$, $v_\lambda$ | Eigenvector and eigenvalue of the Coulomb matrix in the auxiliary basis |
-| $p$ | Product of a transition density coefficient and a velocity matrix element in the wing |
 | $A^\alpha_\mu$ | Dielectric wing before applying the Coulomb factor on the auxiliary index |
 | $W$, $W^{\rm c}$ | Screened Coulomb interaction and its induced part |
 | $W_r$ | Partially screened interaction obtained with the response $\chi_0-\chi_d$ |

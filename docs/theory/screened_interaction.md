@@ -1,92 +1,257 @@
 # Screened Coulomb interaction
 
-An electron polarizes the surrounding electrons. A second electron
-feels both the bare Coulomb potential of the first and the potential
-induced by this redistribution of charge. Their sum is the
-**screened Coulomb interaction** $W$.
+The presence of an external charge in an electronic system induces
+a redistribution of the electron density.
+The resulting electrostatic potential modifies the interaction
+between the external charge and another test charge.
+This phenomenon is known as *electronic screening*.
+Since the electronic response depends on both the spatial and
+temporal variations of the perturbation, the **screened Coulomb
+interaction** $W$ is generally nonlocal and frequency dependent.
 
-## Dielectric matrix and correlation part
+The screened interaction is a central quantity in GW calculations
+of quasiparticle energies and in the construction of effective
+interactions for low-energy models.
+Within the random-phase approximation (RPA), we can construct
+$W$ from the bare Coulomb interaction and the
+independent-particle density response [$\chi_0$](chi0.md).
 
-A test charge density $\rho_{\rm ext}$ produces the bare potential
-$V\rho_{\rm ext}$. The electrons respond to the total potential
-$W\rho_{\rm ext}$. At full interaction strength ($\lambda=1$), the
-RPA response equation gives
-$\delta n=\chi_0 W\rho_{\rm ext}$. Adding the induced potential
-$V\delta n$ to the bare potential yields the Dyson equation for $W$ at
-each momentum transfer $\mathbf q$ and imaginary frequency $i\omega$,
+## Microscopic dielectric function
 
-$$
-W = V + V\chi_0 W,
-$$
-
-where $V$ is the bare Coulomb matrix. Solving for $W$ gives
-$W=\varepsilon^{-1}V$ with $\varepsilon=I-V\chi_0$.
-On the imaginary frequency axis, $V$ and $\chi_0$ are Hermitian for
-a time-reversal invariant reference. Their product is Hermitian only
-if they commute. For this reason it is convenient to introduce the
-**symmetrized dielectric matrix** on the subspace where $V$ is positive
-definite,
+Consider a weak external perturbing potential
+$\delta v_{\rm ext}(\mathbf r,i\omega)$.
+The induced change in the electron density gives rise to an
+additional Hartree potential.
+The total perturbing potential is therefore
 
 $$
-\tilde{\varepsilon} = V^{-1/2}\varepsilon V^{1/2} = I-V^{1/2}\chi_0 V^{1/2},
+\delta v_{\rm tot}
+=\delta v_{\rm ext}+v\delta n,
 $$
 
-and hence $W=V^{1/2}\tilde{\varepsilon}^{-1}V^{1/2}$.
-Since the response $\chi_0$ is negative
-semidefinite, $\tilde{\varepsilon}$ is positive definite. To see
-this, let $y=V^{1/2}x$ for any nonzero vector $x$. Then
+where $v$ is the bare Coulomb interaction.
+Here and in the following, we suppress the frequency argument
+and use operator notation, with spatial integrations implied.
+
+The **microscopic dielectric function**
+$\varepsilon(\mathbf r,\mathbf r';i\omega)$ relates the external
+and total perturbing potentials through
 
 $$
-x^{\dagger}\tilde{\varepsilon}x
-= \lVert x\rVert^2-y^{\dagger}\chi_0 y
-\geq \lVert x\rVert^2>0.
+\delta v_{\rm ext}(\mathbf r,i\omega)
+=\int d\mathbf r'\,
+\varepsilon(\mathbf r,\mathbf r';i\omega)
+\delta v_{\rm tot}(\mathbf r',i\omega).
+$$
+In terms of the irreducible polarization function at full interaction strength, $P:=P_{\lambda=1}$,
+the induced density change is
+$$
+\delta n=P\delta v_{\rm tot}.
+$$
+Substituting this relation into the expression for the total
+potential, we obtain
+$$
+\delta v_{\rm ext}=(I-vP)\delta v_{\rm tot},
+$$
+and hence
+$$
+\varepsilon=I-vP.
+$$
+Within RPA, the irreducible polarization function is approximated by the independent-particle density response, $P=\chi_0$.
+
+To introduce the screened Coulomb interaction, consider an
+external test charge density $\rho_{\rm ext}$ producing the
+bare potential $\delta v_{\rm ext}=v\rho_{\rm ext}$.
+We define $W$ as the operator that maps the external charge
+density to the total perturbing potential,
+
+$$
+\delta v_{\rm tot}=W\rho_{\rm ext}.
 $$
 
-The eigenvalues of $\tilde{\varepsilon}^{-1}$ therefore lie in
-$(0,1]$. Subtracting the bare interaction gives the correlation part
-of the screened interaction,
+Since $\delta v_{\rm tot}=\varepsilon^{-1}\delta v_{\rm ext}$,
+we obtain
 
 $$
-W^{\rm c}=W-V=V^{1/2}(\tilde{\varepsilon}^{-1}-I)V^{1/2}.
+W=\varepsilon^{-1}v.
 $$
 
-Thus $W^{\rm c}$ is negative semidefinite on the imaginary axis.
-In GW, $V$ gives the exchange self-energy and $W^{\rm c}$
-gives the correlation self-energy.
-To limit interactions between periodic images, the Coulomb kernel
-can be truncated in the two outer factors while the full $V$ is
-retained in $\tilde{\varepsilon}$ {cite:p}`RenX21,ZhangMY26`.
-With $V_{\rm t}$ denoting the truncated Coulomb matrix, this gives
-
+Equivalently, the screened Coulomb interaction satisfies the Dyson equation
 $$
-W^{\mathrm{c}} = V_\mathrm{t}^{1/2}(\tilde{\varepsilon}^{-1}-I)V_\mathrm{t}^{1/2}.
+W=v+vPW.
+$$
+We can also express $W$ in terms of the reducible density response $\chi:=\chi_{\lambda=1}$.
+Using $\delta n=\chi\delta v_{\rm ext}$, we obtain
+$$
+\delta v_{\rm tot}=(I+v\chi)\delta v_{\rm ext}.
+$$
+It follows that
+$$
+\varepsilon^{-1}=I+v\chi,
+\qquad
+W=v+v\chi v.
+$$
+The second term describes the interaction mediated by the
+induced electron density.
+
+
+## Dielectric matrix in the auxiliary basis
+
+We expand the independent-particle density response in
+auxiliary basis functions (ABFs) $P_\mu$.
+Temporarily including the cell labels in the auxiliary indices,
+we define the matrix elements of the bare and screened Coulomb interactions as
+$$
+V_{\mu\nu}:=\langle P_\mu|v|P_\nu\rangle,
+\qquad
+W_{\mu\nu}:=\langle P_\mu|W|P_\nu\rangle.
+$$
+Substituting the auxiliary-basis expansion of $\chi_0$,
+Eq. {eq}`rpa-response-expansion` at $\lambda=0$,
+into the RPA Dyson equation for $W$, we obtain
+$$
+\begin{aligned}
+W_{\mu\nu}
+&=V_{\mu\nu}+\langle P_\mu|v\chi_0 W|P_\nu\rangle\\
+&=V_{\mu\nu}+\sum_{\kappa\lambda}
+\langle P_\mu|v|P_\kappa\rangle
+\chi_{0,\kappa\lambda}
+\langle P_\lambda|W|P_\nu\rangle\\
+&=V_{\mu\nu}+\sum_{\kappa\lambda}
+V_{\mu\kappa}\chi_{0,\kappa\lambda}W_{\lambda\nu}.
+\end{aligned}
+$$
+Here $V$ and $W$ are matrices of operator matrix elements,
+whereas $\chi_0$ is a matrix of expansion coefficients.
+
+Restoring the cell labels and applying the lattice Fourier
+transform, Eq. {eq}`rpa-lattice-fourier`, we obtain an
+independent matrix Dyson equation at each momentum transfer
+$\mathbf q$ and imaginary frequency $i\omega$,
+$$
+W=V+V\chi_0 W.
+$$
+Introducing the **dielectric matrix**
+$$
+\varepsilon(\mathbf q,i\omega)
+:=I-V(\mathbf q)\chi_0(\mathbf q,i\omega),
+$$
+we obtain
+$$
+W=\varepsilon^{-1}V.
 $$
 
-In constrained RPA (cRPA), transitions within a chosen subspace are
-treated explicitly in a low-energy model. To avoid counting their
-screening twice, their contribution $\chi_d$ is excluded from the
-response. The remaining transitions give the partially screened
-interaction $W_r=[I-V(\chi_0-\chi_d)]^{-1}V$. Its matrix elements
-in the model subspace define the effective interaction $U$
-{cite:p}`AryasetiawanF04`.
+The Coulomb matrix $V$ is Hermitian and positive semidefinite.
+For a time-reversal-invariant reference, $\chi_0$ is Hermitian
+and negative semidefinite on the imaginary-frequency axis.
+Their product $V\chi_0$, however, is not necessarily Hermitian.
+Moreover, some matrix elements of $\varepsilon$ can diverge
+in the [long-wavelength limit](#long-wavelength-limit) even for an insulator.
+To address both issues, we introduce the
+**symmetrized dielectric matrix**
+$$
+\tilde\varepsilon:=I-V^{1/2}\chi_0 V^{1/2},
+$$
+where $V^{1/2}$ is the positive semidefinite square root of $V$.
+This symmetrization has been widely used in GW calculations
+in different frameworks {cite:p}`ShishkinM06,JiangH13,WilhelmJ17,RenX21`.
+Since
+$$
+\begin{aligned}
+\varepsilon V^{1/2} &= V^{1/2}\tilde\varepsilon \\
+\varepsilon^{-1}V^{1/2} &= V^{1/2}\tilde\varepsilon^{-1},
+\end{aligned}
+$$
+we can evaluate the screened Coulomb matrix as
+$$
+W=V^{1/2}\tilde\varepsilon^{-1}V^{1/2}.
+$$
+The matrix to be inverted is now Hermitian and positive definite,
+allowing us to use efficient numerical methods such as Cholesky factorization.
+Since $\chi_0$ is negative semidefinite, for any nonzero vector
+$x$ and $y=V^{1/2}x$, we have
+$$
+x^\dagger\tilde\varepsilon x
+=\lVert x\rVert^2-y^\dagger\chi_0 y
+\geq\lVert x\rVert^2>0.
+$$
+The eigenvalues of $\tilde\varepsilon^{-1}$ therefore lie in
+$(0,1]$.
+Subtracting the bare Coulomb interaction gives the induced or correlation
+part of the screened interaction,
+$$
+W^{\rm c}:=W-V
+=V^{1/2}(\tilde\varepsilon^{-1}-I)V^{1/2},
+$$
+which is negative semidefinite on the imaginary-frequency axis.
+In GW calculations, $V$ and $W^{\rm c}$ give rise to the exchange
+and correlation parts of the self-energy, respectively.
 
-## Analytic head and wing
+## Long-wavelength correction to the dielectric matrix
 
-In a plane-wave basis, the **head** of the dielectric matrix has
-$\mathbf G=\mathbf G'=0$, the **wings** have one zero reciprocal
-vector, and the **body** has neither. In the auxiliary basis,
-diagonalizing the Coulomb matrix isolates the single eigenvalue that
-diverges as $\mathbf q\to0$ in three dimensions. Its
-eigenvector plays the role of the $\mathbf G=0$ plane wave, and the
-remaining eigenvectors span the body {cite:p}`RenX21,ZhangMY26`.
+In a three-dimensional periodic system, the long-range nature
+of the Coulomb interaction gives rise to a divergence proportional
+to $1/q^2$ as $q=|\mathbf q|\to0$.
+For an insulator, however, the corresponding components of the
+independent-particle density response vanish in this limit.
+The two effects compensate each other in the symmetrized
+dielectric matrix, yielding finite but generally
+direction-dependent limits.
+
+A direct evaluation of $\chi_0$ at $\mathbf q=\mathbf 0$ does
+not retain the leading-order terms needed to obtain these limits.
+We therefore evaluate the long-wavelength behavior of the
+relevant matrix elements analytically
+{cite:p}`RenX21,ZhangMY26`.
 
 ### Long-wavelength limit
 
-For an insulator, the head and wings of $\chi_0$ vanish in this limit.
-Each zero index also brings in a factor of $\sqrt{V_{00}}\propto 1/q$
-in the symmetrized dielectric matrix, where $q=|\mathbf q|$. The
-products have finite limits that can depend on the direction
-$\hat{\mathbf q}$.
+In a plane-wave basis, it is convenient to partition the
+dielectric matrix into three blocks.
+The *head* corresponds to $\mathbf G=\mathbf G'=\mathbf 0$,
+the *wings* to exactly one zero reciprocal lattice vector,
+and the *body* to two nonzero reciprocal lattice vectors.
+
+In the auxiliary basis, an analogous partition can be obtained
+by diagonalizing the Coulomb matrix.
+A single eigenvalue diverges as $\mathbf q\to\mathbf 0$,
+while the remaining eigenvalues stay finite.
+The corresponding eigenvector plays the role of the
+$\mathbf G=\mathbf 0$ plane wave.
+For a three-dimensional insulator, the independent-particle
+response and the square root of the Coulomb matrix have the
+following asymptotic behavior:
+$$
+\chi_0=
+\begin{pmatrix}
+O(q^2)&O(q)\\
+O(q)&O(1)
+\end{pmatrix},
+\qquad
+V^{1/2}=
+\begin{pmatrix}
+O(q^{-1})&0\\
+0&O(1)
+\end{pmatrix}.
+$$
+The ordinary and symmetrized dielectric matrices therefore
+behave as
+$$
+\varepsilon=
+\begin{pmatrix}
+O(1)&O(q^{-1})\\
+O(q)&O(1)
+\end{pmatrix},
+\qquad
+\tilde\varepsilon=
+\begin{pmatrix}
+O(1)&O(1)\\
+O(1)&O(1)
+\end{pmatrix}.
+$$
+Symmetrization distributes the Coulomb singularity between
+the two sides of the response matrix, so that all blocks remain finite as $q\to0$,
+as illustrated in {numref}`dielectric-blocks`.
 
 ```{figure} ../assets/theory_screening.png
 :name: dielectric-blocks
@@ -95,12 +260,10 @@ $\hat{\mathbf q}$.
 
 Long-wavelength limit of the independent-particle response and the
 symmetrized dielectric matrix for a three-dimensional insulator.
-The head and wings can depend on the direction of approach to
-$\Gamma$, whereas the body has a direction-independent limit.
 ```
 
 At fixed $i\omega$ and $\hat{\mathbf q}$, denote the limiting head by
-$h$, the lower wing by $\mathbf w$, and the body by $\mathcal B$.
+$h$, the vertical wing by $\mathbf w$, and the body by $\mathcal B$.
 Block inversion gives
 
 $$
@@ -111,183 +274,210 @@ $$
 =\frac{1}{h-\mathbf w^\dagger\mathcal B^{-1}\mathbf w}.
 $$
 
-The macroscopic dielectric function is the reciprocal of this
-inverse matrix element. The term $\mathbf w^\dagger\mathcal B^{-1}\mathbf w$
-accounts for the coupling of a long-wavelength perturbation to
-microscopic variations of the induced field. Neglecting these
-local-field effects gives $h$ alone.
+The **macroscopic dielectric function** is given by
+$$
+\varepsilon_{\rm M}(\hat{\mathbf q},i\omega)
+=\frac{1}{(\tilde\varepsilon^{-1})_{00}}
+=h-\mathbf w^\dagger\mathcal B^{-1}\mathbf w.
+$$
+Even when the external perturbation varies slowly on the
+scale of the unit cell, the induced density can exhibit
+microscopic variations due to the inhomogeneity of the
+electronic ground state.
+The resulting microscopic electric fields in turn modify
+the macroscopic response.
+These **local-field effects** {cite:p}`AdlerSL62,WiserN63`
+are accounted for by the term
+$\mathbf w^\dagger\mathcal B^{-1}\mathbf w$.
+Neglecting the wings amounts to neglecting local-field
+effects, giving $\varepsilon_{\rm M}=h$.
+Since $\mathcal B$ is positive definite, local-field effects
+reduce or leave unchanged the macroscopic dielectric function
+on the imaginary-frequency axis.
 
-### Head
+### Head tensor
 
-With the cell-volume factor included in the Coulomb matrix, the
-plane-wave head is $V_{00}=4\pi/(\Omega q^2)$, where $\Omega$ is the
-primitive-cell volume. To evaluate the product $V_{00}\chi^0_{00}$,
-the leading term of $\chi^0_{00}$ is needed before taking the limit.
 For $\mathbf q=q\hat{\mathbf q}$, the directional head is
-
 $$
 h(\hat{\mathbf q},i\omega)
 =\lim_{q\to0}\tilde\varepsilon_{00}(q\hat{\mathbf q},i\omega)
 =\hat q_{\alpha}\,\tilde\varepsilon^{\alpha\beta}(i\omega)\,\hat q_{\beta}.
 $$
-
-Repeated Cartesian indices are summed. The tensor
-$\tilde\varepsilon^{\alpha\beta}$ describes the head before local-field
-corrections. To evaluate it, consider a transition from an occupied
-band $n$ to an empty band $m$ with energy
-$\Delta_{mn}(\mathbf k)=\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$.
-The transition density involves
-states at $\mathbf k$ and $\mathbf k+\mathbf q$. For the term with
-$m$ in the bra, the plane wave $e^{-i\mathbf q\cdot\mathbf r}$ cancels
-the phase difference between the two Bloch states. Their cell-periodic
-parts $u_{n\mathbf k}=e^{-i\mathbf k\cdot\mathbf r}\psi_{n\mathbf k}$
-are orthogonal at $\mathbf q=0$. To first order in $\mathbf q$,
-
+The tensor $\tilde\varepsilon^{\alpha\beta}$ describes the directional
+dependence of the macroscopic dielectric function in the absence of local-field effects.
+To evaluate it, we project the transition densities onto
+the $\mathbf G=\mathbf 0$ plane wave.
+Consider a transition from an occupied state $(n,\mathbf k)$ to an empty state $(m,\mathbf k+\mathbf q)$.
+The plane-wave projection of the transition density reads
+$$
+\langle\mathbf q|\rho_{n\mathbf k,m,\mathbf k+\mathbf q}\rangle
+=\frac{M_{nm}(\mathbf k,\mathbf q)}{\sqrt{N_k\Omega}},
+$$
+where
 $$
 \begin{aligned}
-\langle\psi_{m\mathbf k}|e^{-i\mathbf q\cdot\mathbf r}|\psi_{n,\mathbf k+\mathbf q}\rangle
-&=\langle u_{m\mathbf k}|u_{n,\mathbf k+\mathbf q}\rangle
-\\
-&=-\,\mathbf q\cdot\boldsymbol\xi_{mn}(\mathbf k)+O(q^2),
-\\
-\boldsymbol\xi_{mn}(\mathbf k)&=\frac{\mathbf v_{mn}(\mathbf k)}
-{\Delta_{mn}(\mathbf k)}.
+M_{nm}(\mathbf k,\mathbf q)
+&:=\langle\psi_{n\mathbf k}|e^{-i\mathbf q\cdot\mathbf r}
+|\psi_{m,\mathbf k+\mathbf q}\rangle
+=\langle u_{n\mathbf k}|u_{m,\mathbf k+\mathbf q}\rangle,
 \end{aligned}
 $$
-
-To obtain the linear term, differentiate the eigenvalue equation for
-$u_{n\mathbf k}$ with respect to $\mathbf k$ and project onto
-$u_{m\mathbf k}$. This gives
-$\langle u_{m\mathbf k}|\nabla_{\mathbf k}u_{n\mathbf k}\rangle=-\boldsymbol\xi_{mn}$,
-where $\mathbf v_{mn}=\langle u_{m\mathbf k}|\nabla_{\mathbf k}H_{\mathbf k}|u_{n\mathbf k}\rangle$
-is the velocity matrix element in atomic units.
-The response contains a transition density and its
-complex conjugate. The two linear factors give
-$\chi^0_{00}=O(q^2)$, which cancels the $1/q^2$ divergence of $V_{00}$.
-Summing over interband transitions with weights $w_{\mathbf k}=1/N_k$
-on the full mesh gives the head tensor
-
+$\Omega$ is the primitive-cell volume, and $u_{n\mathbf k}$
+is the cell-periodic part of the Bloch state.
+Expanding $M_{nm}(\mathbf k,\mathbf q)$ with respect to $\mathbf q$
+and using the orthogonality of the states at fixed $\mathbf k$, we obtain
 $$
-\tilde\varepsilon^{\alpha\beta}(i\omega)=\delta_{\alpha\beta}
-+\frac{4\pi}{\Omega}\sum_{s}\sum_{n}\sum_{m}\sum_{\mathbf k}w_{\mathbf k}
-\frac{\left(f_{n\mathbf k s}-f_{m\mathbf k s}\right)
-2\,v^{\alpha}_{mn}(\mathbf k)v^{\beta}_{nm}(\mathbf k)}
-{\Delta_{mn}(\mathbf k)\left[\Delta^2_{mn}(\mathbf k)+\omega^2\right]}.
+M_{nm}(\mathbf k,\mathbf q)
+=\mathbf q\cdot
+\langle u_{n\mathbf k}|\nabla_{\mathbf k}u_{m\mathbf k}\rangle
++O(q^2).
 $$
+Differentiating the eigenvalue equation for $u_{m\mathbf k}$
+with respect to $\mathbf k$ and projecting onto
+$u_{n\mathbf k}$ gives
+$$
+\langle u_{n\mathbf k}|\nabla_{\mathbf k}u_{m\mathbf k}\rangle
+=\frac{\langle u_{n\mathbf k}|\nabla_{\mathbf k}H_{\mathbf k}|u_{m\mathbf k}\rangle}
+{\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}}
+=\frac{\mathbf v_{nm}(\mathbf k)}{\Delta_{mn}(\mathbf k)},
+$$
+where $\mathbf v_{nm}$ is the velocity matrix element,
+and $\Delta_{mn}(\mathbf k):=\epsilon_{m\mathbf k}-\epsilon_{n\mathbf k}$.
+We therefore obtain
+$$
+M_{nm}(\mathbf k,\mathbf q)
+=\frac{\mathbf q\cdot\mathbf v_{nm}(\mathbf k)}
+{\Delta_{mn}(\mathbf k)}+O(q^2).
+$$ (screened-transition-head)
 
-The sums run over spin channels $s$, occupied bands $n$, and empty
-bands $m$. The spin index on the energies and velocities is implicit.
+Using Eq. {eq}`rpa-band-sum-paired`, we obtain the head of the independent-particle response[^head-normalization],
+$$
+\begin{aligned}
+\chi_{0,00}(\mathbf q,i\omega)
+={}&-\sum_\sigma g_\sigma\sum_{\mathbf k}w_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{2(\epsilon_{m,\mathbf k+\mathbf q}-\epsilon_{n\mathbf k})}
+{(\epsilon_{m,\mathbf k+\mathbf q}-\epsilon_{n\mathbf k})^2+\omega^2}
+|M_{nm}(\mathbf k,\mathbf q)|^2.
+\end{aligned}
+$$
+Since $M_{nm}=O(q)$, the response head vanishes as $q^2$,
+canceling the divergence of $V_{00}=4\pi/(\Omega q^2)$.
+Substituting Eq. {eq}`screened-transition-head` into
+$\tilde\varepsilon_{00}=1-V_{00}\chi_{0,00}$
+and taking the long-wavelength limit gives the head tensor
+$$
+\begin{aligned}
+\tilde\varepsilon^{\alpha\beta}(i\omega)
+={}&\delta_{\alpha\beta}
++\frac{4\pi}{\Omega}
+\sum_\sigma g_\sigma\sum_{\mathbf k}w_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{2v^\alpha_{nm}(\mathbf k)v^\beta_{mn}(\mathbf k)}
+{\Delta_{mn}(\mathbf k)
+[\Delta_{mn}^2(\mathbf k)+\omega^2]}.
+\end{aligned}
+$$ (screened-head-tensor)
+
+The spin index on the energies and velocities is implicit.
 The factor of two comes from combining the forward and reverse
-transitions. Since $v^\beta_{nm}=(v^\beta_{mn})^*$, projection along
+transitions, independently of the spin multiplicity $g_\sigma$.
+Since $v^\beta_{mn}=(v^\beta_{nm})^*$, projection along
 $\hat{\mathbf q}$ gives $|\hat{\mathbf q}\cdot\mathbf v_{mn}|^2$ in
-the numerator. Each transition therefore makes a nonnegative contribution
-to the projected head.
+the numerator.
+Therefore, each transition makes a nonnegative contribution to the projected head.
 
-### Wing
+### Wing vector
 
-In a wing, only one transition density is projected onto $\mathbf G=0$.
-The other is expanded in auxiliary functions and remains finite as
-$\mathbf q\to0$. Thus $\chi^0_{\mu0}=O(q)$, and a single Coulomb
-factor $\sqrt{V_{00}}=\sqrt{4\pi/\Omega}/q$ cancels this power of $q$.
-
-For the band ordering in the head, the finite factor is the
-transition density coefficient
-$D^\mu_{smn}(\mathbf k,\mathbf 0)$. In a real auxiliary basis,
-interchanging the bands conjugates this coefficient. In
-$\chi^0_{\mu0}$ it multiplies the complex conjugate of the head
-projection $-\mathbf q\cdot\mathbf v_{mn}/\Delta_{mn}$. Their product
-is therefore $-\mathbf q\cdot\overline{D^\mu_{snm}\mathbf v_{mn}}/\Delta_{mn}$.
-
-The paired response supplies a factor
-$-2\Delta_{mn}/(\Delta_{mn}^2+\omega^2)$, which cancels the transition
-energy in the denominator. The minus sign in
-$\tilde\varepsilon=I-V^{1/2}\chi_0 V^{1/2}$ gives the sign of the
-wing. For each Cartesian direction $\alpha$, the interband
-contribution before applying the Coulomb factor on the body side is
-
+The evaluation of the wing is similar to that of the head.
+For the vertical wing, however, we expand the transition density
+in ABFs instead of projecting it onto the $\mathbf G=\mathbf 0$ plane wave,
+while retaining the plane-wave projection for its complex conjugate.
+The corresponding mixed response is
 $$
 \begin{aligned}
-A^{\alpha}_\mu(i\omega)
-&=-2\sqrt{\frac{4\pi}{\Omega}}\sum_{s}\sum_{n<m}\sum_{\mathbf k\in{\rm BZ}}
-\frac{w_{\mathbf k}}{\Delta^2_{mn}(\mathbf k)+\omega^2}
-\\[-2pt]
-&\quad\times\Big[
-f_{n\mathbf k s}(1-f_{m\mathbf k s})\,\overline{p}
-+f_{m\mathbf k s}(1-f_{n\mathbf k s})\,p
-\Big],\\
-p&=D^{\mu}_{snm}(\mathbf k,\mathbf 0)\,v^{\alpha}_{mn}(\mathbf k).
+\chi_{0,\mu0}(\mathbf q,i\omega)
+={}&-\sum_\sigma g_\sigma\sum_{\mathbf k}w_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{2\Delta_{mn}(\mathbf k)}
+{\Delta_{mn}^2(\mathbf k)+\omega^2}\\
+&\qquad{}\times D^\mu_{\sigma nm}(\mathbf k,\mathbf 0)
+M_{nm}^*(\mathbf k,\mathbf q)+O(q^2).
 \end{aligned}
 $$
+Since $M_{nm}=O(q)$, we need only the values of the
+transition density coefficients and energy differences
+at $\mathbf q=\mathbf 0$ to obtain the linear term.
 
-The sum runs over band pairs with $\Delta_{mn}>0$. The weight
-$w_{\mathbf k}=1/N_k$ includes the normalization of the Bloch sums.
-For an occupied band $n$ and an empty band $m$, only the first term
-in brackets survives.
-When the bands are partially occupied, the two weights combine to give
-the occupation difference in the sum over time-reversed partners.
-Time reversal conjugates both matrix elements and changes the sign
-of the velocity, so $p\to-\overline p$ while the occupations are
-unchanged. Relabeling the second term by its time-reversed partner
-then gives $[f_n(1-f_m)-f_m(1-f_n)]\overline p=(f_n-f_m)\overline p$
-under the sum.
+Upon substitution of Eq. {eq}=screened-transition-head=,
+the transition energy in the numerator cancels that in
+the denominator of $M_{nm}^*$, giving
+$$
+\chi_{0,\mu0}(\mathbf q,i\omega)
+=-2q_\alpha
+\sum_\sigma g_\sigma\sum_{\mathbf k}w_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{D^\mu_{\sigma nm}(\mathbf k,\mathbf 0)
+v^\alpha_{mn}(\mathbf k)}
+{\Delta_{mn}^2(\mathbf k)+\omega^2}
++O(q^2).
+$$
+The linear dependence on $q$ cancels the divergence of
+$\sqrt{V_{00}}=\sqrt{4\pi/\Omega}/q$.
+Before applying the remaining Coulomb factor on the auxiliary
+index, we define the wing vector for each Cartesian direction
+$\alpha$ as
+$$
+\begin{aligned}
+A^\alpha_\mu(i\omega)
+&:=-\sqrt{\frac{4\pi}{\Omega}}
+\lim_{q\to0}\frac{\chi_{0,\mu0}(q\mathbf e_\alpha,i\omega)}{q}\\
+&=2\sqrt{\frac{4\pi}{\Omega}}
+\sum_\sigma g_\sigma\sum_{\mathbf k}w_{\mathbf k}
+\sum_{n\in{\rm occ}}\sum_{m\in{\rm vir}}
+\frac{D^\mu_{\sigma nm}(\mathbf k,\mathbf 0)
+v^\alpha_{mn}(\mathbf k)}
+{\Delta_{mn}^2(\mathbf k)+\omega^2},
+\end{aligned}
+$$ (screened-wing-vector)
+where $\mathbf e_\alpha$ is the unit vector along direction $\alpha$.
 
-Projection onto the Coulomb eigenvectors $u_\lambda$ of the body,
-with $V u_\lambda=v_\lambda u_\lambda$, gives the lower wing
-$\mathbf w$ and its Hermitian conjugate $\mathbf w^\dagger$ in the
-upper row. For a given direction, each component of $\mathbf w$ is
-
+Let $u_\lambda$ denote a Coulomb eigenvector with finite
+eigenvalue $v_\lambda$, satisfying $Vu_\lambda=v_\lambda u_\lambda$.
+Projecting $A^\alpha$ onto these eigenvectors and applying
+the remaining Coulomb factor gives the vertical wing
 $$
 w_\lambda(\hat{\mathbf q},i\omega)
 =\sqrt{v_\lambda}\sum_\alpha \hat q_\alpha\,
 u_\lambda^\dagger A^\alpha(i\omega).
 $$
+The horizontal wing is its Hermitian conjugate $\mathbf w^\dagger$.
 
-### Brillouin-zone reduction
-
-Symmetry preserves the transition energy but rotates the velocity and
-the auxiliary functions. The contribution of a star member therefore
-depends on the symmetry operation that relates it to its representative.
-For a symmetry-reduced mesh, both
-the head and the wing sums take the form
-
-$$
-\sum_{\mathbf k\in{\rm BZ}}g(\mathbf k)
-=\sum_{\mathbf K\in{\rm IBZ}}\sum_{\mathbf k\in\star(\mathbf K)}g(\mathbf k),
-\qquad
-\sum_{\mathbf K\in{\rm IBZ}}|\star(\mathbf K)|=N_k.
-$$
-
-On a uniform mesh, each member carries weight $1/N_k$. A scalar
-that is constant over the star can be evaluated at the representative
-with weight $|\star(\mathbf k)|/N_k$. For the head, however, the
-tensor $v^\alpha_{mn}v^\beta_{nm}$ must be rotated for each member
-before averaging. For the wing, the auxiliary functions must also
-be transformed.
-
-## Transform to real space
+## Screened interaction in real space and imaginary time
 
 In the space-time formulation of GW,
 the self-energy involves $W^{\rm c}$ in real space and imaginary time.
-Even for symmetry-equivalent q points, the Fourier phases generally
-differ. Given $W^{\rm c}$ at the irreducible points, the remaining
-members of each star
-enter the Fourier sum with their own phases and rotated matrix elements.
-At a fixed imaginary frequency, grouping the $N_q$ points of the full
-mesh by their representatives $\mathbf Q$ gives
-
+We first perform the inverse lattice Fourier transform,
 $$
-\begin{aligned}
-W^{\rm c}(\mathbf R)
- &=\frac{1}{N_q}\sum_{\mathbf q}W^{\rm c}(\mathbf q)e^{-i\mathbf q\cdot\mathbf R}\\
- &=\sum_{\mathbf Q\in{\rm IBZ}}\frac{|S(\mathbf Q)|}{N_q}
- \left[\frac{1}{|S(\mathbf Q)|}\sum_{\mathbf q\in S(\mathbf Q)}
- W^{\rm c}(\mathbf q)e^{-i\mathbf q\cdot\mathbf R}\right].
-\end{aligned}
+W^{\rm c}(\mathbf R,i\omega)
+=\frac{1}{N_q}\sum_{\mathbf q}
+e^{-i\mathbf q\cdot\mathbf R}W^{\rm c}(\mathbf q,i\omega).
 $$
+Although the symmetrized dielectric matrix remains finite in the long-wavelength limit,
+the two factors of $V^{1/2}$ in $W^{\rm c}$ generally give rise to a $1/q^2$ divergence in its head.
+The $\mathbf q=\mathbf 0$ contribution to the lattice sum therefore requires separate treatment.
 
-The expression in brackets is a star average. For each member, the
-auxiliary indices are rotated and the corresponding Fourier phase is
-applied. Multiplication by the star weight $|S(\mathbf Q)|/N_q$ gives
-each member weight $1/N_q$. A cosine transform
-then gives $W^{\rm c}(\mathbf R,\tau)$ from
-$W^{\rm c}(\mathbf R,i\omega)$.
+Since $W^{\rm c}$ is even in imaginary frequency,
+the inverse Fourier transform to imaginary time reduces
+to a cosine transform,
+$$
+W^{\rm c}(\mathbf R,i\tau)
+=\frac{1}{\pi}\int_0^\infty d\omega\,
+\cos(\omega\tau)W^{\rm c}(\mathbf R,i\omega).
+$$
+The two transforms can be performed in either order.
+
+[^head-normalization]: The two plane-wave projections contribute
+    a factor $1/(N_k\Omega)$. We include $1/N_k$ in the integration
+    weights $w_{\mathbf k}$ and associate $1/\Omega$ with the Coulomb factor.
+    Accordingly, $\chi_{0,00}:=\Omega\langle\mathbf q|\chi_0|\mathbf q\rangle$.

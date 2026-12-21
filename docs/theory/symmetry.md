@@ -49,6 +49,52 @@ The q sum then enters the correlation energy or the transform of the
 screened interaction to real space. The two meshes can be reduced
 independently.
 
+## Brillouin-zone reduction
+
+Symmetry preserves the transition energy but rotates the velocity and
+the auxiliary functions. The contribution of a star member therefore
+depends on the symmetry operation that relates it to its representative.
+For a symmetry-reduced mesh, both
+the head and the wing sums take the form
+
+$$
+\sum_{\mathbf k\in{\rm BZ}}g(\mathbf k)
+=\sum_{\mathbf K\in{\rm IBZ}}\sum_{\mathbf k\in\star(\mathbf K)}g(\mathbf k),
+\qquad
+\sum_{\mathbf K\in{\rm IBZ}}|\star(\mathbf K)|=N_k.
+$$
+
+On a uniform mesh, each member carries weight $1/N_k$. A scalar
+that is constant over the star can be evaluated at the representative
+with weight $|\star(\mathbf k)|/N_k$. For the head, however, the
+tensor $v^\alpha_{mn}v^\beta_{nm}$ must be rotated for each member
+before averaging. For the wing, the auxiliary functions must also
+be transformed.
+
+(moved from `screen_interaction.md`)
+
+Even for symmetry-equivalent q points, the Fourier phases generally
+differ. Given $W^{\rm c}$ at the irreducible points, the remaining
+members of each star
+enter the Fourier sum with their own phases and rotated matrix elements.
+At a fixed imaginary frequency, grouping the $N_q$ points of the full
+mesh by their representatives $\mathbf Q$ gives
+
+$$
+\begin{aligned}
+W^{\rm c}(\mathbf R)
+ &=\frac{1}{N_q}\sum_{\mathbf q}W^{\rm c}(\mathbf q)e^{-i\mathbf q\cdot\mathbf R}\\
+ &=\sum_{\mathbf Q\in{\rm IBZ}}\frac{|S(\mathbf Q)|}{N_q}
+ \left[\frac{1}{|S(\mathbf Q)|}\sum_{\mathbf q\in S(\mathbf Q)}
+ W^{\rm c}(\mathbf q)e^{-i\mathbf q\cdot\mathbf R}\right].
+\end{aligned}
+$$
+
+The expression in brackets is a star average. For each member, the
+auxiliary indices are rotated and the corresponding Fourier phase is
+applied. Multiplication by the star weight $|S(\mathbf Q)|/N_q$ gives
+each member weight $1/N_q$.
+
 ## Scalar sums and matrix sums
 
 If a scalar $F$ is constant on each star $S(\mathbf Q)$, the BZ average
