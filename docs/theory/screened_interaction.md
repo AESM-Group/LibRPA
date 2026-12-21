@@ -409,7 +409,7 @@ Since $M_{nm}=O(q)$, we need only the values of the
 transition density coefficients and energy differences
 at $\mathbf q=\mathbf 0$ to obtain the linear term.
 
-Upon substitution of Eq. {eq}=screened-transition-head=,
+Upon substitution of Eq. {eq}`screened-transition-head`,
 the transition energy in the numerator cancels that in
 the denominator of $M_{nm}^*$, giving
 $$
@@ -475,9 +475,17 @@ W^{\rm c}(\mathbf R,i\tau)
 =\frac{1}{\pi}\int_0^\infty d\omega\,
 \cos(\omega\tau)W^{\rm c}(\mathbf R,i\omega).
 $$
+On the minimax grids, we approximate this transform by
+{cite:p}`LiuP16,ZhangMY26`
+$$
+W^{\rm c}(\mathbf R,i\tau_l)
+\simeq\sum_j\xi_{lj}\cos(\tau_l\omega_j)
+W^{\rm c}(\mathbf R,i\omega_j),
+$$ (screened-wc-discrete)
+where the inverse cosine transformation weights $\xi_{lj}$ include the factor $1/\pi$.
 The two transforms can be performed in either order.
 
 [^head-normalization]: The two plane-wave projections contribute
     a factor $1/(N_k\Omega)$. We include $1/N_k$ in the integration
     weights $w_{\mathbf k}$ and associate $1/\Omega$ with the Coulomb factor.
-    Accordingly, $\chi_{0,00}:=\Omega\langle\mathbf q|\chi_0|\mathbf q\rangle$.
+    Accordingly, $\chi_{0,00}:=\Omega\langle\mathbf q|\chi_0|\mathbf q\rangle$. 

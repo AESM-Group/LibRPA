@@ -600,7 +600,7 @@ $$
 In the space-time method, we use minimax grids for the imaginary-time
 and imaginary-frequency nodes {cite:p}`AziziM23`.
 The frequency integration weights $w_j^\omega$ are distinct
-from the transformation matrix $T_{jl}$ in
+from the cosine transformation weights $\gamma_{jl}$ in
 Eq. {eq}`rpa-chi0-discrete`.
 With $\Pi_j(\mathbf q)=V(\mathbf q)\chi_0(\mathbf q,i\omega_j)$,
 the energy is

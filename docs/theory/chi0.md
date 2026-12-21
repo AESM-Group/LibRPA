@@ -952,10 +952,12 @@ For positive time nodes $\tau_l$ and frequency nodes $\omega_j$,
 we approximate the cosine transform by
 $$
 \chi_{0,\mu\nu}(\mathbf q,i\omega_j)
-\simeq\sum_l T_{jl}\chi_{0,\mu\nu}(\mathbf q,i\tau_l).
+\simeq\sum_l\gamma_{jl}\cos(\omega_j\tau_l) \chi_{0,\mu\nu}(\mathbf q,i\tau_l).
 $$ (rpa-chi0-discrete)
-The transformation matrix $T_{jl}$ approximates Eq. {eq}`rpa-cosine-transform`
-over the given range of transition energies and accounts for both time branches.
+The cosine transformation weights $\gamma_{jl}$ are chosen
+to reproduce Eq. {eq}`rpa-cosine-transform` approximately
+over the given range of transition energies and include
+the factor of two from the two time branches.
 
 (computational-cost-of-the-space-time-method)=
 ### Computational cost

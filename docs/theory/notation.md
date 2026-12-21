@@ -113,7 +113,9 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 | :--- | :--- |
 | $i\tau$, $i\omega$ | Imaginary time and imaginary frequency |
 | $N_\tau$, $N_\omega$ | Numbers of positive imaginary-time nodes and imaginary-frequency nodes |
-| $T_{jl}$ | Matrix element of the discrete cosine transform from $i\tau_l$ to $i\omega_j$, including both time branches, as in Eq. {eq}`rpa-chi0-discrete` |
+| $\gamma_{jl}$ | Cosine transformation weight from $i\tau_l$ to $i\omega_j$, as in Eq. {eq}`rpa-chi0-discrete` |
+| $\xi_{lj}$ | Inverse cosine transformation weight from $i\omega_j$ to $i\tau_l$, as in Eq. {eq}`screened-wc-discrete` |
+| $\lambda_{jl}$ | Sine transformation weight from $i\tau_l$ to $i\omega_j$, as in Eq. {eq}`gw-sigma-discrete` |
 | $w_j^\omega$ | Weight at $\omega_j$ for integration over positive frequencies with measure $d\omega$ |
 | $G^0$, $G$ | Noninteracting Green's function of the reference system and interacting Green's function |
 | $g_{n\mathbf k\sigma}(i\tau)$ | Imaginary-time Green's function of a KS state, as in Eq. {eq}`rpa-green-band` |
@@ -143,11 +145,11 @@ $\langle ab|\hat v|ba\rangle=(ab|ba)$, respectively.
 
 | Symbol | Definition |
 | :--- | :--- |
+| $N_{\rm target}$, $N_{\rm band}$ | Numbers of target and intermediate bands at each wave vector in the GW calculation |
 | $\Sigma^{\rm x}$, $\Sigma^{\rm c}$ | Exchange and correlation parts of the GW self-energy |
 | $v_{\rm xc}$, $E^{\rm QP}$ | Diagonal matrix element of the mean-field exchange-correlation potential and quasiparticle energy |
-| $E_F$ | Mean-field Fermi energy |
-| $\Delta\Sigma(E)$ | Difference between the real part of the diagonal self-energy at $E-E_F$ and $v_{\rm xc}$ |
-| $Z$ | Quasiparticle renormalization factor in the linearized GW equation |
+| $\Delta\Sigma(E)$ | Energy-dependent correction $\Sigma^{\rm x}+\operatorname{Re}\Sigma^{\rm c}(E-\mu+i0^+)-v_{\rm xc}$ |
+| $Z$ | Renormalization factor $[1-\Delta\Sigma'(\epsilon)]^{-1}$ in the linearized quasiparticle equation |
 | $z_\ell$, $f_\ell$ | Imaginary-frequency node $i\omega_\ell$ and sample $f(z_\ell)$ of the function to be continued |
 | $s_r$, $w_r$ | Support point and weight in a barycentric rational function |
 | $R(z)$, $R'(z)$ | Rational approximation to the continued function and its derivative |
