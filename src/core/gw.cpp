@@ -11,12 +11,15 @@
 #include <functional>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
+#include <valarray>
 #include <vector>
 
 #include "../io/fs.h"
@@ -1833,9 +1836,13 @@ void G0W0::build_spacetime(
     }
 
     ap_n_map<std::map<Vector3_Order<int>, Matz>> Wc_R;
+    // Sample one packed block in debug logs without extending its lifetime.
+    const bool trace_wc = global::should_output(LIBRPA_VERBOSE_DEBUG);
+    std::optional<std::tuple<atom_t, atom_t, Vector3_Order<int>>> tracked_key;
+    std::weak_ptr<std::valarray<cplxdb>> tracked_block;
     // Check the actual LibRI state: a timer alone cannot identify the owner.
     const auto log_wc_state = [&]() {
-        if (global::should_output(LIBRPA_VERBOSE_DEBUG))
+        if (trace_wc)
             ofs_myid << "LibRI Wc active (real, complex): " << int(gw_libri.flag_finish.Ws)
                      << ' ' << int(gw_libri_cplx.flag_finish.Ws) << '\n';
     };
@@ -1848,6 +1855,8 @@ void G0W0::build_spacetime(
         if (use_atom_pair_Wc)
         {
             profiler.start("g0w0_build_spacetime_ct_ft_wc", "Transform Wc (q,t) -> (R,t)");
+            if (tracked_key)
+                ofs_myid << "Wc R block alive before unfold: " << int(!tracked_block.expired()) << '\n';
             // Ranks without local pairs still participate in unfold and Fourier collectives.
             auto Wc_q = std::move(Wc_tau_q[tau]);
             Wc_tau_q.erase(tau);
@@ -1873,6 +1882,15 @@ void G0W0::build_spacetime(
                     for (auto &[R, block] : cells)
                     {
                         if (is_effectively_zero_matrix(block)) continue;
+                        if (trace_wc && (!tracked_key || *tracked_key == std::tie(I, J, R)))
+                        {
+                            if (tracked_key)
+                                ofs_myid << "Wc R block reused: "
+                                         << int(tracked_block.lock() == block.sptr()) << '\n';
+                            else
+                                tracked_key.emplace(I, J, R);
+                            tracked_block = block.sptr();
+                        }
                         const auto key = std::make_pair(as_int(J), std::array<int, 3>{R.x, R.y, R.z});
                         if (use_complex_tensor)
                             tau_Wc_libri_cplx[tau][as_int(I)][key] =

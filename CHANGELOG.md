@@ -104,12 +104,9 @@
 
 ### Fixed
 
-- Fixed the off-diagonal screened interaction supplied to LibRI in shrink GW
-  on shifted q meshes. At an even-grid boundary, wrapping the negative cell
-  before conjugation could overwrite a correct block with the wrong phase.
-  In a two-cell example at fractional q = 1/4 and 3/4, `6b665aa1` supplied
-  +1 instead of −1 (absolute error 2). The affected
-  release range and impact on material QP energies are unknown.
+- Fixed Wc cleanup in spinor GW. After both time signs and all spinor
+  channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
+  received Wc.
 
 - Wc transforms now reject duplicate or nonfinite time nodes before reusing
   frequency buffers. Repeated times could cause a read from freed storage.

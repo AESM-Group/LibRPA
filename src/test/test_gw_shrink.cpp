@@ -10,6 +10,7 @@
 #include "../core/gw.h"
 #include "../io/global_io.h"
 #include "../io/output_matrix.h"
+#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "fft_test_log.h"
 #include "mpi_test_config.h"
@@ -101,7 +102,7 @@ void check_sigma(const std::string &dir, const PeriodicBoundaryData &pbc, const 
     }
 }
 
-void test_shrink()
+void test_shrink(bool reduced)
 {
     const auto &comm = global::mpi_comm_global_h;
     BlacsCtxtHandler blacs(comm.comm);
@@ -109,8 +110,11 @@ void test_shrink()
     blacs.set_square_grid();
     PeriodicBoundaryData pbc;
     pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+    // Synthetic packing check: we supply Wc directly at q = 1/4 and 3/4.
+    // Physical transfers k-k' for these two SCF points would be 0 and 1/2.
     pbc.set_irreducible_kgrids_kvec(2, 1, 1, {PI / 2, 0, 0, 3 * PI / 2, 0, 0},
                                     {{{0.25, 0, 0}}, {{0.75, 0, 0}}});
+    if (reduced) pbc.set_kq_mapping({0, 0}); // restore the conjugate partner by time reversal
     AtomicBasis basis(std::vector<std::size_t>{1, 1});
     AtomicBasis expanded(std::vector<std::size_t>{2, 2});
     MeanField mf(1, 2, 2, 2, 2);
@@ -147,7 +151,8 @@ void test_shrink()
     std::map<Vector3_Order<double>, ComplexMatrix> unfold;
     const auto local = dispatch_upper_triangular_tasks(2, blacs.myid, blacs.nprows, blacs.npcols,
                                                        blacs.myprow, blacs.mypcol);
-    for (const auto &q : pbc.klist_full)
+    bool owns_off_diagonal = false;
+    for (const auto &q : pbc.klist_coul)
     {
         auto &u = unfold[q];
         u.create(2, 4);
@@ -158,7 +163,11 @@ void test_shrink()
             {
                 auto &tile = pairs[grids.get_freq_nodes()[f]][i][j][q] = Matz(1, 1, MAJOR::ROW);
                 // The two-point test cosine transform is twice the identity.
-                if (i != j) tile(0, 0) = cplxdb(0., (q.x < 0.5 ? 0.5 : -0.5) * (f + 1));
+                if (i != j)
+                {
+                    owns_off_diagonal = true;
+                    tile(0, 0) = cplxdb(0., (q.x < 0.5 ? 0.5 : -0.5) * (f + 1));
+                }
             }
     }
     int empty = pairs.empty();
@@ -171,9 +180,10 @@ void test_shrink()
     G0W0 gw(mf, basis, pbc, symmetry, grids, ctx, ctx, desc, desc, false, false);
     gw.output_sigc_mat_rt = true;
     gw.output_dir = "test_gw_shrink_" + std::to_string(make_rspace_run_id(comm.comm));
-    if (comm.is_root() && !fs::create_directory(gw.output_dir))
-        throw std::runtime_error("Cannot reserve shrink test directory");
-    comm.barrier();
+    collective_all_stage(comm, "Create shrink test directory", [&] {
+        if (comm.is_root() && !fs::create_directory(gw.output_dir))
+            throw std::runtime_error("Cannot reserve shrink test directory");
+    });
     std::map<double, std::map<Vector3_Order<double>, Matz>> dense;
     FFTTestLog log;
     global::set_output_level(LIBRPA_VERBOSE_DEBUG);
@@ -182,9 +192,16 @@ void test_shrink()
 #ifdef LIBRPA_VERBOSE
     check_order(log.str(), grids.get_n_grids());
 #endif
+    collective_all_stage(comm, "Check shrink Wc storage", [&] {
+        if (!owns_off_diagonal) return;
+        log.require(reduced ? "Wc R block alive before unfold: 1" : "Wc R block alive before unfold: 0");
+        log.require(reduced ? "Wc R block reused: 1" : "Wc R block reused: 0");
+    });
     check_sigma(gw.output_dir, pbc, mf, grids, comm);
     comm.barrier();
-    if (comm.is_root()) fs::remove_all(gw.output_dir);
+    collective_all_stage(comm, "Remove shrink test directory", [&] {
+        if (comm.is_root()) fs::remove_all(gw.output_dir);
+    });
 }
 }
 
@@ -194,7 +211,8 @@ int main(int argc, char **argv)
     MPI_Init_thread(&argc, &argv, LIBRPA_MPI_THREAD_LEVEL, &provided);
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io(false, "stdout", false);
-    test_shrink();
+    test_shrink(false);
+    test_shrink(true);
     global::finalize_global_io();
     global::finalize_global_mpi();
     MPI_Finalize();
