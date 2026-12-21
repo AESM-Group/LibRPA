@@ -5,6 +5,8 @@
 #include "../utils/error.h"
 #include "../utils/profiler.h"
 #include "../io/global_io.h"
+#include "../core/coulmat.h"
+#include "../mpi/collective_stage.h"
 #include "../math/rsh.h"
 #include "../math/symmetry.h"
 #include "dataset_helper.h"
@@ -265,9 +267,9 @@ bool resolve_use_symmetry_exx(const LibrpaOptions &opts, const PeriodicBoundaryD
     return false;
 }
 
-void initialize_ds_exx(Dataset &ds, const LibrpaOptions &opts)
+std::unique_ptr<Exx> create_ds_exx(Dataset &ds, const LibrpaOptions &opts)
 {
-    global::profiler.start("initialize_ds_exx");
+    global::ScopedTimer timer("initialize_ds_exx");
     const bool use_symmetry = resolve_use_symmetry_exx(opts, ds.pbc);
     if (use_symmetry)
     {
@@ -277,18 +279,41 @@ void initialize_ds_exx(Dataset &ds, const LibrpaOptions &opts)
     const bool is_eigvec_k_distributed = opts.use_kpara_scf_eigvec == LIBRPA_SWITCH_ON;
     const ArrayDesc &desc_scf_wfc =
         ds.eigvecs_kpara_2d_ready() ? ds.desc_wfc_kb : ds.desc_wfc_kb_full;
-    ds.p_exx = std::make_unique<librpa_int::Exx>(ds.mf, ds.basis_wfc, ds.pbc, ds.symmetry_context,
-                                                 ds.scfk_blacs_ctxt, ds.bandk_blacs_ctxt,
-                                                 desc_scf_wfc, ds.desc_band_wfc_kb,
-                                                 is_eigvec_k_distributed,
-                                                 use_symmetry);
-    ds.p_exx->libri_threshold_C = opts.libri_exx_threshold_C;
-    ds.p_exx->libri_threshold_D = opts.libri_exx_threshold_D;
-    ds.p_exx->libri_threshold_V = opts.libri_exx_threshold_V;
-    ds.p_exx->output_dir = opts.output_dir;
-    ds.p_exx->output_exx_mat_k = opts.output_exx_mat_k == LIBRPA_SWITCH_ON;
-    ds.p_exx->output_exx_mat_r = opts.output_exx_mat_r == LIBRPA_SWITCH_ON;
-    global::profiler.stop("initialize_ds_exx");
+    auto exx = std::make_unique<Exx>(ds.mf, ds.basis_wfc, ds.pbc, ds.symmetry_context,
+                                     ds.scfk_blacs_ctxt, ds.bandk_blacs_ctxt, desc_scf_wfc,
+                                     ds.desc_band_wfc_kb, is_eigvec_k_distributed, use_symmetry);
+    exx->libri_threshold_C = opts.libri_exx_threshold_C;
+    exx->libri_threshold_D = opts.libri_exx_threshold_D;
+    exx->libri_threshold_V = opts.libri_exx_threshold_V;
+    exx->output_dir = opts.output_dir;
+    exx->output_exx_mat_k = opts.output_exx_mat_k == LIBRPA_SWITCH_ON;
+    exx->output_exx_mat_r = opts.output_exx_mat_r == LIBRPA_SWITCH_ON;
+    return exx;
+}
+
+void build_ds_exx(Dataset &ds, const LibrpaOptions &opts, LibrpaParallelRouting routing,
+                  const char *work_timer)
+{
+    // A non-null p_exx tells both the lazy getters and G0W0 that EXX is ready.
+    ds.p_exx.reset();
+    auto exx = create_ds_exx(ds, opts);
+    const bool shrink = opts.use_shrink_abfs == LIBRPA_SWITCH_ON;
+    const auto &basis = shrink ? ds.basis_aux_shrink : ds.basis_aux;
+    const auto &cs = shrink ? ds.cs_data_shrink : ds.cs_data;
+    const auto &coul = opts.use_fullcoul_exx ? ds.vq : ds.vq_cut;
+    bool replicated = false;
+    atpair_R_mat_t VR;
+    {
+        global::ScopedTimer timer("ft_vq_cut", "Fourier transform truncated Coulomb");
+        collective_all_stage(ds.comm_h, "EXX Coulomb Fourier transform", [&]() {
+            VR = FT_Vq(ds.comm_h, basis, ds.symmetry_context, coul, ds.pbc, true,
+                       opts.use_symmetry_exx == LIBRPA_SWITCH_ON, &replicated);
+        });
+    }
+
+    global::ScopedTimer timer(work_timer);
+    exx->build(routing, basis, cs, VR, replicated);
+    ds.p_exx = std::move(exx);
 }
 
 std::unique_ptr<librpa_int::Chi0> create_ds_chi0(Dataset &ds, const LibrpaOptions &opts,

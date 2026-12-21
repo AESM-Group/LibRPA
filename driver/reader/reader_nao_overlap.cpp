@@ -1,4 +1,6 @@
 #include "reader_nao_overlap.h"
+#include "../../src/math/spatial_fft.h"
+#include "../../src/utils/profiler.h"
 
 #include <cmath>
 #include <complex>
@@ -379,6 +381,33 @@ std::vector<librpa_int::ComplexMatrix> fourier_nao_overlap(
     constexpr double two_pi = 6.283185307179586476925286766559;
     std::vector<librpa_int::ComplexMatrix> result;
     result.reserve(kfrac_list.size());
+    using librpa_int::SpatialFFT;
+    if (kfrac_list.size() > 1 && overlap.blocks.size() > 1)
+    {
+        if (const std::optional<std::array<int, 3>> period = SpatialFFT::mesh_period(kfrac_list))
+        {
+            std::vector<librpa_int::Vector3_Order<int>> cells;
+            std::vector<const std::complex<double>*> src;
+            std::vector<std::complex<double>*> dst;
+            for (const std::pair<const librpa_int::Vector3_Order<int>, librpa_int::ComplexMatrix>& entry : overlap.blocks)
+            {
+                const librpa_int::Vector3_Order<int>& r = entry.first;
+                const librpa_int::ComplexMatrix& sr = entry.second;
+                if (sr.nr != overlap.dimension || sr.nc != overlap.dimension)
+                    throw std::invalid_argument("NAO overlap R block has inconsistent dimensions");
+                cells.push_back(r);
+                src.push_back(sr.c);
+            }
+            for (std::size_t i = 0; i < kfrac_list.size(); ++i)
+                dst.push_back(result.emplace_back(overlap.dimension, overlap.dimension).c);
+            librpa_int::global::profiler.start("nao_overlap_fourier_fft");
+            SpatialFFT fft(SpatialFFT::Kind::complex_r_to_q, *period,
+                           librpa_int::Matrix3::IDENTITY, kfrac_list);
+            fft.r_to_q(cells, src, dst, result.front().size, 1.);
+            librpa_int::global::profiler.stop("nao_overlap_fourier_fft");
+            return result;
+        }
+    }
     for (const auto& k : kfrac_list)
     {
         if (!std::isfinite(k.x) || !std::isfinite(k.y) || !std::isfinite(k.z))

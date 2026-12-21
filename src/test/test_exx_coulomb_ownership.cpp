@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -15,6 +16,7 @@
 #include "../io/output_matrix.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
+#include "fft_projection_test.h"
 
 using namespace librpa_int;
 
@@ -103,8 +105,25 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         comm.nprocs == 2 ? KPointBlacsProcessShape{2, 1} : KPointBlacsProcessShape{1, comm.nprocs};
     KPointBlacsParallelContext kctx(shape, comm.comm, 2);
     auto desc = kctx.create_array_desc(1, 1, 1, 1);
-    // The band wave-function descriptor is unused by this fixture but must
-    // still refer to a live object; the last flag enables the symmetry context.
+    auto local_wfc = mf.get_eigenvectors();
+    if (qstar && comm.nprocs == 4)
+    {
+        for (int spin = 0; spin != mf.get_n_spins(); ++spin)
+            for (int spinor = 0; spinor != n_spinor; ++spinor)
+                for (int ik = 0; ik != mf.get_n_kpoints(); ++ik)
+                {
+                    const ComplexMatrix &full =
+                        mf.get_eigenvectors().at(spin).at(spinor).at(ik);
+                    ComplexMatrix local(desc.n_loc(), desc.m_loc(), false);
+                    for (int jloc = 0; jloc != desc.n_loc(); ++jloc)
+                        for (int iloc = 0; iloc != desc.m_loc(); ++iloc)
+                            local(jloc, iloc) =
+                                full(desc.indx_l2g_c(jloc), desc.indx_l2g_r(iloc));
+                    local_wfc[spin][spinor][ik] = std::move(local);
+                }
+        mf.get_eigenvectors() = local_wfc;
+    }
+    // SCF and band projections share the k-point context and wave-function descriptor.
     Exx exx(mf, basis, pbc, ctx, kctx, kctx, desc, desc, qstar, true);
     exx.output_dir = "test_exx_output_" + std::to_string(comm.nprocs) + "_" +
                      std::to_string(qstar) + std::to_string(clear_sector) +
@@ -216,6 +235,87 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
             else
                 result = check_channel(find_channel(exx.exx_IJR, bra, ket), double{}, bra, ket);
         }
+    if (qstar && !clear_sector && !inversion && (n_spinor == 1 || n_spinor == 2) &&
+        comm.nprocs == 4)
+    {
+        const std::vector<Vector3_Order<int>> boundary_rs{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+        const std::map<atom_t, Vector3_Order<double>> positions{{0, {0, 0, 0}}};
+        const AtomPairBvKRemap<atom_t> boundary_remap(
+            positions, boundary_rs, {4, 1, 1}, Matrix3::IDENTITY);
+        assert(boundary_remap.at({0, 0}).at(boundary_rs.back()).size() == 2);
+
+        // The projection entry point takes the global communicator. Its
+        // k-local rotation uses the split communicator in kctx internally.
+        BlacsCtxtHandler blacs(comm.comm);
+        blacs.init();
+        blacs.set_square_grid();
+
+        auto check_boundary_projection = [&](auto &all_channels)
+        {
+            // Rebuild the local real-space blocks as a boundary-image fixture
+            // after the on-disk ownership check. R=2 has both +2 and -2 BvK
+            // images; the remap must average them before the k-local projection.
+            for (auto &spin : all_channels)
+                for (auto &bra : spin.second)
+                    for (auto &ket : bra.second)
+                        for (auto &I : ket.second)
+                            for (auto &J : I.second)
+                            {
+                                auto &Rmap = J.second;
+                                if (Rmap.empty()) continue;
+                                using Matrix = typename std::decay_t<decltype(Rmap)>::mapped_type;
+                                using Value = typename Matrix::type;
+                                const Matrix base = Rmap.begin()->second;
+                                Rmap.clear();
+                                for (const auto &r : boundary_rs)
+                                {
+                                    Matrix block = base.copy();
+                                    if constexpr (std::is_same_v<Value, double>)
+                                        block(0, 0) = 1.0 + 0.5 * r.x;
+                                    else
+                                        block(0, 0) = cplxdb(1.0 + 0.5 * r.x, 0.25 * r.x);
+                                    Rmap.emplace(r, std::move(block));
+                                }
+                            }
+
+            auto compare = [&](const Matz &fft, const Matz &direct)
+            {
+                assert(fft.nr() == direct.nr() && fft.nc() == direct.nc());
+                double local_error = 0.0, local_magnitude = 0.0;
+                for (int i = 0; i != fft.nr(); ++i)
+                    for (int j = 0; j != fft.nc(); ++j)
+                    {
+                        const double diff = std::abs(fft(i, j) - direct(i, j));
+                        // Report nonfinite values collectively, even on empty peers.
+                        local_error = std::isfinite(diff) ? std::max(local_error, diff)
+                                                         : std::numeric_limits<double>::infinity();
+                        local_magnitude = std::max(local_magnitude, std::abs(fft(i, j)));
+                    }
+                double global_error = 0.0, global_magnitude = 0.0;
+                MPI_Allreduce(&local_error, &global_error, 1, MPI_DOUBLE, MPI_MAX, comm.comm);
+                MPI_Allreduce(&local_magnitude, &global_magnitude, 1, MPI_DOUBLE, MPI_MAX,
+                              comm.comm);
+                assert(global_magnitude > 1e-12 && global_error < 1e-12);
+            };
+            check_shifted_projections("exx_projection_fft", exx.exx_KS,
+                [&](const auto &ks) {
+                    exx.build_KS_band_blacs(local_wfc, ks, boundary_remap, blacs);
+                }, compare);
+
+            mf.get_eigenvectors() = local_wfc;
+            const auto original_kfrac = pbc.kfrac_list;
+            check_shifted_projections("exx_projection_fft", exx.exx_KS,
+                [&](const auto &ks) {
+                    pbc.kfrac_list = ks;
+                    exx.build_KS_kgrid_blacs(blacs);
+                }, compare);
+            pbc.kfrac_list = original_kfrac;
+        };
+        if (n_spinor == 1)
+            check_boundary_projection(exx.exx_IJR);
+        else
+            check_boundary_projection(exx.exx_IJR_cplx);
+    }
     return result;
 }
 
@@ -236,7 +336,8 @@ int main(int argc, char** argv)
                       << " full_sector=" << full_sector << " reduced=" << reduced << std::endl;
         // Two-component mean field: the complex writer runs, checked channel by channel.
         const double spinor = exchange(false, false, false, 2);
-        failure = std::abs(spinor) < 1e-8 ||
+        const double spinor_klocal = exchange(true, false, false, 2);
+        failure = std::abs(spinor) < 1e-8 || std::abs(spinor_klocal) < 1e-8 ||
                   std::abs(direct) < 1e-8 || std::abs(identity - direct) > 1e-11 ||
                   std::abs(full_sector - direct) > 1e-11 || std::abs(reduced - direct) > 1e-11;
     }

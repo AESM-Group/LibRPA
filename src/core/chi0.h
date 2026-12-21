@@ -44,8 +44,8 @@ public:
 private:
     BandSelection band_selection_;
     bool is_mf_eigvec_k_distributed_;
-    std::size_t gf_save;
-    std::size_t gf_discard;
+    std::size_t gf_save = 0;
+    std::size_t gf_discard = 0;
     //! space-time Green's function in occupied space, [ispin][isoc1][isoc2][I][J][R][tau]
     /*!
      * @note: tau (index) less than zero correspond to occupied GF,
@@ -85,11 +85,8 @@ private:
                                  std::map<Vector3_Order<double>, ComplexMatrix> &sinvS,
                                  const BlacsCtxtHandler &blacs_ctxt_h, bool store_real_gamma);
 
-    // NOTE: the following three methods could be converted to static functions in chi0.cpp
-    void build_chi0_q_space_time_atom_pair_routing(const Cs_LRI &Cs,
-                                                   const std::vector<atpair_t> &atpairs_ABF);
-    void build_chi0_q_space_time_R_tau_routing(const Cs_LRI &Cs,
-                                               const std::vector<atpair_t> &atpairs_ABF);
+    void build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &Cs,
+                                 const std::vector<atpair_t> &pairs);
     template <typename Tdata>
     void build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                                                const std::vector<atpair_t> &atpairs_ABF,
@@ -136,6 +133,12 @@ public:
     double libri_threshold_G;
     int n_bands_exclude = 0;
     double gf_threshold;
+    //! Saved and discarded local atom-pair blocks in the most recent space-time build.
+    std::pair<std::size_t, std::size_t> gf_block_counts() const noexcept
+    {
+        return {gf_save, gf_discard};
+    }
+
     int libri_collect_s0_chunk;
     long long libri_collect_max_bytes;
 

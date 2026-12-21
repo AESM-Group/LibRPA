@@ -2,7 +2,6 @@
 #include "librpa_compute.h"
 
 // Internal headers
-#include "../core/coulmat.h"
 #include "../io/fs.h"
 #include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
@@ -114,8 +113,6 @@ void collect_exx_diag_to_callers(const std::map<int, std::map<int, std::map<int,
 void librpa_build_exx(LibrpaHandler* h, const LibrpaOptions *p_opts)
 {
     using namespace librpa_int;
-    using librpa_int::global::profiler;
-    using librpa_int::global::lib_printf;
 
     auto pds = librpa_int::api::get_dataset_instance(h);
     const auto &opts = *p_opts;
@@ -123,7 +120,7 @@ void librpa_build_exx(LibrpaHandler* h, const LibrpaOptions *p_opts)
     pds->is_band_calc_done = false;
     initialize_ds_global_ddla(*pds, opts);
 
-    profiler.start("api_build_exx");
+    global::ScopedTimer timer("api_build_exx");
 
     // Decide actual routing
     LibrpaParallelRouting routing = opts.parallel_routing;
@@ -146,26 +143,8 @@ void librpa_build_exx(LibrpaHandler* h, const LibrpaOptions *p_opts)
     // Redistribute 2D Coulomb matrices to atom-pair blocks if they are parsed
     pds->redistribute_coulomb_blacs2ap();
 
-    initialize_ds_exx(*pds, opts);
-    const bool use_shrink_abfs = opts.use_shrink_abfs == LIBRPA_SWITCH_ON;
-    const auto &basis_aux_exx = use_shrink_abfs ? pds->basis_aux_shrink : pds->basis_aux;
-    const auto &cs_data_exx = use_shrink_abfs ? pds->cs_data_shrink : pds->cs_data;
-    const auto &coul = opts.use_fullcoul_exx ? pds->vq : pds->vq_cut;
-    profiler.start("ft_vq_cut", "Fourier transform truncated Coulomb");
-    bool coul_mat_is_replicated = false;
-    const auto VR = librpa_int::FT_Vq(
-        pds->comm_h, basis_aux_exx, pds->symmetry_context, coul, pds->pbc, true,
-        opts.use_symmetry_exx == LIBRPA_SWITCH_ON, &coul_mat_is_replicated);
-    profiler.stop("ft_vq_cut");
-
-    profiler.start("exx_real_work");
-    pds->p_exx->build(routing, basis_aux_exx, cs_data_exx, VR, coul_mat_is_replicated);
-    // pds->p_exx->build_KS_kgrid_blacs(pds->blacs_h);
-    profiler.stop("exx_real_work");
-    // global::ofs_myid << pds->p_exx->exx_IJR << std::endl;
+    build_ds_exx(*pds, opts, routing, "exx_real_work");
     pds->comm_h.barrier();
-
-    profiler.stop("api_build_exx");
 }
 
 void librpa_get_exx_pot_kgrid(LibrpaHandler *h, const LibrpaOptions *p_opts, const int n_spins,

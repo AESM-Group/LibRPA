@@ -130,6 +130,22 @@ namespace global
 
 extern Profiler profiler;
 
+// Keep the profiling hierarchy balanced when a stage fails and the caller retries.
+class ScopedTimer
+{
+    const std::string name;
+
+public:
+    explicit ScopedTimer(const std::string &timer_name, const std::string &note = "")
+        : name(timer_name)
+    {
+        profiler.start(name, note);
+    }
+    ~ScopedTimer() { profiler.stop(name); }
+    ScopedTimer(const ScopedTimer &) = delete;
+    ScopedTimer &operator=(const ScopedTimer &) = delete;
+};
+
 }
 
 }

@@ -17,25 +17,28 @@ void collective_all_stage(const MpiCommHandler &comm, const std::string &label,
                           Function &&operation)
 {
     std::exception_ptr local_error;
-    int failed = 0, any_failed = 0;
+    std::string message;
     try
     {
         operation();
     }
     catch (const std::exception &error)
     {
-        failed = 1;
         local_error = std::current_exception();
-        global::lib_printf(LIBRPA_VERBOSE_CRITICAL, "%s failed: %s\n", label.c_str(), error.what());
+        message = error.what();
     }
     catch (...)
     {
-        failed = 1;
         local_error = std::current_exception();
+        message = "unknown exception";
     }
+    int failed = local_error ? 1 : 0;
+    int any_failed = 0;
     comm.allreduce(&failed, &any_failed, 1, MPI_MAX);
     if (any_failed)
     {
+        printf_comm_coll(comm, LIBRPA_VERBOSE_CRITICAL, local_error ? "%s failed on rank %d: %s\n" : "",
+                         label.c_str(), comm.myid, message.c_str());
         if (local_error) std::rethrow_exception(local_error);
         throw LIBRPA_RUNTIME_ERROR(label + " failed on another rank");
     }

@@ -38,6 +38,7 @@
 #endif
 #include "../utils/utils_mem.h"
 #include "symmetry_context.h"
+#include "bvk_fft.h"
 #include "atom.h"
 #include "atomic_basis.h"
 #include "chi0.h"
@@ -1610,7 +1611,8 @@ void G0W0::build_spacetime(
                 complete_hermitian_Wc_q_blocks(Wc_q);
                 profiler.stop("construct_Wc_freq_lower_half");
 
-                auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, Wc_q, tfg, pbc,
+                atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old Wc_R =
+                    FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
                                       pbc.Rlist, true, output_dir, restore_wc_symmetry);
                 if (output_wc_rf_atom_pair)
                     write_wc_rf_atom_blocks(Wc_R, pbc, output_dir, ifreq, freq);
@@ -1648,10 +1650,10 @@ void G0W0::build_spacetime(
             profiler.stop("construct_Wc_tau_lower_half");
 
             profiler.start("g0w0_build_spacetime_Rq_ft_wc", "Tranform Wc (q,t) -> (R,t)");
-            auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, Wc_q, tfg, pbc,
+            atom_mapping<std::map<Vector3_Order<int>, Matz>>::pair_t_old Wc_R =
+                FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
                                   pbc.Rlist, false, output_dir, restore_wc_symmetry);
             profiler.stop("g0w0_build_spacetime_Rq_ft_wc");
-            Wc_q.clear();
 
             profiler.start("g0w0_build_spacetime_prep_Wc_all", "Prepare LibRI Wc object");
             for (auto &[I, J_RWc] : Wc_R)
@@ -2722,6 +2724,9 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                     const RSigcMap *R_sigc;
                                 };
 
+                                const std::optional<std::array<int, 3>> mesh =
+                                    SpatialFFT::mesh_period(kfrac_target);
+                                std::optional<SpatialFFT> fft;
                                 std::vector<FourierSigcTask> fourier_tasks;
                                 for (const auto &[IJ, R_sigc]: it_sp_f->second)
                                 {
@@ -2732,6 +2737,17 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                         this->atbasis_wfc.get_atom_nb(static_cast<int>(I)));
                                     const int n_J = static_cast<int>(
                                         this->atbasis_wfc.get_atom_nb(static_cast<int>(J)));
+                                    if (mesh && n_target_kpoints > 1 && R_sigc.size() > 1)
+                                    {
+                                        if (!fft)
+                                            fft.emplace(SpatialFFT::Kind::complex_r_to_q, *mesh,
+                                                        Matrix3::IDENTITY, kfrac_target);
+                                        global::profiler.start("gw_projection_fft");
+                                        project_bvk_pair(*fft, bvk_remap, IJ, R_sigc, n_I, n_J,
+                                                         n_target_kpoints, sigc_I_Jik_mat[I]);
+                                        global::profiler.stop("gw_projection_fft");
+                                        continue;
+                                    }
                                     for (int ik = 0; ik != n_target_kpoints; ++ik)
                                         fourier_tasks.push_back({I, J, ik, n_I, n_J, &R_sigc});
                                 }
@@ -2739,7 +2755,7 @@ void G0W0::build_sigc_matrix_KS_blacs(const std::map<int, std::map<int, std::map
                                 std::vector<Matz> fourier_results(fourier_tasks.size());
                                 const auto n_fourier_tasks =
                                     static_cast<std::ptrdiff_t>(fourier_tasks.size());
-                                #pragma omp parallel for schedule(dynamic)
+                                #pragma omp parallel for schedule(dynamic) if (n_fourier_tasks > 1)
                                 for (std::ptrdiff_t itask = 0; itask < n_fourier_tasks; ++itask)
                                 {
                                     const auto &task = fourier_tasks[static_cast<std::size_t>(itask)];

@@ -1,15 +1,42 @@
 #pragma once
 #include <complex>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 #include <vector>
 #include <map>
 #include <utility>
+
+#include "../utils/profiler.h"
 
 #ifdef LIBRPA_DEBUG
 constexpr bool print_mat_equal = true;
 #else
 constexpr bool print_mat_equal = false;
 #endif
+
+template <class Run>
+void require_fft_path(const std::string &timer, Run &&run, bool expected = true)
+{
+    auto saved_profiler = std::move(librpa_int::global::profiler);
+    librpa_int::global::profiler = librpa_int::Profiler{};
+    std::string profile;
+    try
+    {
+        run();
+        profile = librpa_int::global::profiler.get_profile_string(LIBRPA_VERBOSE_DEBUG);
+    }
+    catch (...)
+    {
+        librpa_int::global::profiler = std::move(saved_profiler);
+        throw;
+    }
+    librpa_int::global::profiler = std::move(saved_profiler);
+    const bool found = profile.find(timer) != std::string::npos;
+    if (found != expected)
+        throw std::runtime_error((expected ? "Expected FFT path was not used: "
+                                           : "Unexpected FFT path was used: ") + timer);
+}
 
 template <typename T>
 inline bool fequal(const T &a, const T &b, const T &thres = 1e-14)

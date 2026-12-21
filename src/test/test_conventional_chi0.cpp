@@ -1,3 +1,5 @@
+#include <omp.h>
+
 #include <array>
 #include <cmath>
 #include <complex>
@@ -16,6 +18,7 @@
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
 namespace
@@ -50,7 +53,7 @@ struct Fixture
     LibrpaMethod method = LIBRPA_METHOD_AUTO;
     std::unique_ptr<Chi0> chi;
     std::vector<atpair_t> pairs;
-    std::map<Vector3_Order<double>, ComplexMatrix> no_shrink;
+    std::map<Vector3_Order<double>, ComplexMatrix> sinvS;
     std::vector<Coefficient> cs{{0, 0, 0, {0.2}},
                                 {0, 1, 1, {0.12, -0.17}},
                                 {1, 0, -1, {0.21, 0.13, -0.05, 0.18}},
@@ -142,7 +145,7 @@ struct Fixture
 
     void build()
     {
-        chi->build(routing, method, ds.cs_data, pairs, ds.basis_aux, no_shrink, ds.blacs_h);
+        chi->build(routing, method, ds.cs_data, pairs, ds.basis_aux, sinvS, ds.blacs_h);
     }
 
     ComplexMatrix oracle(double omega, const Vector3_Order<double> &q) const
@@ -261,7 +264,34 @@ void test_cs_inputs()
 
 // The conventional method on a minimax grid uses only its frequency nodes. With LibRI, the
 // space-time method on the same grid must agree within the time-to-frequency transform error.
-void test_minimax(int spins, int n_bands)
+void test_gf_block_counts(LibrpaParallelRouting routing)
+{
+    const int threads = omp_get_max_threads();
+    if (threads < 2) return;
+    auto counts = [routing]() {
+        Fixture f(1, routing, true);
+        f.ds.tfg.reset(6);
+        f.ds.tfg.generate_minimax(0.8, 3.0);
+        f.method = LIBRPA_METHOD_SPACE_TIME;
+        f.chi->gf_threshold = 1.e-4;
+        f.build();
+        const auto totals = f.chi->gf_block_counts();
+        const auto atoms = f.ds.basis_wfc.n_atoms;
+        // One spin, both signs of tau and every ordered atom pair at every R.
+        const auto expected = 2 * f.ds.tfg.get_time_nodes().size() * f.ds.pbc.Rlist.size()
+                              * atoms * atoms;
+        if (!totals.first || !totals.second || totals.first + totals.second != expected)
+            throw std::runtime_error("Incorrect saved/discarded Green's function block counts");
+        return totals;
+    };
+    omp_set_num_threads(1);
+    const auto serial = counts();
+    omp_set_num_threads(threads);
+    if (counts() != serial)
+        throw std::runtime_error("Green's function block counts depend on the thread count");
+}
+
+void test_minimax(int spins, int n_bands, bool immediate = false)
 {
     Fixture f(spins);
     f.chi->nbands_G = n_bands;
@@ -271,9 +301,27 @@ void test_minimax(int spins, int n_bands)
     f.build();
     f.compare();
 #ifdef LIBRPA_USE_LIBRI
-    const auto conventional = f.chi->take_chi0_q();
+    const Chi0QMap conventional = f.chi->take_chi0_q();
+    // Identity compression selects the immediate transform without changing
+    // the expected response. The two spins have different transition energies.
+    if (immediate)
+        for (const Vector3_Order<double> &q : f.chi->active_qpoints())
+        {
+            ComplexMatrix &u = f.sinvS[q];
+            u.create(3, 3);
+            u.set_as_identity_matrix();
+        }
     f.method = LIBRPA_METHOD_AUTO;
-    f.build();
+    {
+        FFTTestLog log;
+        f.build();
+        // Only the single-rank fixture guarantees ownership of every pair.
+        if (f.ds.comm_h.nprocs == 1)
+        {
+            log.check_fft(immediate ? "Immediate FFT chi0 R->q blocks: "
+                                    : "Delayed FFT chi0 R->q blocks: ");
+        }
+    }
     f.compare(2.e-5);
     for (double w : f.ds.tfg.get_freq_nodes())
         for (const auto &q : f.chi->active_qpoints())
@@ -393,10 +441,36 @@ int main(int argc, char **argv)
     global::init_global_io();
     test_response();
     test_cs_inputs();
+    test_gf_block_counts(LIBRPA_ROUTING_ATOMPAIR);
+    test_gf_block_counts(LIBRPA_ROUTING_RTAU);
+    // Both local routes use the spatial FFT before the minimax cosine transform.
+    for (const auto &[routing, spins] :
+         {std::pair{LIBRPA_ROUTING_ATOMPAIR, 1}, std::pair{LIBRPA_ROUTING_ATOMPAIR, 2},
+          std::pair{LIBRPA_ROUTING_RTAU, 1}, std::pair{LIBRPA_ROUTING_RTAU, 2}})
+    {
+        Fixture f(spins, routing, true);
+        f.ds.tfg.reset(16);
+        f.ds.tfg.generate_minimax(0.8, 3.0);
+        f.method = LIBRPA_METHOD_SPACE_TIME;
+        f.build();
+        const MpiCommHandler &comm = f.ds.comm_h;
+        const std::vector<Vector3_Order<double>> &qs = f.chi->active_qpoints();
+        const std::vector<Vector3_Order<double>> owned =
+            routing == LIBRPA_ROUTING_RTAU
+                ? dispatch_vector(qs, comm.myid, comm.nprocs, true) : qs;
+        if (!f.pairs.empty() && !owned.empty())
+            for (double w : f.ds.tfg.get_freq_nodes())
+                for (const Vector3_Order<double> &q : owned)
+                    if (!f.chi->get_chi0_q().at(w).count(q))
+                        throw std::runtime_error("Missing local chi0 q block");
+        f.compare(2.e-5);
+    }
     test_minimax(1, -1);
     test_minimax(2, -1);
     test_minimax(1, 2);
 #ifdef LIBRPA_USE_LIBRI
+    test_minimax(1, -1, true);
+    test_minimax(2, -1, true);
     test_energy(LIBRPA_ROUTING_LIBRI, true);
 #endif
     test_energy(LIBRPA_ROUTING_RTAU, false);

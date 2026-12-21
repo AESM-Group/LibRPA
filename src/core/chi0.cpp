@@ -21,6 +21,7 @@
 #include "../math/lapack_connector.h"
 #include "../math/matrix.h"
 #include "../math/scalapack_connector.h"
+#include "../math/spatial_fft.h"
 #include "../math/utils_matrix_mpi.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../mpi/base_blacs.h"
@@ -35,6 +36,7 @@
 #include "../utils/utils_mem.h"
 #include "symmetry_context.h"
 #include "atomic_basis.h"
+#include "meanfield_fft.h"
 #include "meanfield_mpi.h"
 #include "pbc.h"
 #include "ri.h"
@@ -1114,7 +1116,8 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                 }
                 omp_lock_t gf_lock;
                 omp_init_lock(&gf_lock);
-#pragma omp parallel for schedule(dynamic)
+                std::size_t saved = 0, discarded = 0;
+#pragma omp parallel for schedule(dynamic) reduction(+:saved,discarded)
                 for (int I = 0; I != natom; I++)
                 {
                     const auto I_num = atbasis_wfc[I];
@@ -1137,16 +1140,17 @@ void Chi0::build_gf_Rt(Vector3_Order<int> R, double tau)
                             omp_set_lock(&gf_lock);
                             gf_is_R_tau[is][isoc1][isoc2][I][J][R][tau] = std::move(tmp_green);
                             omp_unset_lock(&gf_lock);
-                            gf_save++;
+                            ++saved;
                         }
                         else
                         {
-                            gf_discard++;
+                            ++discarded;
                         }
                     }
                 }
                 omp_destroy_lock(&gf_lock);
-#pragma omp barrier
+                gf_save += saved;
+                gf_discard += discarded;
             }
         }
     }
@@ -1182,18 +1186,8 @@ void Chi0::build_chi0_q_space_time(const LibrpaParallelRouting routing,
             build_chi0_q_space_time_LibRI_routing<double>(Cs, atpairs_ABF, abf_shrink, sinvS,
                                                           blacs_ctxt_h, store_real_gamma);
     }
-    else if (routing == LIBRPA_ROUTING_RTAU)
-    {
-        // if (para_mpi.is_master())
-        //     cout << "R_tau_routing" << endl;
-        build_chi0_q_space_time_R_tau_routing(Cs, atpairs_ABF);
-    }
     else
-    {
-        // if (para_mpi.is_master())
-        //     cout << "atom_pair_routing" << endl;
-        build_chi0_q_space_time_atom_pair_routing(Cs, atpairs_ABF);
-    }
+        build_chi0_q_space_time(routing, Cs, atpairs_ABF);
 }
 
 #ifdef LIBRPA_USE_LIBRI
@@ -1242,6 +1236,7 @@ static void build_gf_Rt_libri_serial(
         && !restore_symmetry_kstars_from_full_grid
         && can_restore_symmetry_kstar_meanfield(
             symmetry_context, wfc_layouts, mf, kfrac_list, atom_nw);
+    std::map<Vector3_Order<int>, ComplexMatrix> gf_cplx_R;
     if (restore_symmetry_kstars || restore_symmetry_kstars_from_full_grid)
     {
         auto member_kfrac_targets = restore_symmetry_kstars_from_full_grid
@@ -1288,47 +1283,63 @@ static void build_gf_Rt_libri_serial(
             }
         }
         if (restore_symmetry_kstars || restore_symmetry_kstars_from_full_grid)
+            gf_cplx_R = std::move(restore_gf(Rs_this).at(tau));
+    }
+
+    // Fractional band selections require the per-band weights below.
+    if (gf_cplx_R.empty() && band_selection.empty() && tau != 0 &&
+        (!use_soc || nspins * mf.get_n_spinor() == 2))
+    {
+        const std::vector<Vector3_Order<int>> cells =
+            batch_mean_field_cells(map_R_IJs, kfrac_list, naos);
+        if (!cells.empty())
         {
-            const auto gf_cplx_R = restore_gf(Rs_this).at(tau);
-
-            for (const auto &R_IJs : map_R_IJs)
-            {
-                const auto &R = R_IJs.first;
-                const auto IJs = R_IJs.second;
-                const std::array<int,3> Ra{R.x,R.y,R.z};
-                const auto &gf_cplx = gf_cplx_R.at(R);
-                omp_lock_t gf_lock;
-                omp_init_lock(&gf_lock);
-#pragma omp parallel for schedule(dynamic)
-                for (const auto &IJ : IJs)
-                {
-                    const auto &I = IJ.first;
-                    const auto &J = IJ.second;
-                    const auto nI = atbasis_wfc[I];
-                    const auto nJ = atbasis_wfc[J];
-                    auto ptr = std::make_shared<std::valarray<Tdata>>(nI * nJ);
-                    for (size_t i = 0; i != nI; i++)
-                    {
-                        size_t i_glo = atbasis_wfc.get_global_index(I, i);
-                        for (size_t j = 0; j != nJ; j++)
-                        {
-                            size_t j_glo = atbasis_wfc.get_global_index(J, j);
-                            if constexpr (std::is_same<Tdata, std::complex<double>>::value)
-                                (*ptr)[i*nJ+j] = gf_cplx(i_glo, j_glo);
-                            else
-                                (*ptr)[i*nJ+j] = gf_cplx(i_glo, j_glo).real();
-                        }
-                    }
-                    omp_set_lock(&gf_lock);
-                    gf_libri[I][{J, Ra}] = RI::Tensor<Tdata>({nI, nJ}, ptr);
-                    omp_unset_lock(&gf_lock);
-                }
-                omp_destroy_lock(&gf_lock);
-            }
-
-            global::profiler.stop("build_gf_Rt_libri_serial");
-            return;
+            std::map<double, std::map<Vector3_Order<int>, ComplexMatrix>> batch =
+                mf.get_gf_cplx_imagtimes_Rs(
+                    ispin, isoc1, isoc2, kfrac_list, {tau}, cells, band_mask);
+            gf_cplx_R = std::move(batch.at(tau));
         }
+    }
+    if (!gf_cplx_R.empty())
+    {
+        for (const std::pair<const Vector3_Order<int>, std::vector<atpair_t>> &R_IJs : map_R_IJs)
+        {
+            const Vector3_Order<int> &R = R_IJs.first;
+            const std::vector<atpair_t> IJs = R_IJs.second;
+            const std::array<int,3> Ra{R.x,R.y,R.z};
+            const ComplexMatrix &gf_cplx = gf_cplx_R.at(R);
+            omp_lock_t gf_lock;
+            omp_init_lock(&gf_lock);
+#pragma omp parallel for schedule(dynamic)
+            for (const atpair_t &IJ : IJs)
+            {
+                const atom_t &I = IJ.first;
+                const atom_t &J = IJ.second;
+                const std::size_t nI = atbasis_wfc[I];
+                const std::size_t nJ = atbasis_wfc[J];
+                std::shared_ptr<std::valarray<Tdata>> ptr =
+                    std::make_shared<std::valarray<Tdata>>(nI * nJ);
+                for (size_t i = 0; i != nI; i++)
+                {
+                    size_t i_glo = atbasis_wfc.get_global_index(I, i);
+                    for (size_t j = 0; j != nJ; j++)
+                    {
+                        size_t j_glo = atbasis_wfc.get_global_index(J, j);
+                        if constexpr (std::is_same<Tdata, std::complex<double>>::value)
+                            (*ptr)[i*nJ+j] = gf_cplx(i_glo, j_glo);
+                        else
+                            (*ptr)[i*nJ+j] = gf_cplx(i_glo, j_glo).real();
+                    }
+                }
+                omp_set_lock(&gf_lock);
+                gf_libri[I][{J, Ra}] = RI::Tensor<Tdata>({nI, nJ}, ptr);
+                omp_unset_lock(&gf_lock);
+            }
+            omp_destroy_lock(&gf_lock);
+        }
+
+        global::profiler.stop("build_gf_Rt_libri_serial");
+        return;
     }
 
     const auto &wg = mf.get_weight()[ispin];
@@ -1565,100 +1576,6 @@ static void build_gf_Rt_libri_kblacs_para(
     global::profiler.stop("build_gf_Rt_libri_kblacs_para");
 }
 
-// Perform both R-k Fourier transform and time-freq cosine transform of chi0
-// Only for LibRI routing
-template <typename Tdata>
-static void chi_libri_ft_ct(
-    const int &isp,
-    const int &nspins,
-    const int &it,
-    const TFGrids &tfg,
-    const AtomicBasis &atbasis_abf,
-    const Matrix3 &latvec,
-    const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<Tdata>>> &chi0s_IJR,
-    const vector<Vector3_Order<double>> &qlist, const vector<atpair_t> &atpairs_ABF,
-    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
-{
-    const bool use_soc = std::is_same<Tdata, std::complex<double>>::value;
-    const auto tau = tfg.get_time_nodes()[it];
-    // a simple vector container for OpenMP parallel
-    vector<pair<std::array<int, 4>, std::vector<std::array<int, 3>>>> ifreq_iq_mu_nu_to_Rs;
-    map<int, vector<pair<int, std::array<int, 3>>>> Mu_NuRs;
-    const int nfreq = as_int(tfg.get_n_grids());
-    const int nqpts = as_int(qlist.size());
-    for (int ifreq = 0; ifreq < nfreq; ++ifreq)
-    {
-        for (int iq = 0; iq < nqpts; iq++)
-        {
-            for (const auto &[Mu, Nu]: atpairs_ABF)
-            {
-                std::vector<std::array<int, 3>> Rs;
-                if (chi0s_IJR.count(Mu) == 0) continue;
-                const int Nu_i = as_int(Nu);
-                for (const auto &[JR, chi0s]: chi0s_IJR.at(Mu))
-                {
-                    if (JR.first == Nu_i)
-                    {
-                        Rs.push_back(JR.second);
-                    }
-                }
-                ifreq_iq_mu_nu_to_Rs.push_back({{ifreq, iq, as_int(Mu), as_int(Nu)}, Rs});
-            }
-        }
-    }
-
-    global::ofs_myid << "is: " << isp << " tau: " << tau << "  qifreq_atpair_all.size()" << ifreq_iq_mu_nu_to_Rs.size() << std::endl;
-    // ofs_myid << "qifreq_atpair_all: " << ifreq_iq_mu_nu_to_Rs << endl;
-    global::ofs_myid << "available chi0s_IJR: " << chi0s_IJR.size() << std::endl;
-    // ofs_myid << "Keys:" << endl;
-    // print_keys(ofs_myid, chi0s_IJR);
-    // ofs_myid << endl;
-#pragma omp parallel for schedule(dynamic)
-    for (const auto &index_Rs : ifreq_iq_mu_nu_to_Rs)
-    {
-        // ofs_myid << index_Rs.first << endl;
-        const auto &ifreq = index_Rs.first[0];
-        const auto &iq = index_Rs.first[1];
-        const auto &q = qlist[iq];
-        const auto &Mu = index_Rs.first[2];
-        const auto &Nu = index_Rs.first[3];
-        const auto &n_mu = atbasis_abf.get_atom_nb(Mu);
-        const auto &n_nu = atbasis_abf.get_atom_nb(Nu);
-        const double freq = tfg.get_freq_nodes()[ifreq];
-        const double trans = tfg.get_costrans_t2f()(ifreq, it);
-        // ofs_myid << "Locating chi" << endl;
-        const auto &chi = chi0_q[freq][q][static_cast<atom_t>(Mu)][static_cast<atom_t>(Nu)];
-        // ofs_myid << n_mu << " " << n_nu << endl;
-        ComplexMatrix cm_chi0(n_mu, n_nu);
-        for (const auto &R: index_Rs.second)
-        {
-            const auto &chi_tensor = chi0s_IJR.at(Mu).at({Nu, R});
-            Vector3_Order<int> Rint(R[0], R[1], R[2]);
-            // profiler.start("chi0_libri_routing_ft_ct_1");
-            // NOTE: ``if constexpr`` needs C++-17
-            if constexpr (std::is_same<Tdata, std::complex<double>>::value)
-            {
-                LapackConnector::copy(cm_chi0.size, chi_tensor.ptr(), 1,
-                                      reinterpret_cast<std::complex<double> *>(cm_chi0.c), 1);
-            }
-            else
-            {
-                LapackConnector::copy(cm_chi0.size, chi_tensor.ptr(), 1,
-                                      reinterpret_cast<double *>(cm_chi0.c), 2);
-            }
-            // profiler.stop("chi0_libri_routing_ft_ct_1");
-
-            const double arg = q * (Rint * latvec) * TWO_PI;
-            const complex<double> kphase = complex<double>(cos(arg), sin(arg));
-            if (use_soc)
-                LapackConnector::axpy(cm_chi0.size, (trans * kphase), cm_chi0.c, 1, chi.c, 1);
-            else
-                LapackConnector::axpy(cm_chi0.size, 2.0 / nspins * (trans * kphase), cm_chi0.c, 1,
-                                      chi.c, 1);
-        }
-    }
-}
-
 template <typename Tdata>
 static void chi_libri_ct_accumulate_R(
     const int &isp,
@@ -1720,168 +1637,63 @@ static void chi_libri_ct_accumulate_R(
     }
 }
 
+// A single transform serves both time slices and frequency slices. The
+// latter already include the spin weight from the cosine accumulation.
 template <typename Tdata>
-static void chi_libri_ft_Rq_from_freq_R(
-    const double freq,
-    const AtomicBasis &atbasis_abf,
-    const Matrix3 &latvec,
-    const Chi0CollectMap<Tdata> &chi0s_IJR,
-    const vector<Vector3_Order<double>> &qlist,
-    const vector<atpair_t> &atpairs_ABF,
-    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
+static void transform_chi0_pairs(
+    const AtomicBasis &basis, const PeriodicBoundaryData &pbc, Chi0CollectMap<Tdata> &input,
+    const vector<Vector3_Order<double>> &qs, const vector<atpair_t> &pairs,
+    map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &out,
+    double scale, bool last_use, bool immediate)
 {
-    struct FTTerm
+    for (const Vector3_Order<double> &q : qs) out.try_emplace(q);
+    if (pairs.empty() || qs.empty()) return;
+    constexpr SpatialFFT::Kind kind =
+        std::is_same_v<Tdata, double> ? SpatialFFT::Kind::real_r_to_q
+                                      : SpatialFFT::Kind::complex_r_to_q;
+    SpatialFFT fft(kind, pbc.period_array, pbc.latvec, qs);
+    std::size_t transformed = 0;
+    for (const atpair_t &pair : pairs)
     {
-        Vector3_Order<int> R;
-        const RI::Tensor<Tdata> *tensor;
-    };
-    struct FTTask
-    {
-        Vector3_Order<double> q;
-        int Mu;
-        int Nu;
-        std::vector<FTTerm> terms;
-        ComplexMatrix *out;
-    };
-
-    std::vector<FTTask> tasks;
-    for (const auto &q : qlist)
-    {
-        chi0_q[freq].try_emplace(q);
-        for (const auto &[Mu_atom, Nu_atom] : atpairs_ABF)
-        {
-            const int Mu = as_int(Mu_atom);
-            const int Nu = as_int(Nu_atom);
-            const auto it_Mu = chi0s_IJR.find(Mu);
-            if (it_Mu == chi0s_IJR.end()) continue;
-
-            FTTask task;
-            task.q = q;
-            task.Mu = Mu;
-            task.Nu = Nu;
-            for (const auto &[JR, chi_tensor] : it_Mu->second)
+        const atom_t i = pair.first;
+        const atom_t j = pair.second;
+        vector<Vector3_Order<int>> cells;
+        vector<const Tdata *> src;
+        typename std::map<int, std::map<Chi0BlockKey, RI::Tensor<Tdata>>>::iterator it =
+            input.find(as_int(i));
+        if (it != input.end())
+            for (const std::pair<const Chi0BlockKey, RI::Tensor<Tdata>> &entry : it->second)
             {
-                if (JR.first != Nu) continue;
-                task.terms.push_back({Vector3_Order<int>{JR.second[0], JR.second[1], JR.second[2]},
-                                      &chi_tensor});
-            }
-            if (task.terms.empty()) continue;
-
-            auto &chi = chi0_q[freq][q][Mu_atom][Nu_atom];
-            if (chi.size == 0)
-                chi.create(atbasis_abf[Mu_atom], atbasis_abf[Nu_atom]);
-            task.out = &chi;
-            tasks.push_back(std::move(task));
-        }
-    }
-
-    global::ofs_myid << "freq: " << freq
-                     << " delayed_ft_Rq_tasks.size() " << tasks.size() << std::endl;
-
-#pragma omp parallel for schedule(dynamic)
-    for (std::size_t itask = 0; itask < tasks.size(); ++itask)
-    {
-        const FTTask &task = tasks[itask];
-        const auto n_mu = atbasis_abf.get_atom_nb(task.Mu);
-        const auto n_nu = atbasis_abf.get_atom_nb(task.Nu);
-        ComplexMatrix cm_chi0(n_mu, n_nu);
-        for (const auto &term : task.terms)
-        {
-            if constexpr (std::is_same<Tdata, std::complex<double>>::value)
-            {
-                LapackConnector::copy(cm_chi0.size, term.tensor->ptr(), 1,
-                                      reinterpret_cast<std::complex<double> *>(cm_chi0.c), 1);
-            }
-            else
-            {
-                LapackConnector::copy(cm_chi0.size, term.tensor->ptr(), 1,
-                                      reinterpret_cast<double *>(cm_chi0.c), 2);
-            }
-
-            const complex<double> kphase = is_gamma_point(task.q)
-                ? complex<double>(1.0, 0.0)
-                : complex<double>(
-                      cos(task.q * (term.R * latvec) * TWO_PI),
-                      sin(task.q * (term.R * latvec) * TWO_PI));
-            LapackConnector::axpy(cm_chi0.size, kphase, cm_chi0.c, 1, task.out->c, 1);
-        }
-    }
-}
-
-template <typename Tdata>
-static void chi_libri_ft_Rq(
-    const int &isp, const int &nspins, const int &it, const TFGrids &tfg,
-    const AtomicBasis &atbasis_abf,
-    const Matrix3 &latvec,
-    const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<Tdata>>> &chi0s_IJR,
-    const vector<Vector3_Order<double>> &qlist, const vector<atpair_t> &atpairs_ABF,
-    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &chi0_q)
-{
-    const bool use_soc = std::is_same<Tdata, std::complex<double>>::value;
-    const auto tau = tfg.get_time_nodes()[it];
-    // a simple vector container for OpenMP parallel
-    vector<pair<std::array<int, 3>, std::vector<std::array<int, 3>>>> iq_mu_nu_to_Rs;
-    map<int, vector<pair<int, std::array<int, 3>>>> Mu_NuRs;
-
-    const int nqpts = as_int(qlist.size());
-    for (int iq = 0; iq < nqpts; iq++)
-    {
-        for (const auto &atpair : atpairs_ABF)
-        {
-            const auto &Mu = atpair.first;
-            const auto &Nu = atpair.second;
-            std::vector<std::array<int, 3>> Rs;
-            if (chi0s_IJR.count(Mu) == 0) continue;
-            const int Nu_i = as_int(Nu);
-            for (const auto &chi0s_JR : chi0s_IJR.at(Mu))
-            {
-                if (chi0s_JR.first.first == Nu_i)
+                const Chi0CollectKey &jr = entry.first;
+                const RI::Tensor<Tdata> &tensor = entry.second;
+                if (jr.first == as_int(j))
                 {
-                    Rs.push_back(chi0s_JR.first.second);
+                    cells.emplace_back(jr.second);
+                    src.push_back(tensor.ptr());
                 }
             }
-            iq_mu_nu_to_Rs.push_back({{iq, static_cast<int>(Mu), static_cast<int>(Nu)}, Rs});
-        }
-    }
-
-    global::ofs_myid << "is: " << isp << " tau: " << tau << " q_atpair_all.size()" << iq_mu_nu_to_Rs.size()
-         << std::endl;
-#pragma omp parallel for schedule(dynamic)
-    for (const auto &index_Rs : iq_mu_nu_to_Rs)
-    {
-        const auto &iq = index_Rs.first[0];
-        const auto &q = qlist[iq];
-        const auto &Mu = index_Rs.first[1];
-        const auto &Nu = index_Rs.first[2];
-        const auto &n_mu = atbasis_abf.get_atom_nb(Mu);
-        const auto &n_nu = atbasis_abf.get_atom_nb(Nu);
-        auto &chi = chi0_q[tau][q][Mu][Nu];
-        ComplexMatrix cm_chi0(n_mu, n_nu);
-        for (const auto &R : index_Rs.second)
+        // The immediate shrink expects explicit zero blocks for screened pairs.
+        if (cells.empty() && !immediate) continue;
+        vector<complex<double> *> dst;
+        for (const Vector3_Order<double> &q : qs)
         {
-            const auto &chi_tensor = chi0s_IJR.at(Mu).at({Nu, R});
-            Vector3_Order<int> Rint(R[0], R[1], R[2]);
-            // profiler.start("chi0_libri_routing_ft_ct_1");
-            if constexpr (std::is_same<Tdata, std::complex<double>>::value)
-            {
-                LapackConnector::copy(cm_chi0.size, chi_tensor.ptr(), 1,
-                                      reinterpret_cast<std::complex<double> *>(cm_chi0.c), 1);
-            }
-            else
-            {
-                LapackConnector::copy(cm_chi0.size, chi_tensor.ptr(), 1,
-                                      reinterpret_cast<double *>(cm_chi0.c), 2);
-            }
-            // profiler.stop("chi0_libri_routing_ft_ct_1");
-
-            const double arg = q * (Rint * latvec) * TWO_PI;
-            const complex<double> kphase = complex<double>(cos(arg), sin(arg));
-            if (use_soc)
-                LapackConnector::axpy(cm_chi0.size, kphase, cm_chi0.c, 1, chi.c, 1);
-            else
-                LapackConnector::axpy(cm_chi0.size, 2.0 / nspins * kphase, cm_chi0.c, 1, chi.c, 1);
+            ComplexMatrix &block = out[q][i][j];
+            if (!block.size) block.create(basis[i], basis[j]);
+            dst.push_back(block.c);
         }
+        if (cells.empty()) continue;
+
+        const std::size_t elements = basis[i] * basis[j];
+        fft.r_to_q(cells, src, dst, elements, scale);
+        ++transformed;
+        // The R tensors and complex q matrices have different owners. A
+        // split q distribution reads the same tensors for multiple owners.
+        if (last_use)
+            for (const Vector3_Order<int> &cell : cells)
+                it->second.erase({as_int(j), cell.to_array()});
     }
+    global::ofs_myid << (immediate ? "Immediate" : "Delayed")
+                     << " FFT chi0 R->q blocks: " << transformed << '\n';
 }
 
 static void chi_libri_ft_tw(
@@ -2665,19 +2477,10 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>
                     chi0_tau_q;
-                for (auto q : qlist)
-                {
-                    for (auto atpair : atpairs_ABF)
-                    {
-                        auto Mu = atpair.first;
-                        auto Nu = atpair.second;
-                        chi0_tau_q[tau][q][Mu][Nu].create(abf_Cs[Mu], abf_Cs[Nu]);
-                    }
-                }
                 profiler.start("chi0_libri_routing_ft_Rq");
-                chi_libri_ft_Rq<Tdata>(isp, mf.get_n_spins(), it, tfg, abf_Cs, pbc.latvec, 
-                                       chi0s_IJR, qlist,
-                                       atpairs_ABF, chi0_tau_q);
+                const double spin_weight = std::is_same_v<Tdata, double> ? 2.0 / mf.get_n_spins() : 1.0;
+                transform_chi0_pairs(abf_Cs, pbc, chi0s_IJR, qlist, atpairs_ABF,
+                                     chi0_tau_q[tau], spin_weight, true, true);
                 profiler.stop("chi0_libri_routing_ft_Rq");
                 chi0s_IJR.clear();
                 profiler.start("shrink_chi0_abfs", "Do shrink transformation");
@@ -2764,11 +2567,12 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             {
                 map<double, map<Vector3_Order<double>,
                                 atom_mapping<ComplexMatrix>::pair_t_old>> chi0_q_large;
+                transform_chi0_pairs(abf_Cs, pbc, it_freq_R->second, qlist_chi0, atpairs_chi0,
+                                     chi0_q_large[freq], 1.0, true, false);
+                it_freq_R->second.clear();
+                // Shrink expects explicit zero blocks even for missing R pairs.
                 create_chi0_q_blocks(
                     chi0_q_large, freq_one, qlist_chi0, atpairs_chi0, abf_Cs);
-                chi_libri_ft_Rq_from_freq_R<Tdata>(
-                    freq, abf_Cs, pbc.latvec, it_freq_R->second, qlist_chi0,
-                    atpairs_chi0, chi0_q_large);
                 profiler.start("shrink_chi0_abfs", "Do shrink transformation");
                 shrink_abfs_chi0(
                     chi0_q_large[freq], sinvS, qlist_chi0, abf_Cs, atbasis_abf, blacs_ctxt_h);
@@ -2788,9 +2592,8 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
                                      atom_mapping<ComplexMatrix>::pair_t_old>> chi0_q_partial;
                     create_chi0_q_blocks(
                         chi0_q_partial, freq_one, qlist_owner, atpairs_chi0, atbasis_abf);
-                    chi_libri_ft_Rq_from_freq_R<Tdata>(
-                        freq, atbasis_abf, pbc.latvec, it_freq_R->second, qlist_owner,
-                        atpairs_chi0, chi0_q_partial);
+                    transform_chi0_pairs(atbasis_abf, pbc, it_freq_R->second, qlist_owner,
+                                         atpairs_chi0, chi0_q_partial[freq], 1.0, false, false);
                     reduce_chi0_q_partial_to_q_owner(
                         chi0_q_partial, qlist_owner, atpairs_chi0, atbasis_abf,
                         q_owner, q_uhap_ctxt.comm_outer_h.comm, chi0_q_work);
@@ -2798,9 +2601,8 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
             }
             else
             {
-                chi_libri_ft_Rq_from_freq_R<Tdata>(
-                    freq, atbasis_abf, pbc.latvec, it_freq_R->second, qlist_chi0,
-                    atpairs_chi0, chi0_q_work);
+                transform_chi0_pairs(atbasis_abf, pbc, it_freq_R->second, qlist_chi0,
+                                     atpairs_chi0, chi0_q_work[freq], 1.0, true, false);
             }
             it_freq_R = chi0_freq_R.erase(it_freq_R);
             release_free_mem();
@@ -2831,248 +2633,108 @@ void Chi0::build_chi0_q_space_time_LibRI_routing(const Cs_LRI &Cs,
 #endif
 }
 
-void Chi0::build_chi0_q_space_time_R_tau_routing(const Cs_LRI &Cs,
-                                                 const vector<atpair_t> &atpairs_ABF)
+void Chi0::build_chi0_q_space_time(LibrpaParallelRouting routing, const Cs_LRI &Cs,
+                                   const vector<atpair_t> &pairs)
 {
-    using global::lib_printf;
-    using global::profiler;
-
     assert(!Cs.use_libri);
-    const auto &LRI_Cs = Cs.data_IJR;
+    const bool split_cells = routing == LIBRPA_ROUTING_RTAU;
+    const char *timer = split_cells ? "R_tau_routing" : "atom_pair_routing";
+    global::profiler.start(timer, split_cells ? "Loop over R-tau" : "Loop over atom pairs");
 
-    global::profiler.start("R_tau_routing", "Loop over R-tau");
-    // taus and Rs to compute on MPI task
-    // tend to calculate more Rs on one process
-    vector<pair<int, int>> itauiRs_local =
-        librpa_int::dispatcher(0, tfg.size(), 0, Rlist_gf.size(), comm_h.myid,
-                           comm_h.nprocs, true, false);
-    map<Vector3_Order<double>,int> qlist2myid;
-
-    const auto &qlist = this->active_qpoints();
-    auto loc_qlist = librpa_int::dispatch_vector(qlist , comm_h.myid, comm_h.nprocs, true);
-    for(int id=0;id!=comm_h.nprocs;id++)
-    {
-        auto id_qlist = librpa_int::dispatch_vector(qlist, id, comm_h.nprocs, true);
-        for(auto &id_q:id_qlist)
-            qlist2myid.insert(std::make_pair(id_q, id));
-    }
-
-    const int n_soc = mf.get_n_spinor();
-
-    map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> chi0_q_tmp;
-    for (auto freq : tfg.get_freq_nodes())
-        for (auto q : qlist)
-        {
-            for (auto atpair : atpairs_ABF)
-            {
-                auto Mu = atpair.first;
-                auto Nu = atpair.second;
-                chi0_q_tmp[freq][q][Mu][Nu].create(atbasis_abf[Mu], atbasis_abf[Nu]);
-            }
-        }
-
-    omp_lock_t chi0_lock;
-    omp_init_lock(&chi0_lock);
-    // double t_chi0_begin = omp_get_wtime();
-    // double t_chi0_tot = 0;
-#pragma omp parallel for schedule(dynamic)
-    for (std::size_t i = 0; i != itauiRs_local.size(); i++)
-    {
-        auto itau = itauiRs_local[i].first;
-        auto tau = tfg.get_time_nodes()[itau];
-        auto iR = itauiRs_local[i].second;
-        auto R = Rlist_gf[iR];
-        double t_Rtau_begin = omp_get_wtime();
-        for (auto atpair : atpairs_ABF)
-        {
-            atom_t Mu = atpair.first;
-            atom_t Nu = atpair.second;
-            for (int is = 0; is != mf.get_n_spins(); is++)
-            {
-                for (int isoc1 = 0; isoc1 != n_soc; isoc1++)
-                {
-                    for (int isoc2 = 0; isoc2 != n_soc; isoc2++)
-                    {
-                        // double chi0_ele_begin = omp_get_wtime();
-                        matrix chi0_tau;
-                        /* if (itau == 0) // debug first itau */
-                        chi0_tau = 2.0 / mf.get_n_spins() *
-                                   compute_chi0_s_munu_tau_R(LRI_Cs, is, isoc1, isoc2, Mu,
-                                                             Nu, tau, R);
-                        // print_matrix("", chi0_tau);
-                        /* else continue; // debug first itau */
-                        // double chi0_ele_t = omp_get_wtime() - chi0_ele_begin;
-                        omp_set_lock(&chi0_lock);
-                        for (auto q : qlist)
-                        {
-                            double arg = q * (R * pbc.latvec) * TWO_PI;
-                            const complex<double> kphase = complex<double>(cos(arg), sin(arg));
-                            const int nfreq = as_int(tfg.size());
-                            for (int ifreq = 0; ifreq != nfreq; ifreq++)
-                            {
-                                double freq = tfg.get_freq_nodes()[ifreq];
-                                double trans = tfg.get_costrans_t2f()(ifreq, itau);
-                                const complex<double> weight = trans * kphase;
-                                /* cout << weight << endl; */
-                                // if(freq==tfg.get_freq_nodes()[10] && tau ==
-                                // tfg.get_time_nodes()[10])
-                                //     cout <<"freq:  "<<freq<<"   Mu Nu:"<<Mu<<", "<<Nu<<";
-                                //     "<<complex<double>(cos(arg), sin(arg)) << " * " << trans <<"
-                                //     chi0_tau: "<<chi0_tau(0,0)<<"
-                                //     chi0_freq:"<<chi0_q_tmp[freq][q][Mu][Nu](0,0)<<endl;
-                                chi0_q_tmp[freq][q][Mu][Nu] += ComplexMatrix(chi0_tau) * weight;
-                            }
-                        }
-                        omp_unset_lock(&chi0_lock);
-                    }
-                }
-            }
-        }
-        double t_Rtau_end = omp_get_wtime();
-        double time_used = t_Rtau_end - t_Rtau_begin;
-        // t_chi0_tot += time_used;
-        lib_printf("CHI0 p_id: %3d, thread: %3d, R: ( %d,  %d,  %d ), tau: %f , TIME_USED: %f\n",
-                   comm_h.myid, omp_get_thread_num(), R.x, R.y, R.z, tau, time_used);
-    }
-
+    const std::vector<Vector3_Order<double>> &qs = active_qpoints();
     const int nfreq = as_int(tfg.size());
-    omp_destroy_lock(&chi0_lock);
-    // Reduce to MPI
-#pragma omp barrier
-    for (int ifreq = 0; ifreq < nfreq; ifreq++)
+    const int nspin = mf.get_n_spins(), nspinor = mf.get_n_spinor();
+    // Keep the original (tau,R) assignment. Missing cells on this rank
+    // contribute zero, and the q owner receives the same MPI sum as before.
+    vector<vector<Vector3_Order<int>>> local_cells(nfreq);
+    if (split_cells)
+        for (const std::pair<int, int> &task : dispatcher(0, nfreq, 0, Rlist_gf.size(), comm_h.myid,
+                                                          comm_h.nprocs, true, false))
+            local_cells[task.first].push_back(Rlist_gf[task.second]);
+
+    Chi0QMap partial;
+    Chi0QMap &out = split_cells ? partial : chi0_q;
+    create_chi0_q_blocks(out, tfg.get_freq_nodes(), qs, pairs, atbasis_abf);
+
+    const bool parallel_pairs = pairs.size() >= as_size(omp_get_max_threads());
+#pragma omp parallel if(parallel_pairs)
     {
-        double freq = tfg.get_freq_nodes()[ifreq];
-        for (auto q : qlist)
-        {
-            int id_contain_q = qlist2myid[q];
-            for (auto &[Mu, Nu]: atpairs_ABF)
-            {
-                ComplexMatrix tmp_chi0_recv(atbasis_abf[Mu], atbasis_abf[Nu]);
-                tmp_chi0_recv.zero_out();
-
-                comm_h.barrier();
-                /* cout << "nr/nc chi0_q_tmp: " << chi0_q_tmp[ifreq][iq][Mu][Nu].nr << ", "<< chi0_q_tmp[ifreq][iq][Mu][Nu].nc << endl; */
-                /* cout << "nr/nc chi0_q: " << chi0_q[ifreq][iq][Mu][Nu].nr << ", "<< chi0_q[ifreq][iq][Mu][Nu].nc << endl; */
-                librpa_int::reduce_ComplexMatrix(chi0_q_tmp[freq][q][Mu][Nu], tmp_chi0_recv, id_contain_q, comm_h.comm);
-                if(id_contain_q == comm_h.myid )
-                    chi0_q[freq][q][Mu][Nu]=std::move(tmp_chi0_recv);
-                /* if (librpa_int::comm_h_.myid==0 && Mu == 0 && Nu == 0 && ifreq == 0 && q == Vector3_Order<double>{0, 0, 0}) */
-                /* if (librpa_int::comm_h_.myid==0 && Mu == 0 && Nu == 0 && ifreq == 0 ) */
-                /* if (librpa_int::comm_h_.myid==0 && ifreq == 0 && q == Vector3_Order<double>{0, 0, 0}) */
-                /* { */
-                /*     cout <<  "freq: " << freq << ", q: " << q << endl; */
-                /*     lib_printf("Mu %zu Nu %zu\n", Mu, Nu); */
-                /*     print_complex_matrix("chi0_q ap, first freq first q",
-                 * chi0_q[freq][q][Mu][Nu]); */
-                /* } */
-                chi0_q_tmp[freq][q][Mu].erase(Nu);
-            }
-        }
-    }
-    global::profiler.stop("R_tau_routing");
-}
-
-void Chi0::build_chi0_q_space_time_atom_pair_routing(const Cs_LRI &Cs,
-                                                     const vector<atpair_t> &atpairs_ABF)
-{
-    using global::lib_printf;
-    using global::profiler;
-
-    profiler.start("atom_pair_routing", "Loop over atom pairs");
-    //auto tot_pair = dispatch_vector(atpairs_ABF, librpa_int::mpi_comm_global_h.myid, para_mpi.get_size(), false);
-    printf_comm_coll(comm_h, "Number of atom pairs on Proc %4d: %zu\n", comm_h.myid, atpairs_ABF.size());
-    comm_h.barrier();
-    omp_lock_t chi0_lock;
-    omp_init_lock(&chi0_lock);
-    double t_chi0_begin = omp_get_wtime();
-
-    assert(!Cs.use_libri);
-    const auto &LRI_Cs = Cs.data_IJR;
-
-    const auto &latvec = this->pbc.latvec;
-    const auto &qlist = this->active_qpoints();
-    const int nfreq = as_int(tfg.size());
-
-    const auto n_spinor = mf.get_n_spinor();
-
-#pragma omp parallel
-    {
+        SpatialFFT fft(SpatialFFT::Kind::real_r_to_q, pbc.period_array, pbc.latvec, qs);
 #pragma omp for schedule(dynamic)
-        for (size_t atom_pair = 0; atom_pair != atpairs_ABF.size(); atom_pair++)
+        for (std::size_t ip = 0; ip < pairs.size(); ++ip)
         {
-            auto Mu = atpairs_ABF[atom_pair].first;
-            auto Nu = atpairs_ABF[atom_pair].second;
-            // const size_t mu_num = atom_mu[Mu];
-            // const size_t nu_num = atom_mu[Nu];
-            double task_begin = omp_get_wtime();
-            map<double, map<Vector3_Order<double>, ComplexMatrix>> tmp_chi0_freq_k;
-            for (auto freq : tfg.get_freq_nodes())
-                for (auto q : qlist)
-                {
-                    tmp_chi0_freq_k[freq][q].create(atbasis_abf[Mu], atbasis_abf[Nu]);
-                }
-
-            for (int is = 0; is != mf.get_n_spins(); is++)
+            const atom_t i = pairs[ip].first;
+            const atom_t j = pairs[ip].second;
+            const int nr = as_int(atbasis_abf[i]), nc = as_int(atbasis_abf[j]);
+            vector<ComplexMatrix> modes(qs.size());
+            vector<complex<double> *> dst;
+            for (ComplexMatrix &block : modes)
             {
-                for (int isoc1 = 0; isoc1 != n_spinor; isoc1++)
+                block.create(nr, nc);
+                dst.push_back(block.c);
+            }
+            for (int it = 0; it < nfreq; ++it)
+            {
+                const std::vector<Vector3_Order<int>> &cells =
+                    split_cells ? local_cells[it] : Rlist_gf;
+                if (cells.empty()) continue;
+                const double tau = tfg.get_time_nodes()[it];
+                vector<matrix> field(cells.size());
+                vector<const double *> src(cells.size());
+                const auto build_cell = [&](std::size_t ir)
                 {
-                    for (int isoc2 = 0; isoc2 != n_spinor; isoc2++)
-                    {
-                        for (auto &R : Rlist_gf)
-                        {
-                            for (int it = 0; it != nfreq; it++)
-                            {
-                                double tau = tfg.get_time_nodes()[it];
-                                ComplexMatrix tmp_chi0_tau(
-                                    2.0 / mf.get_n_spins() *
-                                    ComplexMatrix(compute_chi0_s_munu_tau_R(
-                                        LRI_Cs, is, isoc1, isoc2, Mu, Nu, tau, R)));
-                                // print_complex_matrix("", tmp_chi0_tau);
-                                for (auto &q : qlist)
-                                {
-                                    const double arg = (q * (R * latvec)) * TWO_PI;
-                                    const complex<double> kphase =
-                                        complex<double>(cos(arg), sin(arg));
-                                    for (int ifreq = 0; ifreq != nfreq; ifreq++)
-                                    {
-                                        double freq = tfg.get_freq_nodes()[ifreq];
-                                        double trans = tfg.get_costrans_t2f()(ifreq, it);
-                                        const complex<double> weight = trans * kphase;
-                                        /* const complex<double> cos_weight_kpashe = kphase *
-                                         * tfg.get_costrans_t2f()[ifreq, it]; */
-                                        //  cout<<"  tmp_chi0  nr nc:
-                                        //  "<<tmp_chi0_freq_k[ifreq][ik_vec].nr<<"
-                                        //  "<<tmp_chi0_freq_k[ifreq][ik_vec].nc<<"    chi0_tau:
-                                        //  "<<tmp_chi0_tau.nr<<"  "<<tmp_chi0_tau.nr<<endl;
-                                        tmp_chi0_freq_k[freq][q] += tmp_chi0_tau * weight;
-                                    }
-                                }
-                            }
-                            // vector<matrix>
-                            // chi0_freq_tmp(tmp_cosine_tran(freq_grid.size(),chi0_tau_tmp));
-                        }
-                    }
+                    matrix &block = field[ir];
+                    block.create(nr, nc);
+                    for (int spin = 0; spin < nspin; ++spin)
+                        for (int a = 0; a < nspinor; ++a)
+                            for (int b = 0; b < nspinor; ++b)
+                                block += compute_chi0_s_munu_tau_R(
+                                    Cs.data_IJR, spin, a, b, i, j, tau, cells[ir]);
+                    src[ir] = block.c;
+                };
+                if (parallel_pairs)
+                {
+                    for (std::size_t ir = 0; ir < cells.size(); ++ir) build_cell(ir);
+                }
+                else
+                {
+#pragma omp parallel for schedule(dynamic)
+                    for (std::size_t ir = 0; ir < cells.size(); ++ir) build_cell(ir);
+                }
+                fft.r_to_q(cells, src, dst, std::size_t(nr) * nc, 2. / nspin);
+                // The minimax time grid still uses the cosine transform.
+                for (int iw = 0; iw < nfreq; ++iw)
+                {
+                    std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old> &by_q =
+                        out.at(tfg.get_freq_nodes()[iw]);
+                    const double weight = tfg.get_costrans_t2f()(iw, it);
+                    for (std::size_t k = 0; k < qs.size(); ++k)
+                        by_q.at(qs[k]).at(i).at(j) += modes[k] * weight;
                 }
             }
-            double task_end = omp_get_wtime();
-            double time_used = task_end - task_begin;
-            /* time_task_tot += time_used; */
-            omp_set_lock(&chi0_lock);
-            for (auto &freq : tfg.get_freq_nodes())
-            {
-                for (auto &q : qlist) chi0_q[freq][q][Mu][Nu] = std::move(tmp_chi0_freq_k[freq][q]);
-            }
-            double add_end = omp_get_wtime();
-            double add_time = add_end - task_end;
-            lib_printf("CHI0 p_id: %3d, thread: %3d, I: %zu, J: %zu, move time: %f  TIME_USED: %f\n", comm_h.myid, omp_get_thread_num(), Mu, Nu, add_time, time_used);
-            omp_unset_lock(&chi0_lock);
         }
     }
+    if (split_cells)
+    {
+        map<Vector3_Order<double>, int> owners;
+        for (int rank = 0; rank < comm_h.nprocs; ++rank)
+            for (const Vector3_Order<double> &q : dispatch_vector(qs, rank, comm_h.nprocs, true))
+                owners.emplace(q, rank);
+        for (double freq : tfg.get_freq_nodes())
+            for (const Vector3_Order<double> &q : qs)
+                for (const atpair_t &pair : pairs)
+                {
+                    const atom_t i = pair.first;
+                    const atom_t j = pair.second;
+                    const int owner = owners.at(q);
+                    ComplexMatrix received(atbasis_abf[i], atbasis_abf[j]);
+                    reduce_ComplexMatrix(partial.at(freq).at(q).at(i).at(j), received, owner, comm_h.comm);
+                    if (comm_h.myid == owner) chi0_q[freq][q][i][j] = std::move(received);
+                    partial.at(freq).at(q).at(i).erase(j);
+                }
+    }
     comm_h.barrier();
-    double t_chi0_end= omp_get_wtime();
-    global::profiler.stop("atom_pair_routing");
-    if(comm_h.is_root())
-        lib_printf("| total chi0 time: %f\n",t_chi0_end-t_chi0_begin);
+    global::profiler.stop(timer);
 }
 
 matrix Chi0::compute_chi0_s_munu_tau_R(const atpair_R_mat_t &Cs_IJR,
@@ -3886,32 +3548,5 @@ void Chi0::unfold_abfs_Wc_q(
 //     const Cs_LRI &, const Vector3_Order<int> &, const vector<atpair_t> &,
 //     const vector<Vector3_Order<double>> &, std::map<Vector3_Order<double>, ComplexMatrix> &);
 //
-// template void chi_libri_ft_ct<double>(
-//     const int &, const int &, const int &, const TFGrids &,
-//     const AtomicBasis &atbasis_abf, const Matrix3 &latvec,
-//     const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<double>>> &,
-//     const vector<Vector3_Order<double>> &, const vector<atpair_t> &,
-//     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &);
-//
-// template void chi_libri_ft_ct<std::complex<double>>(
-//     const int &, const int &, const int &, const TFGrids &,
-//     const AtomicBasis &atbasis_abf, const Matrix3 &latvec,
-//     const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<std::complex<double>>>> &,
-//     const vector<Vector3_Order<double>> &, const vector<atpair_t> &,
-//     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &);
-//
-// template void chi_libri_ft_Rq<double>(
-//     const int &, const int &, const int &, const TFGrids &,
-//     const AtomicBasis &atbasis_abf, const Matrix3 &latvec,
-//     const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<double>>> &,
-//     const vector<Vector3_Order<double>> &, const vector<atpair_t> &,
-//     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &);
-//
-// template void chi_libri_ft_Rq<std::complex<double>>(
-//     const int &, const int &, const int &, const TFGrids &,
-//     const AtomicBasis &atbasis_abf, const Matrix3 &latvec,
-//     const std::map<int, std::map<libri_types<int, int>::TAC, RI::Tensor<std::complex<double>>>> &,
-//     const vector<Vector3_Order<double>> &, const vector<atpair_t> &,
-//     map<double, map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>> &);
 
 }

@@ -1,15 +1,23 @@
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
+#include "librpa_compute.h"
+#include "librpa_input.h"
+#include "../api/instance_manager.h"
 #include "../core/coulmat.h"
 #include "../io/global_io.h"
 #include "../mpi/base_mpi.h"
 #include "../utils/constants.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
 
@@ -190,12 +198,14 @@ void test_vq_to_full_vr_inversion_matches_full_bz()
     bool full_result_replicated = true;
     const auto expected = FT_Vq(global::mpi_comm_global_h, basis_abf, no_symmetry, vq_full,
                                 pbc_full, false, false, &full_result_replicated);
+    FFTTestLog log;
     bool symmetry_result_replicated = false;
     const auto actual = FT_Vq(global::mpi_comm_global_h, basis_abf, symmetry_context, vq_symmetry,
                               pbc_symmetry, false, true, &symmetry_result_replicated);
 
     assert(!full_result_replicated);
     assert(symmetry_result_replicated);
+    log.check_fft("FFT Coulomb q->R blocks: ");
     assert_full_vr_matches_full(actual, expected);
 }
 
@@ -227,6 +237,217 @@ void test_vq_to_full_vr_antiunitary_matches_full_bz()
     assert_full_vr_matches_full(actual, expected);
 }
 
+void test_ordered_vq_with_time_reversal()
+{
+    // A non-square block crosses a transform tile. The Gamma block is
+    // screened out. R = -2 is its own inverse on this even grid.
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+    pbc.set_period(4, 1, 1);
+    std::reverse(pbc.Rlist.begin(), pbc.Rlist.end());
+    const Vector3_Order<double> q{0.25, 0, 0}, edge{0.5, 0, 0};
+    pbc.map_irk_ks = {{{0, 0, 0}, {{0, 0, 0}}}, {q, {-q, q}}, {edge, {edge}}};
+    AtomicBasis basis(std::vector<std::size_t>{5, 7});
+    atpair_k_cplx_mat_t vq;
+    std::shared_ptr<ComplexMatrix> v = std::make_shared<ComplexMatrix>(5, 7);
+    std::shared_ptr<ComplexMatrix> w = std::make_shared<ComplexMatrix>(5, 7);
+    for (int k = 0; k < 35; ++k)
+    {
+        v->c[k] = {0.2 * k, 1.0 - 0.3 * k};
+        w->c[k] = {2.0 + k, 0.0};
+    }
+    const MpiCommHandler &comm = global::mpi_comm_global_h;
+    // In the MPI test only the last rank owns this pair.
+    const bool owner = comm.myid == comm.nprocs - 1;
+    if (owner)
+    {
+        vq[0][1][q] = v;
+        vq[0][1][edge] = w;
+    }
+    std::function<atpair_R_mat_t(bool)> transform = [&](bool ordered) {
+        FFTTestLog log;
+        bool replicated = true;
+        atpair_R_mat_t vr = FT_Vq(comm, basis, {}, vq, pbc, ordered, false, &replicated);
+        log.check_fft("FFT Coulomb q->R blocks: ", owner);
+        assert(!replicated && vr.empty() == !owner);
+        return vr;
+    };
+    const atpair_R_mat_t unordered = transform(false);
+    assert(!unordered.count(1));
+    const atpair_R_mat_t vr = transform(true);
+    if (!owner) return;
+    assert_full_vr_matches_full(unordered, {{0, vr.at(0)}});
+    for (const Vector3_Order<int> &r : pbc.Rlist)
+    {
+        const cplxdb phase = std::polar(1., -TWO_PI * 0.25 * r.x);
+        for (int i = 0; i < 5; ++i)
+            for (int j = 0; j < 7; ++j)
+            {
+                const double e = (*w)(i, j).real() * std::cos(TWO_PI * 0.5 * r.x);
+                const cplxdb z = (*v)(i, j);
+                const matrix &ij = *vr.at(0).at(1).at(r);
+                const matrix &ji = *vr.at(1).at(0).at(r);
+                assert(std::abs(ij(i, j) - (2 * (z * phase).real() + e) / 4) < 1.e-12);
+                assert(std::abs(ji(j, i) - (2 * (std::conj(z) * phase).real() + e) / 4) < 1.e-12);
+            }
+    }
+    // An explicit reverse pair takes precedence over reconstruction.
+    vq[1][0][edge] = std::make_shared<ComplexMatrix>(7, 5);
+    (*vq[1][0][edge])(1, 0) = 12.;
+    const atpair_R_mat_t explicit_vr = transform(true);
+    for (const Vector3_Order<int> &r : pbc.Rlist)
+        assert(std::abs((*explicit_vr.at(1).at(0).at(r))(1, 0) -
+                        3. * std::cos(TWO_PI * 0.5 * r.x)) < 1.e-12);
+
+    // Removing or shifting a screened point must leave the FFT result unchanged.
+    pbc.map_irk_ks.erase({0, 0, 0});
+    assert_full_vr_matches_full(transform(true), explicit_vr);
+    const Vector3_Order<double> shifted{0.125, 0, 0};
+    pbc.map_irk_ks[shifted] = {shifted};
+    assert_full_vr_matches_full(transform(true), explicit_vr);
+
+    // For a shifted mode at the even boundary, -R and its periodic
+    // representative differ in phase. Check the missing reverse explicitly.
+    vq.clear();
+    vq[0][1][shifted] = v;
+    const atpair_R_mat_t off_grid = transform(true);
+    for (const Vector3_Order<int> &r : pbc.Rlist)
+    {
+        const cplxdb phase = std::polar(0.25, -TWO_PI * shifted.x * r.x);
+        const cplxdb z = (*v)(1, 2);
+        assert(std::abs((*off_grid.at(0).at(1).at(r))(1, 2) - (z * phase).real()) < 1.e-12);
+        assert(std::abs((*off_grid.at(1).at(0).at(r))(2, 1) - (std::conj(z) * phase).real()) < 1.e-12);
+    }
+}
+
+void test_malformed_symmetry_block_fails_collectively()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    if (comm.nprocs == 1) return;
+    const auto pbc = make_reduced_pbc();
+    auto symmetry = make_two_atom_inversion_context(pbc);
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+    atpair_k_cplx_mat_t vq;
+    const bool owner = comm.myid == comm.nprocs - 1;
+    if (owner) vq[0][1][pbc.klist.at(0)] = std::make_shared<ComplexMatrix>(2, 1);
+
+    std::string failure;
+    try
+    {
+        FT_Vq(comm, basis, symmetry, vq, pbc, true, true);
+    }
+    catch (const std::runtime_error &error)
+    {
+        failure = error.what();
+    }
+    int failed = failure.empty() ? 0 : 1;
+    int failed_ranks = 0;
+    comm.allreduce(&failed, &failed_ranks, 1, MPI_SUM);
+    assert(failed_ranks == comm.nprocs);
+    assert(failure.find(owner ? "block dimension mismatch" : "failed on another rank")
+           != std::string::npos);
+}
+
+auto make_exx_handler(const MpiCommHandler &comm)
+{
+    std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> handler(
+        librpa_create_handler(comm.comm), librpa_destroy_handler);
+    const auto ds = api::get_dataset_instance(handler.get());
+    ds->pbc = make_full_pbc();
+    ds->basis_wfc.set(std::vector<std::size_t>{1, 1});
+    ds->basis_aux.set(std::vector<std::size_t>{1, 1});
+    ds->mf.set(1, 3, 2, 2, 1);
+    ds->mf.get_efermi() = 0.;
+    for (int ik = 0; ik < 3; ++ik)
+    {
+        ds->mf.get_eigenvals()[0](ik, 0) = -0.5;
+        ds->mf.get_eigenvals()[0](ik, 1) = 0.5 + ik;
+        ds->mf.get_weight()[0](ik, 0) = 2. / 3.;
+        ds->mf.get_weight()[0](ik, 1) = 0.;
+        ComplexMatrix wfc(2, 2);
+        wfc(0, 0) = wfc(1, 1) = 1.;
+        ds->mf.get_eigenvectors()[0][0][ik] = std::move(wfc);
+    }
+    ds->scfk_blacs_ctxt.init({1, comm.nprocs}, comm.comm, 3);
+    ds->desc_wfc_kb_full = ds->scfk_blacs_ctxt.create_array_desc(2, 2, 1, 1);
+#ifdef LIBRPA_USE_LIBRI
+    ds->cs_data.use_libri = true;
+    if (comm.is_root())
+    {
+        RI::Tensor<double> c({1, 1, 1});
+        c(0, 0, 0) = 0.5;
+        ds->cs_data.data_libri[0][{0, {0, 0, 0}}] = c;
+    }
+#endif
+    return handler;
+}
+
+void test_malformed_block_fails_collectively(bool gw)
+{
+    const auto &comm = global::mpi_comm_global_h;
+    auto handler = make_exx_handler(comm);
+    const auto ds = api::get_dataset_instance(handler.get());
+    const bool owner = comm.myid == comm.nprocs - 1;
+    if (owner)
+        ds->vq_cut[0][0][ds->pbc.klist.at(2)] = std::make_shared<ComplexMatrix>(2, 1);
+
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+#ifdef LIBRPA_USE_LIBRI
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+#else
+    opts.parallel_routing = LIBRPA_ROUTING_ATOMPAIR;
+#endif
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    // In restart mode GW prepares EXX before reading files or building chi0.
+    opts.read_sigc_mat_rf = LIBRPA_SWITCH_ON;
+    std::string failure;
+    try
+    {
+        if (gw)
+            librpa_build_g0w0_sigma(handler.get(), &opts);
+        else
+            librpa_build_exx(handler.get(), &opts);
+    }
+    catch (const std::exception &error)
+    {
+        failure = error.what();
+    }
+    int failed = failure.empty() ? 0 : 1;
+    int failed_ranks = 0;
+    comm.allreduce(&failed, &failed_ranks, 1, MPI_SUM);
+    assert(failed_ranks == comm.nprocs);
+    if (owner)
+        assert(failure.find("Invalid EXX Coulomb q block") != std::string::npos);
+    else
+        assert(failure.find("EXX Coulomb Fourier transform failed on another rank") != std::string::npos);
+    assert(!ds->p_exx);
+
+#ifdef LIBRPA_USE_LIBRI
+    // Correct the same block via the public setter. The lazy getter must rebuild EXX.
+    auto evaluate = [&](LibrpaHandler *h) {
+        const int iks[] = {0, 1, 2};
+        const double re = 2., im = 0.;
+        if (owner)
+            for (int ik : iks)
+                librpa_set_aux_cut_coulomb_k_atom_pair(h, ik, 0, 0, 1, 1, &re, &im, 0.);
+        std::array<double, 3> values{};
+        librpa_get_exx_pot_kgrid(h, &opts, 1, 3, iks, 0, 1, values.data());
+        return values;
+    };
+    const auto retried = evaluate(handler.get());
+    auto fresh = make_exx_handler(comm);
+    const auto expected = evaluate(fresh.get());
+    for (std::size_t ik = 0; ik < expected.size(); ++ik)
+    {
+        assert(std::abs(expected[ik]) > 1.e-12);
+        assert(std::abs(retried[ik] - expected[ik]) < 1.e-12);
+    }
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -236,8 +457,12 @@ int main(int argc, char* argv[])
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io(false, "stdout", false);
 
+    test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
+    test_malformed_symmetry_block_fails_collectively();
+    test_malformed_block_fails_collectively(false);
+    test_malformed_block_fails_collectively(true);
 
     global::finalize_global_io();
     global::finalize_global_mpi();

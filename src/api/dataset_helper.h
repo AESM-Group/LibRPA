@@ -37,8 +37,10 @@ void prepare_ds_chi0_export(Dataset &ds, const LibrpaOptions &opts);
 void export_ds_chi0(Dataset &ds, const LibrpaOptions &opts, LibrpaParallelRouting routing,
                     LibrpaMethod chi0_method);
 
-// Initialize EXX component
-void initialize_ds_exx(Dataset &ds, const LibrpaOptions &opts);
+// Configure an EXX object without publishing it to lazy getters.
+std::unique_ptr<Exx> create_ds_exx(Dataset &ds, const LibrpaOptions &opts);
+void build_ds_exx(Dataset &ds, const LibrpaOptions &opts, LibrpaParallelRouting routing,
+                  const char *work_timer);
 
 // Resolve whether the EXX stage uses the symmetry restore, rejecting
 // configuration errors: exchange from a symmetry-reduced SCF k-grid without

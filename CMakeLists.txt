@@ -96,13 +96,6 @@ else()
   enable_language(CXX Fortran)
 endif()
 
-# NOTE: Enabling HIP here may result in compiler inconsistency for the modules in test.
-#       Switch off temporarily. Instead, HIP flags are appended manually.
-# if(LIBRPA_USE_HIP)
-#   find_package(hip REQUIRED)
-#   enable_language(HIP)
-# endif()
-
 # bypass the deprecation warning of classic C++ of oneAPI
 if(CMAKE_CXX_COMPILER_ID MATCHES Intel)
   if(CMAKE_CXX_COMPILER MATCHES "mpiicpc" OR CMAKE_CXX_COMPILER MATCHES "icpc")
@@ -159,7 +152,6 @@ if(DEFINED ENV{MKLROOT} AND NOT DEFINED MKLROOT)
 endif()
 if(MKLROOT)
   find_package(IntelMKL REQUIRED)
-  # include_directories(${MKL_INCLUDE_DIRS} ${MKL_INCLUDE_DIRS}/fftw)
   include_directories(${MKL_INCLUDE_DIRS})
   list(APPEND math_libs IntelMKL::MKL)
   list(APPEND _librpa_elpa_configure_libs ${MKL_LIBRARIES})

@@ -21,7 +21,6 @@
 
 // Internal headers
 #include "../core/analycont.h"
-#include "../core/coulmat.h"
 #include "../core/dielecmodel.h"
 #include "../core/epsilon.h"
 #include "../core/meanfield.h"
@@ -721,12 +720,12 @@ void librpa_int::api::build_gw_sigma_for_task(
     const bool need_wing = opts.option_dielect_func == 3 || opts.option_dielect_func == 53;
     // Fail fast, before any expensive chi0/W work: exchange from a
     // symmetry-reduced SCF k-grid with the EXX symmetry restore off is
-    // inexact. initialize_ds_exx re-runs the same check when exx is built.
+    // inexact. create_ds_exx re-runs the same check when exx is built.
     resolve_use_symmetry_exx(opts, pds->pbc);
     pds->is_band_calc_done = false;
     initialize_ds_global_ddla(*pds, opts);
 
-    profiler.start("api_build_g0w0_sigma");
+    global::ScopedTimer timer("api_build_g0w0_sigma");
 
     // Prepare time-frequency grids
     initialize_ds_tfgrids(*pds, opts);
@@ -771,24 +770,10 @@ void librpa_int::api::build_gw_sigma_for_task(
     {
         if (pds->p_exx) return;
 
-        profiler.start("g0w0_exx", "Build exchange self-energy");
-        initialize_ds_exx(*pds, opts);
-        const bool use_shrink_abfs = opts.use_shrink_abfs == LIBRPA_SWITCH_ON;
-        const auto &basis_aux_exx = use_shrink_abfs ? pds->basis_aux_shrink : pds->basis_aux;
-        const auto &cs_data_exx = use_shrink_abfs ? pds->cs_data_shrink : pds->cs_data;
-        const auto &coul = opts.use_fullcoul_exx ? pds->vq : pds->vq_cut;
-        profiler.start("ft_vq_cut", "Fourier transform truncated Coulomb");
-        bool coul_mat_is_replicated = false;
-        const auto VR = librpa_int::FT_Vq(
-            pds->comm_h, basis_aux_exx, pds->symmetry_context, coul, pds->pbc, true,
-            opts.use_symmetry_exx == LIBRPA_SWITCH_ON, &coul_mat_is_replicated);
-        profiler.stop("ft_vq_cut");
-
-        profiler.start("g0w0_exx_real_work");
-        pds->p_exx->build(routing, basis_aux_exx, cs_data_exx, VR, coul_mat_is_replicated);
-        // pds->p_exx->build_KS_kgrid_blacs(pds->blacs_h);
-        profiler.stop("g0w0_exx_real_work");
-        profiler.stop("g0w0_exx");
+        {
+            global::ScopedTimer exx_timer("g0w0_exx", "Build exchange self-energy");
+            build_ds_exx(*pds, opts, routing, "g0w0_exx_real_work");
+        }
         pds->comm_h.barrier();
         release_free_mem();
     };
@@ -823,7 +808,6 @@ void librpa_int::api::build_gw_sigma_for_task(
         initialize_ds_g0w0(*pds, opts);
         const char *restart_from_dir = opts.restart_from_dir[0] ? opts.restart_from_dir : opts.output_dir;
         pds->p_g0w0->read_sigc(restart_from_dir);
-        profiler.stop("api_build_g0w0_sigma");
         return;
     }
 
@@ -1016,8 +1000,6 @@ void librpa_int::api::build_gw_sigma_for_task(
         have_real_Wc ? &Wc_gamma_freq_R : nullptr);
     profiler.stop("g0w0_sigc_IJ");
     release_free_mem();
-
-    profiler.stop("api_build_g0w0_sigma");
 }
 
 void librpa_get_g0w0_qpe_kgrid(LibrpaHandler *h, const LibrpaOptions *p_opts, const int n_spins,

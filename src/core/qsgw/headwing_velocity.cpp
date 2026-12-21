@@ -8,13 +8,13 @@
 #include <string>
 
 #include "../../utils/constants.h"
+#include "../../math/spatial_fft.h"
 
 namespace librpa_int::qsgw
 {
 using localized_operator::complete_hermitian_upper;
 using localized_operator::fourier;
 using localized_operator::maximum_entry;
-using localized_operator::phase;
 using localized_operator::zero_matrix;
 
 namespace
@@ -244,38 +244,46 @@ HamiltonianReconstructionResult reconstruct_qsgw_hamiltonian(
         if (result.native_dft_reference_residual_ha > 1e-4 / HA2EV)
             throw std::runtime_error(
                 "QSGW native DFT Hamiltonian does not match the immutable reference on the mesh");
-        const auto& samples = preserve_native ? correction : h;
+        // Keep h(k) for the independent forward check. The native correction
+        // is disposable, so its blocks can be transformed in place.
+        std::vector<Vector3_Order<int>> residues;
+        std::vector<SpatialFFT::QSource> src;
+        std::vector<cplxdb*> dst;
         for (int ix = 0; ix < period.x; ++ix)
             for (int iy = 0; iy < period.y; ++iy)
                 for (int iz = 0; iz < period.z; ++iz)
-                {
-                    const auto xs = images(ix, period.x), ys = images(iy, period.y),
-                               zs = images(iz, period.z);
-                    Matz block = zero_matrix(n);
-                    const Vector3_Order<int> residue(ix, iy, iz);
-                    for (int ik = 0; ik < nk; ++ik)
+                    residues.emplace_back(ix, iy, iz);
+        for (int ik = 0; ik < nk; ++ik)
+        {
+            Matz &input = preserve_native ? correction[ik] : h[ik];
+            input.swap_to_row_major();
+            src.push_back({input.ptr(), false});
+            if (!preserve_native) correction.push_back(zero_matrix(n));
+            dst.push_back(correction[ik].ptr());
+        }
+        SpatialFFT fft(SpatialFFT::Kind::q_to_r, period.to_array(), Matrix3::IDENTITY, kpoints);
+        fft.q_to_r(residues, src, dst, h.front().size());
+        for (int i = 0; i < nk; ++i)
+        {
+            const Vector3_Order<int> &r0 = residues[i];
+            const std::vector<int> xs = images(r0.x, period.x);
+            const std::vector<int> ys = images(r0.y, period.y);
+            const std::vector<int> zs = images(r0.z, period.z);
+            Matz &block = correction[i];
+            block *= 1. / (xs.size() * ys.size() * zs.size());
+            for (const int x : xs)
+                for (const int y : ys)
+                    for (const int z : zs)
                     {
-                        const cplxdb weight =
-                            std::conj(phase(kpoints[ik], residue)) / static_cast<double>(nk);
-                        for (std::size_t j = 0; j < block.size(); ++j)
-                            block.ptr()[j] += weight * samples[ik].ptr()[j];
+                        const Vector3_Order<int> r(x, y, z);
+                        const std::map<Vector3_Order<int>, Matz>::iterator found = hr.find(r);
+                        if (found == hr.end())
+                            hr.emplace(r, x == xs.front() && y == ys.front() && z == zs.front()
+                                              ? block : block.copy());
+                        else
+                            found->second += block;
                     }
-                    for (const int x : xs)
-                        for (const int y : ys)
-                            for (const int z : zs)
-                            {
-                                Matz image = block.copy();
-                                const double weight = 1.0 / (xs.size() * ys.size() * zs.size());
-                                for (std::size_t j = 0; j < image.size(); ++j)
-                                    image.ptr()[j] *= weight;
-                                const Vector3_Order<int> r(x, y, z);
-                                const auto found = hr.find(r);
-                                if (found == hr.end())
-                                    hr.emplace(r, std::move(image));
-                                else
-                                    found->second += image;
-                            }
-                }
+        }
         for (int ik = 0; ik < nk; ++ik)
         {
             const Matz reconstructed = fourier(hr, kpoints[ik], n, lattice);

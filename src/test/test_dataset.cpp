@@ -506,7 +506,7 @@ static void test_spinor_symmetry_speedup_rejected()
         return threw;
     };
 
-    assert(rejects(initialize_ds_exx, [](LibrpaOptions &opts) {
+    assert(rejects(create_ds_exx, [](LibrpaOptions &opts) {
         opts.use_symmetry_exx = LIBRPA_SWITCH_ON;
     }));
     assert(rejects(initialize_ds_chi0, [](LibrpaOptions &opts) {
@@ -662,7 +662,7 @@ static void test_disabled_component_symmetry_keeps_shared_context()
     assert(opts.n_bands_exclude_sigc == 0);
     opts.n_bands_exclude_chi0 = 1;
 
-    initialize_ds_exx(ds, opts);
+    create_ds_exx(ds, opts);
     initialize_ds_chi0(ds, opts);
     initialize_ds_g0w0(ds, opts);
 

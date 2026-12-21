@@ -175,6 +175,7 @@ list(APPEND lib_sources
         math/matrix.cpp
         math/matrix3.cpp
         math/rsh.cpp
+        math/spatial_fft.cpp
         math/symmetry.cpp
         math/utils_matrix_mpi.cpp
         math/vector3_order.cpp

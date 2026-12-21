@@ -1,18 +1,18 @@
 #include <cassert>
 #include <cmath>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <iterator>
 #include <sstream>
 
 #include "../core/gw.h"
 #include "../io/global_io.h"
 #include "../io/output_matrix.h"
 #include "../math/utils_matrix_m_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
+#include "fft_projection_test.h"
 
 using namespace librpa_int;
 namespace fs = std::filesystem;
@@ -25,7 +25,6 @@ static constexpr std::streamoff POS_KIND = 16;
 static constexpr std::streamoff POS_NPROCS = 20;
 static constexpr std::streamoff POS_MYID = 24;
 static constexpr std::streamoff POS_RUN_ID = 32;
-static constexpr std::streamoff POS_N_BLOCKS = 40;
 static constexpr std::streamoff POS_FIRST_RECORD = 56;                         // 48 + omega
 static constexpr std::streamoff POS_FIRST_OFFSET = POS_FIRST_RECORD + 7 * 4;  // after int[7]
 
@@ -45,6 +44,31 @@ static void patch(const std::string &fn, const std::streamoff pos, const T &valu
     f.seekp(pos);
     f.write(reinterpret_cast<const char *>(&value), sizeof(value));
     assert(f);
+}
+
+// A one-rank checkpoint with distinct complex matrices on both translations.
+static void write_two_blocks(const std::string &dir, const AtomicBasis &basis,
+                             const PeriodicBoundaryData &pbc, const TFGrids &grids,
+                             std::uint64_t run_id)
+{
+    assert(pbc.Rlist.size() == 2);
+    ap_p_map<std::map<Vector3_Order<int>, Matz>> blocks;
+    auto &pair = blocks[{0, 0}];
+    const auto frequencies = grids.get_freq_nodes();
+    for (std::size_t f = 0; f < frequencies.size(); ++f)
+    {
+        for (const auto &r : pbc.Rlist)
+        {
+            Matz block(2, 2, MAJOR::ROW);
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j)
+                    block(i, j) = cplxdb(1. + i + 2 * j + f, .25 * r.x - .5 * i);
+            pair[r] = std::move(block);
+        }
+        const RspaceFileInfo info{RspaceKind::SigcRF, 1, 0, run_id, frequencies[f]};
+        if (!write_rspace_matrices_binary<cplxdb>(blocks, basis, sigc_file(dir, as_int(f), 0), info))
+            throw std::runtime_error("Cannot write two-block SigC checkpoint");
+    }
 }
 
 int main(int argc, char **argv)
@@ -128,6 +152,57 @@ int main(int argc, char **argv)
         gw.build_spacetime(LIBRPA_ROUTING_LIBRI, aux, cs, wc, desc_wc);
         gw.build_sigc_matrix_KS_kgrid_blacs(blacs);
 
+        // Reserve a private directory on the shared filesystem. Never replace
+        // a sibling of --write-dir, which may be an independent restart.
+        const auto fixture_id = make_rspace_run_id(comm.comm);
+        const auto scratch = fs::path(directory) / ("fixtures-" + std::to_string(fixture_id));
+        const auto two_block_dir = (scratch / "two_blocks").string();
+        collective_all_stage(comm, "Prepare SigC fixtures", [&] {
+            if (!comm.is_root()) return;
+            if (!fs::create_directory(scratch))
+                throw std::runtime_error("SigC fixture directory already exists");
+            fs::create_directory(two_block_dir);
+            write_two_blocks(two_block_dir, basis, pbc, grids, fixture_id);
+        });
+        if (comm.nprocs == 1)
+        {
+            const auto desc_klocal = kctx.create_array_desc(2, 2, 2, 2);
+            G0W0 gw_klocal(mf, basis, pbc, symmetry, grids, kctx, kctx,
+                           desc_klocal, desc_klocal, true, false);
+            gw_klocal.output_sigc_ks_mat_kf = true;
+            gw_klocal.read_sigc(two_block_dir);
+            auto compare = [&](const auto &fft, const auto &direct)
+            {
+                assert(fft.size() == grids.size() && direct.size() == grids.size());
+                for (const auto &[freq, expected] : direct)
+                {
+                    const auto &actual = fft.at(freq);
+                    assert(actual.nr() == expected.nr() && actual.nc() == expected.nc());
+                    double magnitude = 0.0;
+                    for (int i = 0; i != expected.nr(); ++i)
+                        for (int j = 0; j != expected.nc(); ++j)
+                        {
+                            const double diff = std::abs(actual(i, j) - expected(i, j));
+                            assert(std::isfinite(diff) && diff < 1e-12);
+                            magnitude = std::max(magnitude, std::abs(expected(i, j)));
+                        }
+                    assert(magnitude > 1e-12);
+                }
+            };
+            const auto original_kfrac = pbc.kfrac_list;
+            check_shifted_projections("gw_projection_fft", gw_klocal.sigc_is_ik_f_KS,
+                [&](const auto &ks) {
+                    pbc.kfrac_list = ks;
+                    gw_klocal.build_sigc_matrix_KS_kgrid_blacs(blacs);
+                }, compare);
+            pbc.kfrac_list = original_kfrac;
+
+            check_shifted_projections("gw_projection_fft", gw_klocal.sigc_is_ik_f_KS,
+                [&](const auto &ks) {
+                    gw_klocal.build_sigc_matrix_KS_band_blacs(mf.get_eigenvectors(), ks, {}, blacs);
+                }, compare);
+        }
+
         // Headers describe the writer, and all files of the output share one run identifier.
         std::uint64_t run_id = 0;
         for (std::size_t f = 0; f != grids.size(); ++f)
@@ -172,27 +247,40 @@ int main(int argc, char **argv)
         };
         restart_and_compare(restart_directory);
 
-        // Corrupted or foreign files must make read_sigc throw on every rank. Rank 0 alone
-        // prepares a copy of the directory; all ranks then read it.
-        auto expect_rejected = [&](const std::string &name, auto &&corrupt)
+        // Copy only the files written by this run, leaving unrelated files alone.
+        auto copy_checkpoint = [&](const std::string &dir)
         {
-            const auto bad_dir = directory + "_" + name;
-            comm.barrier();
-            if (comm.is_root())
-            {
-                fs::remove_all(bad_dir);
-                fs::copy(directory, bad_dir, fs::copy_options::recursive);
+            fs::create_directory(dir);
+            for (int f = 0; f < as_int(grids.size()); ++f)
+                for (int id = 0; id < comm.nprocs; ++id)
+                    fs::copy_file(sigc_file(directory, f, id), sigc_file(dir, f, id));
+        };
+
+        // Corrupted or foreign files must make read_sigc throw on every rank.
+        auto expect_rejected = [&](const std::string &name, auto &&corrupt,
+                                   const std::string &source = "")
+        {
+            const auto bad_dir = (scratch / name).string();
+            collective_all_stage(comm, "Prepare invalid SigC checkpoint", [&] {
+                if (!comm.is_root()) return;
+                if (source.empty())
+                    copy_checkpoint(bad_dir);
+                else
+                    fs::copy(source, bad_dir, fs::copy_options::recursive);
                 corrupt(bad_dir);
-            }
-            comm.barrier();
+            });
             G0W0 bad(mf, basis, pbc, symmetry, grids, kctx, kctx, desc, desc, false, false);
             bool rejected = false;
             try
             {
                 bad.read_sigc(bad_dir);
             }
-            catch (const std::exception &)
+            catch (const std::exception &error)
             {
+                // Rank zero reads the only shard of the two-block checkpoint.
+                if (name == "overlap" && comm.is_root())
+                    assert(std::string(error.what()).find("overlapping SigC checkpoint payloads")
+                           != std::string::npos);
                 rejected = true;
             }
             assert(rejected);
@@ -213,52 +301,19 @@ int main(int argc, char **argv)
                         { patch(first_nonempty(dir), POS_FIRST_RECORD, int{99}); });
         expect_rejected("bad_offset", [&](const std::string &dir)
                         { patch(first_nonempty(dir), POS_FIRST_OFFSET, std::size_t{1} << 40); });
-        // Two index records with different R that point at the same payload bytes. The fixture
-        // has one atom pair, so the file is rebuilt: header with two blocks, the record of an
-        // existing block twice (the second with another R of the cell set), then the payload.
+        // Change only the second offset so both records point at the first payload.
         expect_rejected("overlap", [&](const std::string &dir)
                         {
-                            const auto fn = first_nonempty(dir);
+                            const auto fn = sigc_file(dir, 0, 0);
                             std::ifstream input(fn, std::ios::binary);
-                            std::string data((std::istreambuf_iterator<char>(input)),
-                                             std::istreambuf_iterator<char>());
-                            input.close();
-                            const std::size_t record_bytes = 7 * sizeof(int) + sizeof(std::size_t);
-                            const std::size_t head = static_cast<std::size_t>(POS_FIRST_RECORD);
-                            std::uint64_t n_blocks;
-                            std::memcpy(&n_blocks, data.data() + POS_N_BLOCKS, sizeof(n_blocks));
-                            assert(n_blocks >= 1);
-                            std::string record = data.substr(head, record_bytes);
-                            int R1[3];
-                            std::memcpy(R1, record.data(), sizeof(R1));
+                            input.seekg(POS_FIRST_OFFSET);
                             std::size_t offset;
-                            std::memcpy(&offset, record.data() + 7 * sizeof(int), sizeof(offset));
-                            offset += record_bytes;  // the table grows by one record
-                            std::memcpy(record.data() + 7 * sizeof(int), &offset, sizeof(offset));
-                            std::string record2 = record;
-                            bool found = false;
-                            for (const auto &R : pbc.Rlist)
-                                if (!(R.x == R1[0] && R.y == R1[1] && R.z == R1[2]))
-                                {
-                                    const int R2[3] = {R.x, R.y, R.z};
-                                    std::memcpy(record2.data(), R2, sizeof(R2));
-                                    found = true;
-                                    break;
-                                }
-                            assert(found);
-                            const std::uint64_t two = 2;
-                            std::string out = data.substr(0, head);
-                            std::memcpy(out.data() + POS_N_BLOCKS, &two, sizeof(two));
-                            out += record + record2;
-                            // The payload of the first block of the original file.
-                            std::size_t offset0;
-                            std::memcpy(&offset0, data.data() + head + 7 * sizeof(int),
-                                        sizeof(offset0));
-                            out += data.substr(offset0);
-                            std::ofstream output(fn, std::ios::binary | std::ios::trunc);
-                            output.write(out.data(), static_cast<std::streamsize>(out.size()));
-                            assert(output);
-                        });
+                            input.read(reinterpret_cast<char *>(&offset), sizeof(offset));
+                            assert(input);
+                            input.close();
+                            constexpr auto record_bytes = 7 * sizeof(int) + sizeof(std::size_t);
+                            patch(fn, POS_FIRST_OFFSET + record_bytes, offset);
+                        }, two_block_dir);
         expect_rejected("bad_magic", [&](const std::string &dir)
                         { patch(sigc_file(dir, 0, 0), POS_MAGIC, 'X'); });
         expect_rejected("bad_endian", [&](const std::string &dir)
@@ -287,12 +342,10 @@ int main(int argc, char **argv)
         // Files of ranks beyond the writer's rank count are leftovers of another run: the
         // restart ignores them, even when they are garbage or a copy of a valid file.
         {
-            const auto leftover_dir = directory + "_leftover";
-            comm.barrier();
-            if (comm.is_root())
-            {
-                fs::remove_all(leftover_dir);
-                fs::copy(directory, leftover_dir, fs::copy_options::recursive);
+            const auto leftover_dir = (scratch / "leftover").string();
+            collective_all_stage(comm, "Prepare SigC leftovers", [&] {
+                if (!comm.is_root()) return;
+                copy_checkpoint(leftover_dir);
                 for (int f = 0; f != as_int(grids.size()); ++f)
                 {
                     fs::copy_file(sigc_file(directory, f, 0),
@@ -301,10 +354,11 @@ int main(int argc, char **argv)
                                   sigc_file(leftover_dir, f, comm.nprocs + 9));
                 }
                 patch(sigc_file(leftover_dir, 0, comm.nprocs + 9), POS_RUN_ID, run_id + 1);
-            }
-            comm.barrier();
+            });
             restart_and_compare(leftover_dir);
         }
+        comm.barrier();
+        if (comm.is_root()) fs::remove_all(scratch);
     }
     global::finalize_global_io();
     global::finalize_global_mpi();
