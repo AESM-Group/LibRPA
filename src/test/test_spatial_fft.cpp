@@ -25,8 +25,7 @@ using R = Vector3_Order<int>;
 
 void check_local_interleaved_inverse()
 {
-    // Unequal local k/R counts and a partial last tile. The negative sign
-    // models the occupied Green function with k weights already applied.
+    // Unequal local k/R counts, a partial last tile and a negative caller scale.
     const std::vector<Q> ks{{.125,0,0}, {-.375,0,0}, {.375,0,0}};
     const std::vector<R> rs{{-1,0,0}, {2,0,0}};
     constexpr int elements = 39;
@@ -246,6 +245,26 @@ void check_small_shifts()
             assert(std::abs(b - std::conj(p + 2. * q)) < 1.e-12);
         }
     }
+
+    // At this translated cell the two dot products are exactly 0 and 2^19.
+    // Both phases must be unity, even though the common shift spans 2^19 cycles.
+    constexpr double d = 0x1p-40;
+    constexpr int x = 1 << 20;
+    const Cell dims{2, 1, 1};
+    const std::vector<Q> qs{{-d, d, 0}, {.5 - d, d, 0}};
+    const std::vector<R> cells{{0, 0, 0}, {x, x, 0}};
+    SpatialFFT forward(SpatialFFT::Kind::real_r_to_q, dims, Matrix3::IDENTITY, qs);
+    SpatialFFT inverse(SpatialFFT::Kind::q_to_r, dims, Matrix3::IDENTITY, qs);
+    const double zero = 0., one = 1.;
+    Z a, b;
+    forward.r_to_q(cells, std::vector<const double *>{&zero, &one}, {&a, &b}, 1, 1.);
+    assert(std::abs(a - 1.) < 1.e-12);
+    assert(std::abs(b - 1.) < 1.e-12);
+
+    const Z k0 = 1., k1 = 0.;
+    inverse.q_to_r(cells, {{&k0, false}, {&k1, false}}, {&a, &b}, 1, 2.);
+    assert(std::abs(a - 1.) < 1.e-12);
+    assert(std::abs(b - 1.) < 1.e-12);
 }
 
 void check_mixed_offsets()

@@ -984,6 +984,30 @@ void test_shifted_mean_field_mesh()
                                    1.e-12, "direct mean-field Green function");
 }
 
+void test_mean_field_phase_cancellation()
+{
+    using namespace librpa_int;
+    constexpr double d = 0x1p-40;
+    constexpr int x = 1 << 20;
+    const std::vector<Vector3_Order<double>> ks{{-d, d, 0}, {.5 - d, d, 0}};
+    const std::vector<Vector3_Order<int>> rs{{0, 0, 0}, {x, x, 0}};
+    MeanField mf(1, 2, 1, 1);
+    for (int ik = 0; ik < 2; ++ik)
+    {
+        ComplexMatrix &w = mf.get_eigenvectors()[0][0][ik];
+        w.create(1, 1);
+        w(0, 0) = 1.;
+        // The per-spin density blocks are (1, 0). Only k = (-d, d, 0) contributes.
+        mf.get_weight()[0](ik, 0) = ik == 0 ? 2. : 0.;
+    }
+    require_fft_path("meanfield_transform_fft", [&] {
+        const std::map<Vector3_Order<int>, ComplexMatrix> dm =
+            mf.get_dmat_cplx_Rs(0, 0, 0, ks, rs);
+        for (const Vector3_Order<int> &r : rs)
+            assert(std::abs(dm.at(r)(0, 0) - 1.) < 1.e-12);
+    });
+}
+
 void test_gf_band_mask()
 {
     using namespace librpa_int;
@@ -1427,6 +1451,7 @@ int main(int argc, char *argv[])
 {
     test_BCC_He_gamma_minimal_basis_aims();
     test_shifted_mean_field_mesh();
+    test_mean_field_phase_cancellation();
     test_gf_band_mask();
     test_state_index_energy_bounds();
     test_find_highest_occupied_state();

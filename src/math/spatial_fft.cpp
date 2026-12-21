@@ -109,7 +109,9 @@ struct SpatialFFT::Plan
 
         Value phase(const Vector3_Order<int> &r, double sign) const
         {
-            const double angle = sign * TWO_PI * (shift[0] * r.x + shift[1] * r.y + shift[2] * r.z);
+            // Drop whole cycles before multiplication by the rounded value of 2 pi.
+            const double cycles = shift[0] * r.x + shift[1] * r.y + shift[2] * r.z;
+            const double angle = sign * TWO_PI * std::remainder(cycles, 1.);
             return {std::cos(angle), std::sin(angle)};
         }
     };
