@@ -440,13 +440,13 @@ void test_wq_to_wr_reuses_ordered_blocks()
     auto &input = wq.at(0).at(1).at(pbc.klist.at(1));
     const auto check_ordered_blocks = [&]()
     {
-        for (const auto &R : pbc.Rlist)
+        for (const auto &r : pbc.Rlist)
         {
-            const auto &ij = wr.at(0).at(1).at(R);
-            const auto &ji = wr.at(1).at(0).at((-R) % pbc.period);
+            const auto &ij = wr.at(0).at(1).at(r);
+            const auto &ji = wr.at(1).at(0).at((-r) % pbc.period);
             assert(ij.nr() == 2 && ij.nc() == 3 && ij.is_row_major());
             assert(ji.nr() == 3 && ji.nc() == 2 && ji.is_row_major());
-            const auto phase = std::polar(1.0 / 3.0, -TWO_PI * R.x / 3.0);
+            const auto phase = std::polar(1.0 / 3.0, -TWO_PI * r.x / 3.0);
             for (int i = 0; i < 2; ++i)
                 for (int j = 0; j < 3; ++j)
                 {
@@ -459,24 +459,36 @@ void test_wq_to_wr_reuses_ordered_blocks()
     check_ordered_blocks();
 
     // A weak reference distinguishes reuse from a fresh allocation at the same address.
-    const auto R = pbc.Rlist.front();
-    const auto &block = wr.at(0).at(1).at(R);
+    const auto r = pbc.Rlist.front();
+    const auto &block = wr.at(0).at(1).at(r);
     const std::weak_ptr<std::valarray<cplxdb>> storage = block.sptr();
     const auto *values = block.ptr();
 
     // A new nonzero input must overwrite the old data in both directions.
     input *= cplxdb{0.25, -0.75};
     wq.at(1).at(0).at(pbc.klist.at(1)) = input.get_transpose(true);
-    wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, pbc.Rlist, false, "", false, std::move(wr));
-    assert(storage.lock() == wr.at(0).at(1).at(R).sptr());
-    assert(wr.at(0).at(1).at(R).ptr() == values);
+    // Move private q tiles as in GW. The reverse output still has a reader.
+    const auto held = wr.at(1).at(0).at(r);
+    const auto snapshot = held.copy();
+    auto next = wq;
+    for (auto &[i, row] : next)
+        for (auto &[j, tiles] : row)
+            for (auto &[q, tile] : tiles)
+                tile = tile.copy();
+    wr = FT_Wc_q2R(comm, basis, ctx, std::move(next), tfg, pbc, pbc.Rlist, false, "", false,
+                   std::move(wr));
+    assert(held.sptr() != wr.at(1).at(0).at(r).sptr());
+    for (std::size_t i = 0; i < held.size(); ++i)
+        assert(held.ptr()[i] == snapshot.ptr()[i]);
+    assert(storage.lock() == wr.at(0).at(1).at(r).sptr());
+    assert(wr.at(0).at(1).at(r).ptr() == values);
     check_ordered_blocks();
 
     wq.erase(1);
     input.zero_out();
-    wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, {R}, false, "", false, std::move(wr));
+    wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, {r}, false, "", false, std::move(wr));
     assert(wr.size() == 1 && wr.at(0).at(1).size() == 1);
-    const auto &updated = wr.at(0).at(1).at(R);
+    const auto &updated = wr.at(0).at(1).at(r);
     assert(storage.lock() == updated.sptr() && updated.ptr() == values);
     for (std::size_t i = 0; i < updated.size(); ++i)
         assert(updated.ptr()[i] == cplxdb{});
@@ -540,22 +552,22 @@ void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
     log.check_fft("FFT atom-pair Wc q->R blocks: ");
     assert_wq_rspace_maps_close(actual, expected);
 
-    const auto R = pbc_sym.Rlist.front();
-    const std::weak_ptr<std::valarray<cplxdb>> storage = actual.at(0).at(1).at(R).sptr();
-    const auto *values = actual.at(0).at(1).at(R).ptr();
+    const auto r = pbc_sym.Rlist.front();
+    const std::weak_ptr<std::valarray<cplxdb>> storage = actual.at(0).at(1).at(r).sptr();
+    const auto *values = actual.at(0).at(1).at(r).ptr();
 
     // The q-star transform is linear. Repeating the same input would
     // also pass if the transform simply returned the previous output.
-    constexpr double scale = 0.375;
+    constexpr double SCALE = 0.375;
     for (auto &[i, row] : wq_sym)
         for (auto &[j, blocks] : row)
             for (auto &[q, block] : blocks)
-                block *= scale;
+                block *= SCALE;
     actual = FT_Wc_q2R(global::mpi_comm_global_h, basis_abf, ctx, wq_sym, dummy_tfg,
                        pbc_sym, pbc_sym.Rlist, false, "", true, std::move(actual));
-    assert(storage.lock() == actual.at(0).at(1).at(R).sptr());
-    assert(actual.at(0).at(1).at(R).ptr() == values);
-    assert_wq_rspace_maps_close(actual, expected, scale);
+    assert(storage.lock() == actual.at(0).at(1).at(r).sptr());
+    assert(actual.at(0).at(1).at(r).ptr() == values);
+    assert_wq_rspace_maps_close(actual, expected, SCALE);
 }
 
 /*!

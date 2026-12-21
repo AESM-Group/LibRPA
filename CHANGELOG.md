@@ -104,6 +104,13 @@
 
 ### Fixed
 
+- Fixed the off-diagonal screened interaction supplied to LibRI in shrink GW
+  on shifted q meshes. At an even-grid boundary, wrapping the negative cell
+  before conjugation could overwrite a correct block with the wrong phase.
+  In a two-cell example at fractional q = 1/4 and 3/4, `6b665aa1` supplied
+  +1 instead of −1 (absolute error 2). The affected
+  release range and impact on material QP energies are unknown.
+
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky

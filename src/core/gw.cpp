@@ -1833,6 +1833,12 @@ void G0W0::build_spacetime(
     }
 
     ap_n_map<std::map<Vector3_Order<int>, Matz>> Wc_R;
+    // Check the actual LibRI state: a timer alone cannot identify the owner.
+    const auto log_wc_state = [&]() {
+        if (global::should_output(LIBRPA_VERBOSE_DEBUG))
+            ofs_myid << "LibRI Wc active (real, complex): " << int(gw_libri.flag_finish.Ws)
+                     << ' ' << int(gw_libri_cplx.flag_finish.Ws) << '\n';
+    };
     double wc_wall = 0.0, wc_cpu = 0.0;
     const auto time_nodes = tfg.get_time_nodes();
     const int nfreq = tfg.get_n_grids();
@@ -1875,6 +1881,9 @@ void G0W0::build_spacetime(
                             tau_Wc_libri[tau][as_int(I)][key] =
                                 make_dense_wc_libri_tensor<double>(block, block.nr(), block.nc());
                     }
+            // A full mesh already provides private q tiles for the next in-place FFT.
+            // Keep reusable R storage only when the reduced q grid needs separate output.
+            if (full_q) Wc_R.clear();
             profiler.stop("g0w0_build_spacetime_prep_Wc_all");
             profiler.stop("g0w0_build_spacetime_ct_ft_wc");
             wc_wall += profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc");
@@ -1893,6 +1902,7 @@ void G0W0::build_spacetime(
             const auto &blocks = slices[tau];
             for (const auto &w : blocks) n_obj_wc_libri += w.second.size();
             gw.set_Ws(blocks, this->libri_threshold_Wc);
+            log_wc_state();
             slices.erase(tau);
         };
         if (use_complex_tensor)
@@ -2374,6 +2384,7 @@ void G0W0::build_spacetime(
             gw_libri_cplx.free_Ws();
         else
             gw_libri.free_Ws();
+        log_wc_state();
         global::profiler.stop("g0w0_build_spacetime_free_Ws");
         // Release freed memory to OS, to resolve memory fragments in LibRI
         release_free_mem();
