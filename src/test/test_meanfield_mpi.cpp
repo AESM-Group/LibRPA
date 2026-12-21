@@ -493,7 +493,7 @@ static void test_split_blacs_fft_density_and_gf()
         }
     }
 
-    const std::vector<double> imagtimes{0.75, -0.4};
+    const std::vector<double> imagtimes{0.75, 0., -0.4};
     std::map<double, std::map<Vector3_Order<int>, Matz>> gf_Rs;
     require_fft_path("project_k_slice_fft_interleaved", [&] {
         gf_Rs = get_gf_cplx_imagtimes_Rs_kblacs_para(
@@ -517,6 +517,10 @@ static void test_split_blacs_fft_density_and_gf()
                 for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
                 {
                     const int iglob = desc_dm.indx_l2g_r(iloc);
+                    // At zero imaginary time the occupied contribution equals the density.
+                    if (tau == 0.)
+                        assert(fequal(rmat(iloc, jloc), dmat_Rs.at(R)(iloc, jloc),
+                                      cplxdb{1e-12, 0.0}));
                     assert(fequal(rmat(iloc, jloc),
                                   gf_ref.at(tau).at(R)(iglob, jglob),
                                   cplxdb{1e-12, 0.0}));
