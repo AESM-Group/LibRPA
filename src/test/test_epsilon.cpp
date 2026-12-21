@@ -416,6 +416,57 @@ void test_wc_time_reversal_fft()
     }
 }
 
+void test_wq_to_wr_reuses_ordered_blocks()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    const auto pbc = make_wq_full_pbc();
+    const AtomicBasis basis(std::vector<std::size_t>{2, 3});
+    const TFGrids tfg;
+    const SymmetryContext ctx;
+    ap_n_map<std::map<Vector3_Order<double>, Matz>> wq;
+    for (const auto &q : pbc.klist)
+    {
+        auto &block = wq[0][1][q] = Matz(2, 3, MAJOR::ROW);
+        if (q == pbc.klist.at(1))
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 3; ++j)
+                    block(i, j) = {1.0 + 3 * i + j, 2.0 * i - j};
+        wq[1][0][q] = block.get_transpose(true);
+    }
+
+    auto wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, pbc.Rlist, false, "", false);
+    const auto &input = wq.at(0).at(1).at(pbc.klist.at(1));
+    for (const auto &R : pbc.Rlist)
+    {
+        const auto &ij = wr.at(0).at(1).at(R);
+        const auto &ji = wr.at(1).at(0).at((-R) % pbc.period);
+        assert(ij.nr() == 2 && ij.nc() == 3 && ij.is_row_major());
+        assert(ji.nr() == 3 && ji.nc() == 2 && ji.is_row_major());
+        const auto phase = std::polar(1.0 / 3.0, -TWO_PI * R.x / 3.0);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j)
+            {
+                const auto expected = input(i, j) * phase;
+                assert_complex_close(ij(i, j), expected, 1e-12);
+                assert_complex_close(ji(j, i), std::conj(expected), 1e-12);
+            }
+    }
+
+    // A weak reference distinguishes reuse from a fresh allocation at the same address.
+    const auto R = pbc.Rlist.front();
+    const auto &block = wr.at(0).at(1).at(R);
+    const std::weak_ptr<std::valarray<cplxdb>> storage = block.sptr();
+    const auto *values = block.ptr();
+    wq.erase(1);
+    wq[0][1][pbc.klist.at(1)].zero_out();
+    wr = FT_Wc_q2R(comm, basis, ctx, wq, tfg, pbc, {R}, false, "", false, std::move(wr));
+    assert(wr.size() == 1 && wr.at(0).at(1).size() == 1);
+    const auto &updated = wr.at(0).at(1).at(R);
+    assert(storage.lock() == updated.sptr() && updated.ptr() == values);
+    for (std::size_t i = 0; i < updated.size(); ++i)
+        assert(updated.ptr()[i] == cplxdb{});
+}
+
 void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
 {
     const auto pbc_full = make_wq_full_pbc();
@@ -467,11 +518,18 @@ void test_wq_to_wr_symmetry_reduced_q_matches_full_bz()
         librpa_int::global::mpi_comm_global_h, basis_abf, no_symmetry, wq_full,
         dummy_tfg, pbc_full, pbc_full.Rlist, false, "", false);
     FFTTestLog log;
-    const auto actual = librpa_int::FT_Wc_q2R(
+    auto actual = librpa_int::FT_Wc_q2R(
         librpa_int::global::mpi_comm_global_h, basis_abf, ctx, wq_sym,
         dummy_tfg, pbc_sym, pbc_sym.Rlist, false, "", true);
 
     log.check_fft("FFT atom-pair Wc q->R blocks: ");
+    assert_wq_rspace_maps_close(actual, expected);
+
+    const auto R = pbc_sym.Rlist.front();
+    const std::weak_ptr<std::valarray<cplxdb>> storage = actual.at(0).at(1).at(R).sptr();
+    actual = FT_Wc_q2R(global::mpi_comm_global_h, basis_abf, ctx, wq_sym, dummy_tfg,
+                       pbc_sym, pbc_sym.Rlist, false, "", true, std::move(actual));
+    assert(storage.lock() == actual.at(0).at(1).at(R).sptr());
     assert_wq_rspace_maps_close(actual, expected);
 }
 
@@ -1981,6 +2039,7 @@ int main(int argc, char *argv[])
         test_trace_logdet_accounts_for_complex_row_pivot(blacs_h);
         test_wc_fourier_single_mode();
         test_wc_time_reversal_fft();
+        test_wq_to_wr_reuses_ordered_blocks();
         test_wq_to_wr_symmetry_reduced_q_matches_full_bz();
         test_wq_to_wr_antiunitary_member_conjugates();
         test_symmetry_wr_distributed_pairs_partial_cells();

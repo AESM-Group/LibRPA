@@ -52,7 +52,6 @@
 #include "utils_complexmatrix.h"
 
 #ifdef LIBRPA_USE_LIBRI
-#include "shrink_wc.h"
 #include <RI/global/Tensor.h>
 #ifndef __GPU_RI
 #include <RI/parallel/Parallel_LRI_Equally_Weighted.h>
@@ -540,6 +539,19 @@ static gw_spinor_ztensor_maps_t restore_symmetry_spinor_ao_rspace_tensor_map_gw(
     return tensors_full;
 }
 #endif
+
+template <typename T>
+static bool is_effectively_zero_matrix(const matrix_m<T> &mat,
+                                       const typename matrix_m<T>::real_t threshold = 1e-15)
+{
+    const auto data = mat.sptr();
+    if (!data) return true;
+    for (size_t i = 0; i != mat.size(); ++i)
+    {
+        if (std::abs((*data)[i]) > threshold) return false;
+    }
+    return true;
+}
 
 static void complete_hermitian_Wc_q_blocks(
     atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old &Wc_q)
@@ -1541,8 +1553,8 @@ void G0W0::build_spacetime(
 #else
     const bool use_atom_pair_Wc = Wc_freq_q_atom_pair != nullptr;
 
-    using dtensor_map = ShrinkWcSlice<double>::TensorMap;
-    using ztensor_map = ShrinkWcSlice<cplxdb>::TensorMap;
+    using dtensor_map = std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<double>>>;
+    using ztensor_map = std::map<int, std::map<std::pair<int, std::array<int, 3>>, RI::Tensor<cplxdb>>>;
     std::map<double, dtensor_map> tau_Wc_libri;
     std::map<double, ztensor_map> tau_Wc_libri_cplx;
 
@@ -1551,8 +1563,6 @@ void G0W0::build_spacetime(
     std::optional<Chi0> unfold_helper;
     int full_q = 0;
     bool restore_wc_symmetry = false;
-    ShrinkWcSlice<double> real_wc;
-    ShrinkWcSlice<cplxdb> complex_wc;
 
     if (use_atom_pair_Wc)
     {
@@ -1822,6 +1832,7 @@ void G0W0::build_spacetime(
         profiler.stop("g0w0_build_spacetime_prepare_gf_index");
     }
 
+    ap_n_map<std::map<Vector3_Order<int>, Matz>> Wc_R;
     double wc_wall = 0.0, wc_cpu = 0.0;
     const auto time_nodes = tfg.get_time_nodes();
     const int nfreq = tfg.get_n_grids();
@@ -1844,15 +1855,26 @@ void G0W0::build_spacetime(
             profiler.stop("construct_Wc_tau_lower_half");
 
             profiler.start("g0w0_build_spacetime_Rq_ft_wc", "Transform Wc (q,t) -> (R,t)");
-            auto Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
-                                  pbc.Rlist, false, output_dir, restore_wc_symmetry);
+            Wc_R = FT_Wc_q2R(comm_h, *basis_aux_unfold, symmetry_context, std::move(Wc_q), tfg, pbc,
+                             pbc.Rlist, false, output_dir, restore_wc_symmetry, std::move(Wc_R));
             profiler.stop("g0w0_build_spacetime_Rq_ft_wc");
 
             profiler.start("g0w0_build_spacetime_prep_Wc_all", "Prepare LibRI Wc object");
-            if (use_complex_tensor)
-                tau_Wc_libri_cplx.emplace(tau, complex_wc.prepare(Wc_R, pbc.period));
-            else
-                tau_Wc_libri.emplace(tau, real_wc.prepare(Wc_R, pbc.period));
+            // Both ordered pairs were completed in q space. Share each row-major
+            // output directly with LibRI for spinors, or extract its real part.
+            for (auto &[I, rights] : Wc_R)
+                for (auto &[J, cells] : rights)
+                    for (auto &[R, block] : cells)
+                    {
+                        if (is_effectively_zero_matrix(block)) continue;
+                        const auto key = std::make_pair(as_int(J), std::array<int, 3>{R.x, R.y, R.z});
+                        if (use_complex_tensor)
+                            tau_Wc_libri_cplx[tau][as_int(I)][key] =
+                                make_dense_wc_libri_tensor<cplxdb>(block, block.nr(), block.nc());
+                        else
+                            tau_Wc_libri[tau][as_int(I)][key] =
+                                make_dense_wc_libri_tensor<double>(block, block.nr(), block.nc());
+                    }
             profiler.stop("g0w0_build_spacetime_prep_Wc_all");
             profiler.stop("g0w0_build_spacetime_ct_ft_wc");
             wc_wall += profiler.get_wall_time_last("g0w0_build_spacetime_ct_ft_wc");
@@ -2347,7 +2369,7 @@ void G0W0::build_spacetime(
         }
         global::profiler.start("g0w0_build_spacetime_free_Ws");
         // Drop LibRI's references only after both time signs and all spin
-        // channels have finished. The slice retains its buffers for reuse.
+        // channels have finished, before the next transform overwrites Wc_R.
         if (use_complex_tensor)
             gw_libri_cplx.free_Ws();
         else
@@ -2356,6 +2378,7 @@ void G0W0::build_spacetime(
         // Release freed memory to OS, to resolve memory fragments in LibRI
         release_free_mem();
     }
+    Wc_R.clear();
     if (use_atom_pair_Wc)
         lib_printf_root("Time for Fourier transform of Wc in GW (seconds, Wall/CPU): %f %f\n",
                         wc_wall, wc_cpu);

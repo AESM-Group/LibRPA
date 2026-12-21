@@ -264,9 +264,23 @@ static ComplexMatrix to_complex_matrix(const matrix_m<std::complex<double>>& mat
     return complex_mat;
 }
 
-static matrix_m<std::complex<double>> to_row_major_matrix_m(const ComplexMatrix& mat)
+// Only carry over storage for current keys. Both FFT paths overwrite the whole block.
+static Matz take_wr_block(abf_rspace_complex_block_map_t& previous, atom_t i, atom_t j,
+                          const Vector3_Order<int>& r, int rows, int cols)
 {
-    return matrix_m<std::complex<double>>(mat.nr, mat.nc, mat.c, MAJOR::ROW);
+    if (previous.count(i) && previous.at(i).count(j))
+    {
+        auto old = previous.at(i).at(j).extract(r);
+        if (!old.empty())
+        {
+            Matz& block = old.mapped();
+            // sptr() adds one temporary owner. Never overwrite a shared tile.
+            if (block.nr() == rows && block.nc() == cols && block.is_row_major() &&
+                block.sptr().use_count() == 2)
+                return std::move(block);
+        }
+    }
+    return Matz(rows, cols, MAJOR::ROW);
 }
 
 static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blocks_for_q(
@@ -620,7 +634,8 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     abf_qspace_complex_block_map_t Wc_q,
     const PeriodicBoundaryData& pbc,
     const std::vector<Vector3_Order<int>>& Rlist,
-    const std::map<atom_t, size_t>& atom_nabf)
+    const std::map<atom_t, size_t>& atom_nabf,
+    abf_rspace_complex_block_map_t& previous)
 {
     const auto local_target_pairs = collect_local_target_atom_pairs_from_qspace(Wc_q);
     if (ctx.kstar_grid_mapping.empty())
@@ -683,7 +698,9 @@ static abf_rspace_complex_block_map_t accumulate_symmetry_full_wr_from_ibz_q(
     Wc_q.clear();
     restored.transform(Rlist,
         [&](atom_t i, atom_t j, const Vector3_Order<int> &r, const ComplexMatrix &block) {
-            wr[i][j][r] = to_row_major_matrix_m(block);
+            Matz& out = wr[i][j][r];
+            out = take_wr_block(previous, i, j, r, block.nr, block.nc);
+            if (block.size) std::copy_n(block.c, block.size, out.ptr());
         });
     global::ofs_myid << "FFT atom-pair Wc q->R blocks: " << local_target_pairs.size() << '\n';
     return wr;
@@ -4851,7 +4868,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
     atom_mapping<std::map<Vector3_Order<double>, matrix_m<cplxdb>>>::pair_t_old Wc_q,
     const TFGrids &, const PeriodicBoundaryData &pbc, const vector<Vector3_Order<int>> &Rlist, const bool,
     const std::string &,
-    const bool use_symmetry_context)
+    const bool use_symmetry_context, abf_rspace_complex_block_map_t &&previous)
 {
     using global::lib_printf_root;
     // major of Wc_freq_q input and Wc_tau_R output
@@ -4898,7 +4915,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             lib_printf_root(
                 "GW symmetry restores IBZ q-stars before the Wc FFT\n");
         Wc_R = accumulate_symmetry_full_wr_from_ibz_q(
-            comm_h, symmetry_context, abf_layouts, std::move(Wc_q), pbc, Rlist, atom_nabf);
+            comm_h, symmetry_context, abf_layouts, std::move(Wc_q), pbc, Rlist, atom_nabf, previous);
         comm_h.barrier();
         lib_printf_root("Done converting Wc q -> R\n");
         return Wc_R;
@@ -4924,7 +4941,8 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
             vector<SpatialFFT::QSource> src;
             // A copied map or a symmetry partner can share an input tile.
             // sptr() itself adds one temporary owner.
-            bool reuse = has_full_q && inputs.size() == Rlist.size();
+            const bool have_previous = previous.count(mu) && previous.at(mu).count(nu);
+            bool reuse = !have_previous && has_full_q && inputs.size() == Rlist.size();
             for (const std::pair<const Vector3_Order<double>, Matz> &q_entry : inputs)
             {
                 const Vector3_Order<double> &q = q_entry.first;
@@ -4961,7 +4979,7 @@ atom_mapping<std::map<Vector3_Order<int>, matrix_m<complex<double>>>>::pair_t_ol
                 for (const Vector3_Order<int> &r : Rlist)
                 {
                     Matz &block = blocks[r];
-                    block = Matz(rows, cols, major_Wc);
+                    block = take_wr_block(previous, mu, nu, r, rows, cols);
                     dst.push_back(block.ptr());
                 }
             fft->q_to_r(Rlist, src, dst, elements);
