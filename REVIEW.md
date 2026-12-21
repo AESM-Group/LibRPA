@@ -32,7 +32,7 @@ An Important finding usually falls into one of three categories.
 A Nit is a suggestion that can wait until after the merge. Minor deviations
 from development conventions usually warrant at most a Nit. Examples include
 an opportunity to reuse a helper, a minor omission in the documentation, or
-unrelated cleanup that does not complicate the review or a later revert.
+a minor unrelated fix that is hard to distinguish from the main change.
 
 Omit suggestions of little practical benefit.
 

@@ -14,9 +14,13 @@ The recommended workflow is:
 
 ### Pull requests
 
-A squash merge keeps each pull request as one commit on `master`, so that one
-`git revert` undoes it. Use a Conventional Commits title for the pull request,
-because this title becomes the commit title.
+Use any style for individual commit messages as long as they clearly describe
+the changes. We recommend the Conventional Commits format for pull request
+titles because the title becomes the subject of the squash commit on `master`.
+
+We strongly recommend one topic per pull request because a single `git revert`
+undoes the entire pull request. You may include minor unrelated fixes if you
+identify them clearly. Where practical, give each fix its own commit.
 
 Keep a pull request small enough to read. If it adds more than 1000 lines of
 production code, split it or give the reason in the description. Do not count

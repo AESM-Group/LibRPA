@@ -7,7 +7,7 @@ serious failure is a plausible but incorrect result.
 ## Making changes
 
 - Preserve local edits, build directories and calculation results. Report
-  unrelated problems separately.
+  problems outside the scope of the task separately.
 - Leave changes unstaged unless asked to stage or commit them. Stage only the
   files or hunks relevant to the task.
 - Keep [library code](docs/develop/develop_tips.md#a-few-c-guidelines)
@@ -60,7 +60,9 @@ ctest --test-dir build --output-on-failure
 ## Reviews and pull requests
 
 - Use [REVIEW.md](REVIEW.md) for every review, including local `/code-review`.
-- Use Conventional Commits titles and keep one topic per pull request.
+- Write clear commit messages in your preferred style.
+- We strongly recommend one topic per pull request. You may include minor
+  unrelated fixes if you identify them clearly, preferably in separate commits.
 - Complete the [PR template](.github/pull_request_template.md). Run
   `python utilities/check_risk_tier.py --base <base branch>` for the minimum
   tier and check the [remaining H conditions](docs/develop/develop_tips.md#risk-tiers).
