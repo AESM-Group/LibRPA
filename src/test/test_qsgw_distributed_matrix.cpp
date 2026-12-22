@@ -8,6 +8,7 @@
 #include <complex>
 #include <iostream>
 #include <limits>
+#include <string>
 
 #include "../core/qsgw/distributed_matrix.h"
 #include "../io/global_io.h"
@@ -181,12 +182,21 @@ int main(int argc, char** argv)
     librpa_int::global::init_global_mpi(MPI_COMM_WORLD);
     librpa_int::global::init_global_io();
 
-    BlacsCtxtHandler blacs(librpa_int::global::mpi_comm_global);
-    blacs.init();
-    test_distributed_complex_matrix_is_collected_exactly_once_on_root(blacs);
+    // The collection fixture requires a 2x2 BLACS grid. Broadcasts also
+    // exercise the single-rank fast path and a two-rank communicator.
+    if (argc == 1)
+    {
+        BlacsCtxtHandler blacs(librpa_int::global::mpi_comm_global);
+        blacs.init();
+        test_distributed_complex_matrix_is_collected_exactly_once_on_root(blacs);
+        blacs.exit();
+    }
+    else
+    {
+        assert(argc == 2 && std::string(argv[1]) == "--broadcast-only");
+    }
     test_spin_k_matrix_map_is_broadcast_with_layout(librpa_int::global::mpi_comm_global_h);
     test_spin_k_panels(librpa_int::global::mpi_comm_global_h);
-    blacs.exit();
 
     const int rank = librpa_int::global::myid_global;
     librpa_int::global::finalize_global_io();
