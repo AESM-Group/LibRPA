@@ -15,17 +15,19 @@ auxiliary basis.
 | $\mathbf k$, $\mathbf q$ | Wave vector of a Bloch state and momentum transfer |
 | $\mathbf G$ | Reciprocal lattice vector |
 | $\mathbf K$, $\mathbf Q$ | Representatives of k-point and q-point stars in the irreducible Brillouin zone (IBZ) |
-| $\star(\mathbf K)$, $S(\mathbf Q)$ | Stars of symmetry-equivalent k and q points |
+| $\star(\mathbf K)$, $\star(\mathbf Q)$ | Stars of symmetry-equivalent k and q points |
 | $N_k$, $N_q$ | Numbers of points on the full k and q meshes |
-| $\lvert\star(\mathbf K)\rvert$, $\lvert S(\mathbf Q)\rvert$ | Numbers of distinct mesh points in the two stars |
+| $\lvert\star(\mathbf K)\rvert$, $\lvert\star(\mathbf Q)\rvert$ | Numbers of distinct mesh points in the two stars |
 | $w_{\mathbf k}$, $w_{\mathbf q}$ | Integration weights on uniform meshes, $1/N_k$ and $1/N_q$. A star representative carries the sum of its members' weights. |
 | $\alpha$, $\beta$ | Cartesian directions |
-| $(W,\mathbf t)$ | Spatial symmetry operation taking $\mathbf r$ to $W\mathbf r+\mathbf t$ |
+| $g=\{W\vert\mathbf t\}$ | Spatial symmetry operation taking $\mathbf r$ to $W\mathbf r+\mathbf t$ |
 | $\eta$ | Extra sign in the wave-vector transformation, $+1$ without time reversal and $-1$ with it |
-| $\mathbf L_I$, $P_I$ | Cell shift of atom $I$ under a symmetry operation and phase for reconstructing a star member |
+| $\mathbf L_I$, $P_I$ | Cell shift of atom $I$ and the corresponding phase in the transformation of its Bloch sums |
 | $\zeta$, $b$ | Sign in the Bloch phase and choice of phase convention ($b=0$ for the cell, $b=1$ for the orbital center) |
 | $Q_I(\mathbf G)$ | Phase of the coefficient on atom $I$ when the wave vector is shifted by $\mathbf G$ |
-| $C$, $M$ | Matrix of band coefficients with bands in rows and orbitals in columns, and the spatial transformation from a star representative to a member |
+| $T^l$, $T_I$, $T_I^{\rm aux}$ | Rotation matrices for real spherical harmonics, NAOs and ABFs, respectively |
+| $M$, $M^{\rm aux}$ | Transformation matrices of the NAO and auxiliary Bloch sums under a spatial symmetry operation |
+| $C$ | Matrix of band coefficients with bands in rows and orbitals in columns |
 
 ## Orbitals and auxiliary functions
 
