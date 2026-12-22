@@ -147,7 +147,10 @@ void librpa_init_qsgw_controls(LibrpaQsgwControls* controls)
                  2147483647,
                  0,
                  0,
-                 1};
+                 1,
+                 1,
+                 80,
+                 1.0e-9};
 }
 LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOptions* options,
                                         const LibrpaQsgwControls* controls)
@@ -188,6 +191,13 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
             input.interband_velocity = controls->interband_velocity != 0;
             input.expand_ibz = controls->expand_ibz != 0;
             input.qsgw_update_hartree = controls->update_hartree != 0;
+            input.qsgw_hartree_inner = controls->hartree_inner != 0;
+            input.qsgw_hartree_max_iter = controls->hartree_max_iter;
+            input.qsgw_hartree_tol_ev = controls->hartree_tol_ev;
+            if (input.qsgw_update_hartree && input.qsgw_hartree_inner &&
+                (input.qsgw_hartree_max_iter < 1 || !std::isfinite(input.qsgw_hartree_tol_ev) ||
+                 input.qsgw_hartree_tol_ev <= 0))
+                throw LIBRPA_INVALID_ARGUMENT("Invalid QSGW Hartree inner loop controls");
 #ifndef LIBRPA_LIBRI_HAS_HARTREE
             if (input.qsgw_update_hartree)
                 throw LIBRPA_INVALID_ARGUMENT(

@@ -363,7 +363,9 @@ blocks:
       original path inputs unchanged when restarting a checkpoint.
       These experimental parameters apply to `task = qsgw`.
       `qsgw_update_hartree = true` adds the physical density-difference Hartree
-      potential to each update. It defaults to true and requires separate
+      potential to each update. The default `qsgw_hartree_inner = true`
+      converges this field at fixed XC within each outer update.
+      Hartree feedback defaults to true and requires separate
       `prefix_coul_hartree` and unwrapped binary-v1 `prefix_lri_coeff_hartree`
       inputs matched to the selected auxiliary basis. Ordinary GW full/cut
       Coulomb matrices and folded coefficients remain unchanged.
@@ -422,6 +424,9 @@ blocks:
       - driver.qsgw_cut_shift_ha
       - driver.qsgw_write_iteration_matrices
       - driver.qsgw_update_hartree
+      - driver.qsgw_hartree_inner
+      - driver.qsgw_hartree_max_iter
+      - driver.qsgw_hartree_tol_ev
       - driver.qsgw_output_qp
       - driver.qsgw_export_hamiltonian_for_pyatb
       - driver.qsgw_headwing_velocity

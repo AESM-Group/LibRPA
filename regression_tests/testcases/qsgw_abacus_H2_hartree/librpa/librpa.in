@@ -33,6 +33,8 @@ anacon_nfreq = -1
 vq_threshold = 0
 cs_threshold = 0
 sqrt_coulomb_threshold = 0
+# Keep the stored two-step lagged-feedback reference.
+qsgw_hartree_inner = false
 qsgw_mixer = none
 qsgw_cut_mode = 0
 qsgw_min_iter = 2

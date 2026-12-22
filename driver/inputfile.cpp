@@ -608,6 +608,9 @@ void parse_inputfile_to_params(const std::string &fn)
         parse_qsgw_bool(parser, "qsgw_write_iteration_matrices",
                         driver_params.qsgw_write_iteration_matrices);
         parse_qsgw_bool(parser, "qsgw_update_hartree", driver_params.qsgw_update_hartree);
+        parse_qsgw_bool(parser, "qsgw_hartree_inner", driver_params.qsgw_hartree_inner);
+        parse_qsgw_int(parser, "qsgw_hartree_max_iter", driver_params.qsgw_hartree_max_iter);
+        parse_qsgw_double(parser, "qsgw_hartree_tol_ev", driver_params.qsgw_hartree_tol_ev);
         parse_qsgw_bool(parser, "qsgw_output_qp", driver_params.qsgw_output_qp);
         parse_qsgw_bool(parser, "qsgw_export_hamiltonian_for_pyatb",
                         driver_params.qsgw_export_hamiltonian_for_pyatb);
