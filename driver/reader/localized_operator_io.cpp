@@ -1,7 +1,12 @@
 #include "localized_operator_io.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -10,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -102,10 +108,141 @@ void skip_comment_lines(std::istream& input)
     }
 }
 
-void csr_marker(std::istream& input, const std::string& expected)
+// The number grammar below runs on two character sources: the stream buffer of
+// a file, to find where its R blocks end, and the text of one block, to convert
+// it. peek() returns EOF at the end.
+struct StreamChars
+{
+    std::streambuf& buffer;
+    int peek() { return buffer.sgetc(); }
+    void next() { buffer.sbumpc(); }
+};
+
+// [p, end) must be followed by a NUL, which stops strtol and strtod.
+struct TextChars
+{
+    const char *p, *end;
+    int peek() const { return p < end ? static_cast<unsigned char>(*p) : EOF; }
+    void next()
+    {
+        if (p < end) ++p;
+    }
+};
+
+bool getline(TextChars& input, std::string& text)
+{
+    if (input.p == input.end) return false;
+    const char* newline = std::find(input.p, input.end, '\n');
+    text.assign(input.p, newline);
+    input.p = newline == input.end ? newline : newline + 1;
+    return true;
+}
+
+bool is_digit(const int c) { return c >= '0' && c <= '9'; }
+
+template <class Chars>
+void skip_space(Chars& input)
+{
+    for (int c = input.peek(); c == ' ' || (c >= '\t' && c <= '\r'); c = input.peek())
+        input.next();
+}
+
+template <class Chars>
+bool skip_int(Chars& input)
+{
+    skip_space(input);
+    if (input.peek() == '+' || input.peek() == '-') input.next();
+    if (!is_digit(input.peek())) return false;
+    while (is_digit(input.peek())) input.next();
+    return true;
+}
+
+// Passes the characters that libstdc++ stream extraction collects for a double
+// in the C locale: a sign, digits with one decimal point, then one exponent
+// marker after a mantissa digit, with its own sign. The token can be invalid.
+template <class Chars>
+void skip_real(Chars& input)
+{
+    skip_space(input);
+    if (input.peek() == '+' || input.peek() == '-') input.next();
+    bool mantissa = false, point = false;
+    for (;; input.next())
+    {
+        const int c = input.peek();
+        if (is_digit(c))
+            mantissa = true;
+        else if (c == '.' && !point)
+            point = true;
+        else
+            break;
+    }
+    if (!mantissa || (input.peek() != 'e' && input.peek() != 'E')) return;
+    input.next();
+    if (input.peek() == '+' || input.peek() == '-') input.next();
+    while (is_digit(input.peek())) input.next();
+}
+
+// "re", "(re)" or "(re,im)", as operator>> for std::complex<double>.
+// real(k) reads part k and returns whether it is valid.
+template <class Chars, class Real>
+bool complex_parts(Chars& input, const Real& real)
+{
+    skip_space(input);
+    if (input.peek() != '(') return real(0);
+    input.next();
+    if (!real(0)) return false;
+    skip_space(input);
+    int c = input.peek();
+    input.next();
+    if (c == ',')
+    {
+        if (!real(1)) return false;
+        skip_space(input);
+        c = input.peek();
+        input.next();
+    }
+    return c == ')';
+}
+
+bool read_int(TextChars& input, int& value)
+{
+    skip_space(input);
+    const char* begin = input.p;
+    if (!skip_int(input)) return false;
+    errno = 0;
+    const long parsed = std::strtol(begin, nullptr, 10);
+    if (errno == ERANGE || parsed < INT_MIN || parsed > INT_MAX) return false;
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+bool read_real(TextChars& input, double& value)
+{
+    skip_space(input);
+    const char* begin = input.p;
+    skip_real(input);
+    if (input.p == begin) return false;
+    char* end = nullptr;
+    errno = 0;
+    value = std::strtod(begin, &end);
+    if (end != input.p)
+    {
+        // strtod also takes forms outside the grammar, such as "0x1p3".
+        const std::string token(begin, input.p);
+        errno = 0;
+        value = std::strtod(token.c_str(), &end);
+        if (end != token.c_str() + token.size()) return false;
+    }
+    // Overflow is an error. Underflow is not. Compare with a finite number,
+    // because -ffast-math can remove a test for infinity.
+    return errno != ERANGE || std::abs(value) < 1.0;
+}
+
+template <class Input>
+void csr_marker(Input& input, const std::string& expected)
 {
     std::string text;
-    while (std::getline(input, text))
+    while (getline(input, text))
     {
         const auto first = text.find_first_not_of(" \t\r");
         if (first == std::string::npos) continue;
@@ -117,31 +254,68 @@ void csr_marker(std::istream& input, const std::string& expected)
     throw std::runtime_error("Missing " + expected + " in QSGW AO CSR input");
 }
 
-Matz matrix(std::istream& input, const int n, const int nnz, const bool empty_has_pointers,
-            const bool upper_only = true, const CsrFormat format = CsrFormat::Legacy)
+// One R block of a CSR file: its header and the byte range of its body.
+struct CsrBlock
 {
-    if (nnz < 0 || static_cast<long long>(nnz) > static_cast<long long>(n) * n)
-        throw std::runtime_error("Invalid QSGW AO CSR nonzero count");
-    Matz result(n, n, MAJOR::ROW);
-    std::fill(result.ptr(), result.ptr() + result.size(), cplxdb{});
-    if (nnz == 0 && !empty_has_pointers && format != CsrFormat::Modern) return result;
+    const std::string* file;
+    int n, nnz;
+    bool empty_has_pointers, upper_only;
+    CsrFormat format;
+    double scale;
+    std::streamoff begin = 0, end = 0;
+    Matz value{};
+
+    bool has_body() const
+    {
+        return nnz != 0 || empty_has_pointers || format == CsrFormat::Modern;
+    }
+    void check_count() const
+    {
+        if (nnz < 0 || static_cast<long long>(nnz) > static_cast<long long>(n) * n)
+            throw std::runtime_error("Invalid QSGW AO CSR nonzero count");
+    }
+};
+
+// Converts one block. Only its own text is in memory, and only until the dense
+// matrix is allocated.
+Matz matrix(const CsrBlock& block)
+{
+    const int n = block.n, nnz = block.nnz;
+    block.check_count();
+    if (!block.has_body()) return Matz(n, n, MAJOR::ROW);  // zero-filled
+    const bool modern = block.format == CsrFormat::Modern;
     std::vector<cplxdb> values(nnz);
     std::vector<int> columns(nnz), pointers(n + 1);
-    if (format == CsrFormat::Modern) csr_marker(input, "# CSR values");
-    for (auto& x : values)
-        if (!(input >> x) || !std::isfinite(x.real()) || !std::isfinite(x.imag()))
-            throw std::runtime_error("Invalid QSGW AO CSR value");
-    if (format == CsrFormat::Modern) csr_marker(input, "# CSR column indices");
-    for (auto& x : columns)
-        if (!(input >> x) || x < 0 || x >= n)
-            throw std::runtime_error("Invalid QSGW AO CSR column");
-    if (format == CsrFormat::Modern) csr_marker(input, "# CSR row pointers");
-    for (auto& x : pointers)
-        if (!(input >> x) || x < 0 || x > nnz)
-            throw std::runtime_error("Invalid QSGW AO CSR row pointer");
+    {
+        std::string text(static_cast<std::size_t>(block.end - block.begin), '\0');
+        std::ifstream file(*block.file);
+        if (!file.seekg(block.begin) || !file.read(&text[0], text.size()))
+            throw std::runtime_error("Cannot read a QSGW AO CSR block from " + *block.file);
+        TextChars input{text.data(), text.data() + text.size()};
+        if (modern) csr_marker(input, "# CSR values");
+        for (auto& x : values)
+        {
+            double part[2] = {0.0, 0.0};
+            if (!complex_parts(input, [&](const int k) { return read_real(input, part[k]); }))
+                throw std::runtime_error("Invalid QSGW AO CSR value");
+            // The scale is positive, so the elements that are not stored stay zero.
+            x = cplxdb(part[0], part[1]) * block.scale;
+        }
+        if (modern) csr_marker(input, "# CSR column indices");
+        for (auto& x : columns)
+            if (!read_int(input, x) || x < 0 || x >= n)
+                throw std::runtime_error("Invalid QSGW AO CSR column");
+        if (modern) csr_marker(input, "# CSR row pointers");
+        for (auto& x : pointers)
+            if (!read_int(input, x) || x < 0 || x > nnz)
+                throw std::runtime_error("Invalid QSGW AO CSR row pointer");
+        if (input.p != input.end)
+            throw std::logic_error("The scan and the conversion of a QSGW AO CSR block differ");
+    }
     if (pointers.front() != 0 || pointers.back() != nnz ||
         !std::is_sorted(pointers.begin(), pointers.end()))
         throw std::runtime_error("Invalid QSGW AO CSR row range");
+    Matz result(n, n, MAJOR::ROW);  // zero-filled
     for (int row = 0; row < n; ++row)
     {
         int previous = -1;
@@ -150,10 +324,80 @@ Matz matrix(std::istream& input, const int n, const int nnz, const bool empty_ha
             if (columns[j] <= previous)
                 throw std::runtime_error("QSGW AO CSR columns are not unique and ordered");
             previous = columns[j];
-            if (!upper_only || columns[j] >= row) result(row, columns[j]) = values[j];
+            if (!block.upper_only || columns[j] >= row) result(row, columns[j]) = values[j];
         }
     }
     return result;
+}
+
+// Moves the stream past a block body without converting it. Returns false
+// where the text stops following the format.
+bool skip_body(std::istream& input, const CsrBlock& block)
+{
+    try
+    {
+        block.check_count();
+        if (!block.has_body()) return true;
+        const bool modern = block.format == CsrFormat::Modern;
+        StreamChars chars{*input.rdbuf()};
+        const auto skip_part = [&](int)
+        {
+            skip_real(chars);
+            return true;
+        };
+        if (modern) csr_marker(input, "# CSR values");
+        for (int j = 0; j < block.nnz; ++j)
+            if (!complex_parts(chars, skip_part)) return false;
+        if (modern) csr_marker(input, "# CSR column indices");
+        for (int j = 0; j < block.nnz; ++j)
+            if (!skip_int(chars)) return false;
+        if (modern) csr_marker(input, "# CSR row pointers");
+        for (int j = 0; j <= block.n; ++j)
+            if (!skip_int(chars)) return false;
+        return true;
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+}
+
+// Records the block whose body starts at the stream position and moves past it.
+void add_block(std::istream& input, std::vector<CsrBlock>& blocks, CsrBlock block)
+{
+    const auto offset = [&]
+    {
+        const std::streamoff position =
+            input.rdbuf()->pubseekoff(0, std::ios::cur, std::ios::in);
+        if (position < 0) throw std::runtime_error("Cannot seek in " + *block.file);
+        return position;
+    };
+    block.begin = offset();
+    const bool complete = skip_body(input, block);
+    block.end = offset();
+    blocks.push_back(std::move(block));
+    // convert_blocks() finds the actual error in this block or an earlier one.
+    if (!complete) throw std::logic_error("Unidentified error in a QSGW AO CSR block");
+}
+
+// Converts the blocks in parallel. Rethrows the first error in file order.
+void convert_blocks(std::vector<CsrBlock>& blocks)
+{
+    std::vector<std::exception_ptr> errors(blocks.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+    {
+        try
+        {
+            blocks[i].value = matrix(blocks[i]);
+        }
+        catch (...)
+        {
+            errors[i] = std::current_exception();
+        }
+    }
+    for (const auto& error : errors)
+        if (error) std::rethrow_exception(error);
 }
 
 std::set<Vector3_Order<int>> csr_support(const librpa_int::LocalizedMatrix& blocks, const int n,
@@ -230,41 +474,60 @@ librpa_int::LocalizedAoOperators read_headwing_ao_operators(const std::string& o
     const auto [n, ns, format_s] = header(s);
     const auto [nr, nr_blocks, format_r] = header(r);
     if (n != nr) throw std::runtime_error("QSGW head/wing S(R) and r(R) dimensions differ");
+    // S(R) in file order, then r_x, r_y and r_z for each R.
+    std::vector<CsrBlock> blocks;
+    std::vector<Vector3_Order<int>> cells;
+    try
+    {
+        std::set<Vector3_Order<int>> overlap_cells, position_cells;
+        for (int i = 0; i < ns; ++i)
+        {
+            int x, y, z, nnz;
+            skip_comment_lines(s);
+            if (!(s >> x >> y >> z >> nnz))
+                throw std::runtime_error("Incomplete QSGW overlap R block");
+            add_block(s, blocks, {&overlap_file, n, nnz, false, true, format_s, 1.0});
+            cells.emplace_back(x, y, z);
+            if (!overlap_cells.insert(cells.back()).second)
+                throw std::runtime_error("Duplicate QSGW overlap R block");
+        }
+        for (int i = 0; i < nr_blocks; ++i)
+        {
+            int x, y, z;
+            skip_comment_lines(r);
+            if (!(r >> x >> y >> z)) throw std::runtime_error("Incomplete QSGW position R block");
+            for (int a = 0; a < 3; ++a)
+            {
+                int nnz;
+                if (!(r >> nnz)) throw std::runtime_error("Incomplete QSGW position nonzero count");
+                add_block(r, blocks,
+                          {&position_file, n, nnz, format_r == CsrFormat::Compact, true, format_r,
+                           position_scale_bohr});
+                cells.emplace_back(x, y, z);
+                if (a == 0 && !position_cells.insert(cells.back()).second)
+                    throw std::runtime_error("Duplicate QSGW position R block");
+            }
+        }
+        std::string trailing;
+        skip_comment_lines(s);
+        skip_comment_lines(r);
+        if (s >> trailing || r >> trailing) throw std::runtime_error("Trailing QSGW AO CSR data");
+    }
+    catch (...)
+    {
+        // An error inside an earlier block comes first.
+        convert_blocks(blocks);
+        throw;
+    }
+    convert_blocks(blocks);
     librpa_int::LocalizedAoOperators result;
     result.dimension = n;
-    for (int i = 0; i < ns; ++i)
+    const std::size_t n_overlap = ns;
+    for (std::size_t i = 0; i < blocks.size(); ++i)
     {
-        int x, y, z, nnz;
-        skip_comment_lines(s);
-        if (!(s >> x >> y >> z >> nnz)) throw std::runtime_error("Incomplete QSGW overlap R block");
-        if (!result.overlap
-                 .emplace(Vector3_Order<int>(x, y, z), matrix(s, n, nnz, false, true, format_s))
-                 .second)
-            throw std::runtime_error("Duplicate QSGW overlap R block");
+        auto& target = i < n_overlap ? result.overlap : result.position[(i - n_overlap) % 3];
+        target.emplace(cells[i], std::move(blocks[i].value));
     }
-    for (int i = 0; i < nr_blocks; ++i)
-    {
-        int x, y, z;
-        skip_comment_lines(r);
-        if (!(r >> x >> y >> z)) throw std::runtime_error("Incomplete QSGW position R block");
-        for (int a = 0; a < 3; ++a)
-        {
-            int nnz;
-            if (!(r >> nnz)) throw std::runtime_error("Incomplete QSGW position nonzero count");
-            if (!result.position[a]
-                     .emplace(Vector3_Order<int>(x, y, z),
-                              matrix(r, n, nnz, format_r == CsrFormat::Compact, true, format_r))
-                     .second)
-                throw std::runtime_error("Duplicate QSGW position R block");
-        }
-    }
-    std::string trailing;
-    skip_comment_lines(s);
-    skip_comment_lines(r);
-    if (s >> trailing || r >> trailing) throw std::runtime_error("Trailing QSGW AO CSR data");
-    for (auto& component : result.position)
-        for (auto& [cell, block] : component)
-            for (std::size_t j = 0; j < block.size(); ++j) block.ptr()[j] *= position_scale_bohr;
     return result;
 }
 
@@ -276,21 +539,37 @@ librpa_int::LocalizedMatrix read_headwing_hamiltonian_csr(const std::string& fil
     std::ifstream input(filename);
     if (!input) throw std::runtime_error("Cannot open head/wing H(R) CSR input: " + filename);
     const auto [n, nr, format] = header(input);
-    librpa_int::LocalizedMatrix result;
-    for (int i = 0; i < nr; ++i)
+    std::vector<CsrBlock> blocks;
+    std::vector<Vector3_Order<int>> cells;
+    try
     {
-        int x, y, z, nnz;
+        std::set<Vector3_Order<int>> unique_cells;
+        for (int i = 0; i < nr; ++i)
+        {
+            int x, y, z, nnz;
+            skip_comment_lines(input);
+            if (!(input >> x >> y >> z >> nnz))
+                throw std::runtime_error("Incomplete head/wing Hamiltonian R block");
+            add_block(input, blocks, {&filename, n, nnz, false, false, format, energy_scale_ha});
+            cells.emplace_back(x, y, z);
+            if (!unique_cells.insert(cells.back()).second)
+                throw std::runtime_error("Duplicate head/wing Hamiltonian R block");
+        }
+        std::string trailing;
         skip_comment_lines(input);
-        if (!(input >> x >> y >> z >> nnz))
-            throw std::runtime_error("Incomplete head/wing Hamiltonian R block");
-        auto block = matrix(input, n, nnz, false, false, format);
-        for (std::size_t j = 0; j < block.size(); ++j) block.ptr()[j] *= energy_scale_ha;
-        if (!result.emplace(Vector3_Order<int>(x, y, z), std::move(block)).second)
-            throw std::runtime_error("Duplicate head/wing Hamiltonian R block");
+        if (input >> trailing)
+            throw std::runtime_error("Trailing head/wing Hamiltonian CSR data");
     }
-    std::string trailing;
-    skip_comment_lines(input);
-    if (input >> trailing) throw std::runtime_error("Trailing head/wing Hamiltonian CSR data");
+    catch (...)
+    {
+        // An error inside an earlier block comes first.
+        convert_blocks(blocks);
+        throw;
+    }
+    convert_blocks(blocks);
+    librpa_int::LocalizedMatrix result;
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+        result.emplace(cells[i], std::move(blocks[i].value));
     return result;
 }
 void write_headwing_hamiltonian_csr(const std::string& filename,

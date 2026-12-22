@@ -31,6 +31,11 @@ target_link_libraries(test_driver_params PRIVATE librpa_file_reader)
 target_compile_options(test_driver_params PRIVATE -UNDEBUG)
 add_test(NAME test_driver_params COMMAND $<TARGET_FILE:test_driver_params>)
 
+add_executable(test_localized_operator_io test_localized_operator_io.cpp)
+target_link_libraries(test_localized_operator_io PRIVATE librpa_file_reader)
+target_compile_options(test_localized_operator_io PRIVATE -UNDEBUG)
+add_test(NAME test_localized_operator_io COMMAND $<TARGET_FILE:test_localized_operator_io>)
+
 add_executable(test_bz_mapping test_bz_mapping.cpp)
 target_link_libraries(test_bz_mapping PRIVATE librpa_file_reader)
 target_compile_options(test_bz_mapping PRIVATE -UNDEBUG)
