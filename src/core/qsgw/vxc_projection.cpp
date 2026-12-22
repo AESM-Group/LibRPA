@@ -82,32 +82,34 @@ Matz project_vxc_nao_to_fixed_basis(const Matz& vxc_nao,
     validate_hermitian_matrix(vxc_nao, reference.get_n_aos() * spinor_count, "QSGW NAO Vxc matrix");
     Matz result(reference.get_n_bands(), reference.get_n_bands(),
                 MAJOR::ROW);
-    for (int bra = 0; bra < reference.get_n_bands(); ++bra)
+    // P[(a,s),b] = C_s[b,a]. Keep the native AO-major spin ordering.
+    // Compute P^H (V P) with the project's BLAS wrappers. All spin blocks enter.
+    const int nb = reference.get_n_bands();
+    const int dim = reference.get_n_aos() * spinor_count;
+    Matz P(dim, nb, MAJOR::ROW), adjP(nb, dim, MAJOR::ROW);
+    for (int s = 0; s < spinor_count; ++s)
     {
-        for (int ket = 0; ket < reference.get_n_bands(); ++ket)
-        {
-            for (int bra_spinor = 0; bra_spinor < spinor_count; ++bra_spinor)
+        const auto& c = reference.get_eigenvectors().at(spin).at(s).at(kpoint);
+        for (int a = 0; a < reference.get_n_aos(); ++a)
+            for (int b = 0; b < nb; ++b)
             {
-                const ComplexMatrix& bra_wfc =
-                    reference.get_eigenvectors().at(spin).at(bra_spinor).at(kpoint);
-                for (int ket_spinor = 0; ket_spinor < spinor_count; ++ket_spinor)
-                {
-                    const ComplexMatrix& ket_wfc =
-                        reference.get_eigenvectors().at(spin).at(ket_spinor).at(kpoint);
-                    for (int row = 0; row < reference.get_n_aos(); ++row)
-                    {
-                        for (int column = 0; column < reference.get_n_aos(); ++column)
-                        {
-                            result(bra, ket) += std::conj(bra_wfc(bra, row)) *
-                                                vxc_nao(row * spinor_count + bra_spinor,
-                                                        column * spinor_count + ket_spinor) *
-                                                ket_wfc(ket, column);
-                        }
-                    }
-                }
+                const int i = a * spinor_count + s;
+                P(i, b) = c(b, a);
+                adjP(b, i) = std::conj(P(i, b));
             }
-        }
     }
+    Matz work(dim, nb, MAJOR::ROW);
+    if (vxc_nao.is_row_major())
+        matmul(vxc_nao, P, work);
+    else
+    {
+        Matz copy(dim, dim, MAJOR::ROW);
+        for (int i = 0; i < dim; ++i)
+            for (int j = 0; j < dim; ++j)
+                copy(i, j) = vxc_nao(i, j);
+        matmul(copy, P, work);
+    }
+    matmul(adjP, work, result);
     validate_hermitian_matrix(result, reference.get_n_bands(),
                               "QSGW projected Vxc matrix");
     return result;

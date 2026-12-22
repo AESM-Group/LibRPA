@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "../core/qsgw/fixed_basis.h"
+#include "../core/qsgw/vxc_projection.h"
 
 using librpa_int::ComplexMatrix;
 using librpa_int::cplxdb;
@@ -374,6 +375,44 @@ void test_velocity_basis_unitary_is_aligned_to_fixed_reference()
     assert_velocity_equal(rounded_velocity, reference_velocity);
 }
 
+void test_complex_nao_projection_in_fixed_basis()
+{
+    // Two KS states in four AO components. In the spinor case the order is
+    // (0 up, 0 down, 1 up, 1 down), and V includes spin-flip terms.
+    const cplxdb i(0.0, 1.0);
+    const cplxdb states[2][4] = {{1.0, 0.0, 0.0, i}, {0.0, i, 1.0, 0.0}};
+    const cplxdb v[4][4] = {{2.0, 2.0, 1.0 + i, i},
+                            {2.0, 4.0, -2.0 * i, 0.0},
+                            {1.0 - i, 2.0 * i, 6.0, 0.0},
+                            {-i, 0.0, 0.0, 8.0}};
+    for (const int spinors : {1, 2})
+    {
+        const int aos = 4 / spinors;
+        MeanField reference(1, 1, 2, aos, spinors);
+        for (int s = 0; s < spinors; ++s)
+        {
+            ComplexMatrix block(2, aos);
+            for (int b = 0; b < 2; ++b)
+                for (int a = 0; a < aos; ++a)
+                    block(b, a) = states[b][a * spinors + s] / std::sqrt(2.0);
+            reference.get_eigenvectors()[0][s][0] = block;
+        }
+        for (const auto order : {librpa_int::MAJOR::ROW, librpa_int::MAJOR::COL})
+        {
+            Matz potential(4, 4, order);
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c) potential(r, c) = v[r][c];
+            const auto projected = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+                potential, reference, 0, 0);
+            assert(projected.nr() == 2 && projected.nc() == 2 && projected.is_row_major());
+            assert_close(projected(0, 0), 4.0);
+            assert_close(projected(0, 1), cplxdb(0.5, 1.5));
+            assert_close(projected(1, 0), cplxdb(0.5, -1.5));
+            assert_close(projected(1, 1), 3.0);
+        }
+    }
+}
+
 void test_rectangular_reference_frame_preserves_saved_rotation()
 {
     for (const int spinors : {1, 2})
@@ -443,6 +482,7 @@ int main()
 {
     test_scoped_reference_eigenvectors_restores_live_state();
     test_fixed_reference_updates_live_wfc_from_mf0_each_iteration();
+    test_complex_nao_projection_in_fixed_basis();
     test_rectangular_reference_frame_preserves_saved_rotation();
     test_velocity_basis_unitary_is_aligned_to_fixed_reference();
     std::cout << "test_qsgw_fixed_basis: all tests passed\n";
