@@ -3893,20 +3893,38 @@ void diele_func::construct_L(const int ifreq, ArrayDesc &desc_body, const BlacsC
 
 void diele_func::get_g_enclosing_gamma_2d()
 {
-    g_enclosing_gamma.clear();
-    g_enclosing_gamma.resize(8);
-    int ik = 0;
-    const auto G = pbc_.G;
-    for (int a = -1; a <= 1; a++)
+    // Fractional rows multiply G from the left in pbc.cpp. An obtuse
+    // superbase gives the three plane pairs even for unreduced meshes.
+    // See docs/theory/gw/gamma_cell_2d.md.
+    const auto &g = pbc_.G;
+    std::array<Vector3<double>, 3> v;
+    v[1] = Vector3<double>(g.e11, g.e12, 0.0) / double(pbc_.period.x);
+    v[2] = Vector3<double>(g.e21, g.e22, 0.0) / double(pbc_.period.y);
+    v[0] = -(v[1] + v[2]);
+    const double tol = 16.0 * std::numeric_limits<double>::epsilon();
+    for (int step = 0; ; ++step)
     {
-        for (int b = -1; b <= 1; b++)
-        {
-            if (a == 0 && b == 0) continue;
-            g_enclosing_gamma.at(ik) = {G.e11 * a / pbc_.period.x + G.e12 * b / pbc_.period.y,
-                                        G.e21 * a / pbc_.period.x + G.e22 * b / pbc_.period.y, 0.0};
-            ik++;
-        }
+        int a = -1, b = -1;
+        double largest = 0.0;
+        for (int i = 0; i < 2; ++i)
+            for (int j = i + 1; j < 3; ++j)
+            {
+                const double product = v[i] * v[j];
+                if (product > largest && product > tol * v[i].norm() * v[j].norm())
+                {
+                    largest = product;
+                    a = i;
+                    b = j;
+                }
+            }
+        if (a < 0) break;
+        if (step == 1000000)
+            throw LIBRPA_RUNTIME_ERROR("2D Gamma-cell lattice reduction did not converge");
+        // The remaining index is 3 - a - b. Preserve the zero sum.
+        v[3 - a - b] += v[a] * 2.0;
+        v[a] = -v[a];
     }
+    g_enclosing_gamma = {v[1], v[2], v[1] + v[2]};
 };
 
 void diele_func::calculate_q_gamma()
@@ -3936,29 +3954,26 @@ void diele_func::calculate_q_gamma()
 
 void diele_func::calculate_q_gamma_2d()
 {
-    q_gamma.clear();
+    // Each pair of opposite bisectors bounds |q . (2g / |g|^2)| by 1.
+    std::array<Vector3<double>, 3> planes;
+    for (std::size_t i = 0; i < planes.size(); ++i)
+    {
+        const auto &g = g_enclosing_gamma.at(i);
+        const double norm2 = g.norm2();
+        if (!(norm2 > 0.0) || !std::isfinite(norm2))
+            throw LIBRPA_RUNTIME_ERROR("invalid 2D Gamma-cell plane");
+        planes[i] = g * (2.0 / norm2);
+    }
     q_gamma.resize(qw_leb.size());
     const int n = qw_leb.size();
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(static)
     for (int ileb = 0; ileb != n; ileb++)
     {
-        double qmax = 1.0e10;
-        Vector3_Order<double> q_quta = {qx_leb[ileb], qy_leb[ileb], qz_leb[ileb]};
-        if (use_2d_dielectric)
-        {
-            for (int ik = 0; ik != 8; ik++)
-            {
-                double denominator =
-                    q_quta.x * g_enclosing_gamma[ik].x + q_quta.y * g_enclosing_gamma[ik].y;
-                if (denominator > 1.0e-10)
-                {
-                    double numerator = 0.5 * g_enclosing_gamma[ik] * g_enclosing_gamma[ik];
-                    double temp = numerator / denominator;
-                    qmax = std::min(qmax, temp);
-                }
-            }
-        }
-        q_gamma[ileb] = qmax;
+        const Vector3<double> direction(qx_leb[ileb], qy_leb[ileb], 0.0);
+        double inverse_radius = 0.0;
+        for (const auto &plane : planes)
+            inverse_radius = std::max(inverse_radius, std::abs(direction * plane));
+        q_gamma[ileb] = 1.0 / inverse_radius;
     }
 };
 

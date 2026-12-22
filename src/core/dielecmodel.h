@@ -258,7 +258,7 @@ private:
     size_t n_nonsingular;
     // Lebedev-Laikov angular grid; qw has absorbed 4Pi.
     std::vector<double> qx_leb, qy_leb, qz_leb, qw_leb;
-    // gamma reciprocal lattice vector, (27-1)*3
+    // 26 mesh neighbors in 3D or one vector per opposite plane pair in 2D.
     std::vector<Vector3_Order<double>> g_enclosing_gamma;
     std::vector<double> q_gamma;
     double vol_gamma = 0.0;
