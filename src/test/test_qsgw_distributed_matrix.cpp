@@ -7,6 +7,7 @@
 #include <cassert>
 #include <complex>
 #include <iostream>
+#include <limits>
 
 #include "../core/qsgw/distributed_matrix.h"
 #include "../io/global_io.h"
@@ -132,6 +133,43 @@ void test_spin_k_matrix_map_is_broadcast_with_layout(const librpa_int::MpiCommHa
     assert_close(second(0, 2), {-3.0, 2.5});
 }
 
+void test_spin_k_panels(const librpa_int::MpiCommHandler& comm)
+{
+    // 16 MiB panel, oversized block, direct tail and a nonzero root.
+    const int root = comm.nprocs - 1;
+    SpinKMatrixMap blocks;
+    const int sizes[] = {257, 257, 1025, 719, 719, 719};
+    if (comm.myid == root)
+        for (int k = 0; k < 6; ++k)
+        {
+            Matz m(sizes[k], sizes[k], k % 2 ? MAJOR::COL : MAJOR::ROW);
+            for (std::size_t i = 0; i < m.size(); ++i)
+                m.ptr()[i] = cplxdb(double(k), double(i));
+            blocks[0][k] = std::move(m);
+        }
+    broadcast_spin_k_matrix_map(blocks, root, comm);
+    for (int k = 0; k < 6; ++k)
+    {
+        const auto& m = blocks.at(0).at(k);
+        assert(m.nr() == sizes[k] && m.nc() == sizes[k]);
+        assert(m.major() == (k % 2 ? MAJOR::COL : MAJOR::ROW));
+        for (std::size_t i = 0; i < m.size(); ++i)
+            assert(m.ptr()[i] == cplxdb(double(k), double(i)));
+    }
+    if (comm.myid == root)
+        blocks.at(0).at(5)(0, 0) = std::numeric_limits<double>::infinity();
+    bool rejected = false;
+    try
+    {
+        broadcast_spin_k_matrix_map(blocks, root, comm);
+    }
+    catch (const std::exception&)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -147,6 +185,7 @@ int main(int argc, char** argv)
     blacs.init();
     test_distributed_complex_matrix_is_collected_exactly_once_on_root(blacs);
     test_spin_k_matrix_map_is_broadcast_with_layout(librpa_int::global::mpi_comm_global_h);
+    test_spin_k_panels(librpa_int::global::mpi_comm_global_h);
     blacs.exit();
 
     const int rank = librpa_int::global::myid_global;

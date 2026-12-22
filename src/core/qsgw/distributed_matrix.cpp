@@ -1,5 +1,8 @@
 #include "distributed_matrix.h"
 
+#include "../../mpi/collective_stage.h"
+
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -20,92 +23,100 @@ void broadcast_spin_k_matrix_map(SpinKMatrixMap& values,
         throw std::invalid_argument("QSGW matrix broadcast root is invalid");
     }
 
-    int valid = 1;
-    int block_count = 0;
+    const bool sending = communicator.myid == root;
+    int count = 0;
     std::vector<int> metadata;
-    if (communicator.myid == root)
-    {
-        if (values.empty()) valid = 0;
+    collective_all_stage(communicator, "QSGW matrix broadcast metadata", [&] {
+        if (!sending) return;
+        if (values.empty()) throw std::invalid_argument("QSGW root matrix map is empty");
         for (const auto& [spin, by_kpoint] : values)
         {
-            if (by_kpoint.empty()) valid = 0;
+            if (by_kpoint.empty()) throw std::invalid_argument("QSGW root spin map is empty");
             for (const auto& [kpoint, matrix] : by_kpoint)
             {
                 if (matrix.nr() <= 0 || matrix.nc() <= 0 ||
-                    matrix.nr() > std::numeric_limits<int>::max() /
-                                      matrix.nc())
+                    matrix.nr() > std::numeric_limits<int>::max() / matrix.nc() ||
+                    count >= std::numeric_limits<int>::max() / 5)
+                    throw std::invalid_argument("QSGW matrix broadcast exceeds MPI limits");
+                for (std::size_t i = 0; i < matrix.size(); ++i)
                 {
-                    valid = 0;
-                    continue;
+                    const auto z = matrix.ptr()[i];
+                    if (!std::isfinite(z.real()) || !std::isfinite(z.imag()))
+                        throw std::invalid_argument("QSGW root matrix contains non-finite data");
                 }
-                for (int index = 0; index < matrix.nr() * matrix.nc(); ++index)
-                {
-                    const cplxdb value = matrix.ptr()[index];
-                    if (!std::isfinite(value.real()) ||
-                        !std::isfinite(value.imag()))
-                    {
-                        valid = 0;
-                    }
-                }
-                metadata.insert(metadata.end(), {
-                    spin, kpoint, matrix.nr(), matrix.nc(),
-                    static_cast<int>(matrix.major())});
-                ++block_count;
+                metadata.insert(metadata.end(), {spin, kpoint, matrix.nr(), matrix.nc(),
+                                                 static_cast<int>(matrix.major())});
+                ++count;
             }
         }
-        if (block_count <= 0) valid = 0;
-    }
+    });
+    if (communicator.nprocs == 1) return;
+    communicator.bcast(&count, 1, root);
+    collective_all_stage(communicator, "QSGW matrix broadcast key storage", [&] {
+        if (!sending) metadata.resize(5 * count);
+    });
+    communicator.bcast(metadata.data(), 5 * count, root);
 
-    communicator.bcast(&valid, 1, root);
-    if (!valid)
-    {
-        throw std::invalid_argument(
-            "QSGW root matrix map is empty, malformed, or non-finite");
-    }
-    communicator.bcast(&block_count, 1, root);
-    if (communicator.myid != root)
-    {
-        metadata.resize(static_cast<std::size_t>(5 * block_count));
-    }
-    communicator.bcast(metadata.data(), 5 * block_count, root);
-
+    // Preserve mixed layouts and arbitrary spin/k keys. Keep large matrices
+    // on the direct path and bound the staging buffer independently of nk.
+    constexpr int cap = (16u << 20) / sizeof(cplxdb);
     SpinKMatrixMap received;
-    for (int block = 0; block < block_count; ++block)
+    std::vector<Matz*> blocks;
+    std::vector<cplxdb> panel;
+    collective_all_stage(communicator, "QSGW matrix broadcast storage", [&] {
+        int space = 0;
+        blocks.reserve(count);
+        for (int i = 0; i < count; ++i)
+        {
+            const int* key = metadata.data() + 5 * i;
+            const int spin = key[0], k = key[1], rows = key[2], columns = key[3];
+            if (key[4] != static_cast<int>(MAJOR::ROW) && key[4] != static_cast<int>(MAJOR::COL))
+                throw std::runtime_error("QSGW matrix broadcast layout is invalid");
+            if (!sending)
+            {
+                const auto inserted =
+                    received[spin].try_emplace(k, rows, columns, static_cast<MAJOR>(key[4]));
+                if (!inserted.second)
+                    throw std::runtime_error("QSGW matrix broadcast contains duplicate keys");
+            }
+            blocks.push_back(&(sending ? values : received).at(spin).at(k));
+            if (count > 1 && rows * columns <= cap)
+                space = std::min(cap, space + rows * columns);
+        }
+        panel.resize(space);
+    });
+
+    for (int begin = 0; begin < count;)
     {
-        const int offset = 5 * block;
-        const int spin = metadata[offset];
-        const int kpoint = metadata[offset + 1];
-        const int rows = metadata[offset + 2];
-        const int columns = metadata[offset + 3];
-        const int major_raw = metadata[offset + 4];
-        if (rows <= 0 || columns <= 0 ||
-            (major_raw != static_cast<int>(MAJOR::ROW) &&
-             major_raw != static_cast<int>(MAJOR::COL)))
+        int end = begin, used = 0;
+        while (end < count && blocks[end]->size() <= panel.size() - used)
         {
-            throw std::runtime_error(
-                "QSGW matrix broadcast metadata is invalid");
+            used += blocks[end]->size();
+            ++end;
         }
-        Matz matrix(rows, columns, static_cast<MAJOR>(major_raw));
-        if (communicator.myid == root)
+        if (end - begin <= 1)
         {
-            const auto spin_it = values.find(spin);
-            if (spin_it == values.end())
-                throw std::runtime_error(
-                    "QSGW root matrix map changed during broadcast");
-            const auto kpoint_it = spin_it->second.find(kpoint);
-            if (kpoint_it == spin_it->second.end())
-                throw std::runtime_error(
-                    "QSGW root matrix map changed during broadcast");
-            matrix = kpoint_it->second.copy();
+            auto& block = *blocks[begin++];
+            communicator.bcast(block.ptr(), static_cast<int>(block.size()), root);
+            continue;
         }
-        communicator.bcast(matrix.ptr(), rows * columns, root);
-        if (!received[spin].emplace(kpoint, std::move(matrix)).second)
-        {
-            throw std::runtime_error(
-                "QSGW matrix broadcast contains duplicate keys");
-        }
+        int at = 0;
+        if (sending)
+            for (int i = begin; i < end; ++i)
+            {
+                std::copy_n(blocks[i]->ptr(), blocks[i]->size(), panel.data() + at);
+                at += blocks[i]->size();
+            }
+        communicator.bcast(panel.data(), used, root);
+        if (!sending)
+            for (int i = begin; i < end; ++i)
+            {
+                std::copy_n(panel.data() + at, blocks[i]->size(), blocks[i]->ptr());
+                at += blocks[i]->size();
+            }
+        begin = end;
     }
-    values = std::move(received);
+    if (!sending) values = std::move(received);
 }
 
 } // namespace qsgw
