@@ -1727,10 +1727,9 @@ void test_wc_small_gamma_mesh_contract(const BlacsCtxtHandler &blacs_h, const st
 
 double rectangular_gamma_volume_ratio()
 {
-    // The fixture's 2x1x1 mesh in a unit reciprocal cube has Gamma box
-    // half-widths (1/4, 1/2, 1/2) and volume 1/2. Finite angular quadrature
-    // does not give exactly 1 even at zero response; retain that independent
-    // head residual rather than changing the production quadrature.
+    // Independent witness that the 2x1x1 rectangular fixture has a
+    // non-unit angular mass. The correlated interaction must still vanish
+    // in vacuum. The raw averaged inverse is tested in test_rpa_headwing.
     const auto grid = lebedev_laikov::grid(5810);
     double volume = 0.0;
     for (std::size_t i = 0; i != grid.weights.size(); ++i)
@@ -1943,23 +1942,18 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         }
         if (mixed_shell_head && iq == 0)
         {
-            // chi=0 gives E=I; zero velocity/wing gives H=I and Z=A=0.
-            // For h=P_ret e0/||P_ret e0|| and F=U_f U_f^H, the rewrite
-            // returns I-hh^H-F+a0*hh^H. Caller cleanup adds F-I, leaving
-            // (a0-1)hh^H before the two Sc products. Compute h from the
-            // fixture's known eigenbasis, never from production eigenvectors.
+            // E=I, H=I and Z=0. Even a filtered and noncommuting
+            // choice of head must yield zero correlation in every entry.
+            assert(zero_response);
+            assert(std::abs(rectangular_gamma_volume_ratio() - 1.0) > 1e-6);
             expected_channels.zero_out();
-            double retained_norm2 = 0.0;
-            for (int i = 0; i != retained; ++i)
-                retained_norm2 += std::norm(adjoint(i, 0));
-            const double coefficient = (rectangular_gamma_volume_ratio() - 1.0) / retained_norm2;
-            for (int i = 0; i != retained; ++i)
-                for (int j = 0; j != retained; ++j)
-                    expected_channels(i, j) = coefficient * adjoint(i, 0) * std::conj(adjoint(j, 0));
         }
         else if (!ordinary_screening && iq == 0 && (dielectric_option == 3 || dielectric_option == 53))
         {
-            expected_channels(0, 0) = rectangular_gamma_volume_ratio();
+            // The constant head has zero optical response. Subtracting
+            // its own bare moment leaves zero even when sum(rho) != 1.
+            assert(std::abs(rectangular_gamma_volume_ratio() - 1.0) > 1e-6);
+            expected_channels(0, 0) = 1.0;
             for (int i = 0; i != n; ++i)
                 for (int j = 0; j != n; ++j)
                     if (i >= retained || j >= retained) expected_channels(i, j) = 0.0;
@@ -2079,6 +2073,9 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
     }
     // The filtered eigenvector starts inside a block, rather than at its edge.
     verify_gamma_wc_retained_identity(blacs_h, true, false, 3, 2, false, gpu);
+    // The projected s head is not a Coulomb eigenvector. Its vacuum
+    // contribution must also cancel after filtering on the CPU route.
+    if (!gpu) verify_gamma_wc_retained_identity(blacs_h, true, true, 53, 2, false, false, true);
     // Exercise wing scratch larger than the full matrix, including empty MPI owners.
     for (int n : {1, 2})
         verify_gamma_wc_retained_identity(blacs_h, false, false, 3, 1, false, gpu, false, n);

@@ -4375,7 +4375,8 @@ void rewrite_eps_abf_space(
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
     const ArrayDesc &desc_cart,
     const std::vector<double> &qx, const std::vector<double> &qy,
-    const std::vector<double> &qz, const std::vector<double> &rho)
+    const std::vector<double> &qz, const std::vector<double> &rho,
+    bool match_bare_head)
 {
     using Z = std::complex<double>;
     using global::profiler;
@@ -4440,11 +4441,15 @@ void rewrite_eps_abf_space(
                          y * (x * l[1] + y * l[4] + z * l[7]) +
                          z * (x * l[2] + y * l[5] + z * l[8]);
         const auto weight = rho[p] / qlq;
-        a0 += weight;
+        // For Wc integrate the head difference on the same grid. The
+        // body inverse is direction independent and keeps unit weight.
+        a0 += match_bare_head ? weight - rho[p] : weight;
         const std::array<double, 3> q{{x, y, z}};
         for (int j = 0; j != 3; ++j)
             for (int i = 0; i != 3; ++i) k[i + 3 * j] += weight * q[i] * q[j];
     }
+    // The caller subtracts the retained projector, including one bare head.
+    if (match_bare_head) a0 += 1.0;
     local.fill(Z{});
     for (int j = 0; j != 3; ++j)
         for (int i = 0; i != 3; ++i)
@@ -4475,7 +4480,8 @@ void diele_func::rewrite_eps_abf_space(
     const std::complex<double> *weighted_wing, const int ifreq,
     const ArrayDesc &desc, const ArrayDesc &desc_y,
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
-    const ArrayDesc &desc_cart)
+    const ArrayDesc &desc_cart,
+    bool match_bare_head)
 {
     this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, use_2d_dielectric);
     const int nleb = static_cast<int>(qw_leb.size());
@@ -4498,7 +4504,8 @@ void diele_func::rewrite_eps_abf_space(
         for (int i = 0; i != 3; ++i) host_head[i + 3 * j] = head.at(ifreq)(i, j);
     librpa_int::rewrite_eps_abf_space(epsilon, factor, scratch, small, complement,
         weighted_wing, host_head.data(), desc, desc_y, desc_wing, desc_small,
-        desc_cart, qx_leb, qy_leb, qz_leb, rho);
+        desc_cart, qx_leb, qy_leb, qz_leb, rho,
+        match_bare_head && !use_2d_dielectric && !normalize_gamma_cell_weights);
 }
 
 void diele_func::rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block, const int ifreq,

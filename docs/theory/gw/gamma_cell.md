@@ -49,3 +49,41 @@ Consequently, if $2q\cdot v_S\leq |v_S|^2$ for each subset, summing these
 inequalities gives $2q\cdot g\leq |g|^2$ for every $g$. Opposite subsets
 give the same pair of planes. The nonempty subsets omitting $v_0$ therefore
 suffice, with three pairs in 2D and seven in 3D.
+
+## Subtracting the bare interaction in 3D
+
+Let $h$ denote the unit head direction in the retained Coulomb space, $P$
+its full retained projector, $D$ the lifted inverse on the regular body,
+$Z$ the weighted wing and $H$ the Cartesian dielectric head. Set $A=DZ$
+and $L=H-Z^\dagger A$. Inverting the head/body block for direction $u$
+and averaging opposite directions cancels the terms odd in $u$. The even
+inverse is
+
+$$
+D+\frac{hh^\dagger+Auu^T A^\dagger}{u^T L u}.
+$$
+
+For solid-angle weights $w_j$ and cell volume $V_\Gamma$, radial integration
+gives $\rho_j=w_j r(u_j)^3/(3V_\Gamma)$. The finite grid need not integrate
+a constant exactly. Integrate the direction-independent body analytically
+and apply the same quadrature to the screened and bare head. Before the
+external Coulomb factors the correlation interaction is
+
+$$
+D-(P-hh^\dagger)
++\sum_j\rho_j\left[
+  \left(\frac{1}{u_j^T L u_j}-1\right)hh^\dagger
+  +\frac{A u_j u_j^T A^\dagger}{u_j^T L u_j}
+\right].
+$$
+
+The caller already subtracts $P$. The kernel therefore supplies a head
+coefficient $1+\sum_j \rho_j(1/(u_j^T L u_j)-1)$ when preparing this
+subtraction. For zero response, $D=P-hh^\dagger$, $A=0$ and $L=I$, so the
+expression vanishes. Using the raw averaged inverse here leaves
+$(\sum_j\rho_j-1)hh^\dagger$.
+
+A raw inverse request still returns $\sum_j\rho_j/(u_j^T L u_j)$ for the
+head. Normalized cRPA weights already sum to one. Strict 2D computes a
+separate radial average of the complete interaction. Neither requires the
+3D offset. The geometry is shared with the RPA angular quadrature.

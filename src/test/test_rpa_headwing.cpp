@@ -3776,7 +3776,7 @@ double run_abf_case(const BlacsCtxtHandler &blacs_h, int n, int block_size,
                     const Matz &head,
                     const std::vector<std::array<double, 3>> &q_pts,
                     const std::vector<double> &q_rho, double tol,
-                    int n_nonsingular = -1)
+                    int n_nonsingular = -1, bool match_bare_head = false)
 {
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
     if (abf_device_test)
@@ -3790,8 +3790,18 @@ double run_abf_case(const BlacsCtxtHandler &blacs_h, int n, int block_size,
     }
 #endif
     if (n_nonsingular < 0) n_nonsingular = n;
-    const auto ref = coulomb_basis_eps_inv_reference(U, sqrtV, chi0, wing_mu, head,
-                                                     q_pts, q_rho, n_nonsingular);
+    auto ref = coulomb_basis_eps_inv_reference(U, sqrtV, chi0, wing_mu, head,
+                                               q_pts, q_rho, n_nonsingular);
+    if (match_bare_head)
+    {
+        // Only the projector onto the first Coulomb channel changes between
+        // the raw inverse and the inverse prepared for the Wc subtraction.
+        double offset = 1.0;
+        for (double weight : q_rho) offset -= weight;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                ref(i, j) += offset * U(i, 0) * std::conj(U(j, 0));
+    }
     // E = I - sqrt(V) * chi0 * sqrt(V)
     auto E = sqrtV * chi0 * sqrtV;
     E *= -1.0;
@@ -3829,7 +3839,7 @@ double run_abf_case(const BlacsCtxtHandler &blacs_h, int n, int block_size,
                            head_direction, desc_head_direction, head, wing_mu, qx, qy,
                            qz, q_rho, desc, blacs_h,
                            static_cast<std::size_t>(n_nonsingular), 0.0,
-                           use_device);
+                           use_device, nullptr, 0, match_bare_head);
 
     double local_max_err = 0.0;
     for (int ilo = 0; ilo != desc.m_loc(); ++ilo)
@@ -3911,6 +3921,12 @@ void test_abf_space_wing_rewrite_matches_coulomb_basis(const BlacsCtxtHandler &b
     run_abf_case(blacs_h, n, 2, U, sqrtV, chi0, wing_mu, head, q2d, rho2d, 1e-10);
     run_abf_case(blacs_h, n, 1, U, sqrtV, chi0, zero_wing_mu, head, q3d, rho3d, 1e-10);
     run_abf_case(blacs_h, n, 2, U, sqrtV, chi0, zero_wing_mu, head, q3d, rho3d, 1e-10);
+
+    // The six weights sum to 4 pi / 3. With nonzero response this also
+    // distinguishes the bare subtraction from rescaling all the weights.
+    for (const int retained : {n, n - 1})
+        run_abf_case(blacs_h, n, 2, U, sqrtV, chi0, wing_mu, head,
+                     q3d, rho3d, 1e-10, retained, true);
 
     // Wing with a deliberately large component parallel to x1 in each
     // Cartesian column. The Direct-Z path (A = D*Z, no explicit projection)

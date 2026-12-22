@@ -104,6 +104,13 @@
 
 ### Fixed
 
+- Matched the bare and screened optical head integrals for 3D GW with
+  unnormalized Gamma weights. Builds through `1c8e8773` using this path
+  could produce nonzero correlation even at zero response. A rectangular
+  two-point test with option 3 gave a maximum matrix error of 1.9746e-4.
+  The raw inverse, normalized cRPA and strict 2D keep their own conventions.
+  See the [subtraction formula](docs/theory/gw/gamma_cell.md#subtracting-the-bare-interaction-in-3d).
+
 - Corrected the 3D optical Gamma-cell radii. Builds through `1c8e8773`
   could transpose the reciprocal mesh or miss cell faces on skew meshes.
   In a rectangular control a joint 90-degree rotation of the lattice and
