@@ -649,7 +649,7 @@ the spectral representation of $W^{\rm c}$ {cite:p}`ShishkinM06`.
 
 In the conventional reciprocal-space and space-time formulations presented here,
 we instead evaluate $\Sigma^{\rm c}(i\omega_j)$ at a discrete set of imaginary
-frequencies and use [analytic continuation](ac.md) to approximate
+frequencies and use [analytic continuation](analytic_continuation.md) to approximate
 $\Sigma^{\rm c}(E-\mu+i0^+)$ from these samples
 {cite:p}`RojasHN95,RenX12`.
 The static exchange self-energy requires no continuation.
