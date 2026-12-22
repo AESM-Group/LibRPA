@@ -567,11 +567,10 @@
                 file="librpa/EXX_band_spin_*.dat"
                 comparison="cmp_table.abs_diff(1e-4)"
       />
-      <!-- Both legacy spin files have a NaN at k row 25, band 26.
-           The exception is local to this check; new and moved NaNs still fail. -->
-      <validate name="QP band structure (two documented legacy NaNs)"
+      <!-- The adaptive solve must return finite roots on the entire path. -->
+      <validate name="QP band structure"
                 file="librpa/GW_band_spin_*.dat"
-                comparison="cmp_table.abs_diff(1e-4,allow_matching_nan=true)"
+                comparison="cmp_table.abs_diff(1e-4)"
       />
       <!-- <validate name="GW bandgap" -->
       <!--           regex="GW bandgap\(eV\):\s+([-+]?\d*\.\d+)" -->
@@ -600,7 +599,7 @@
          group, and validate_spin_operations_for_storage rejects the
          antiunitary copy as a collinear spin-channel swap. -->
     <testcase name="MnO2 nspin2 symmetry-reduced k-grid, native velocity (abacus input)" directory="g0w0_band_abacus_MnO2_nspin2_sym_kpara_v1_libri">
-      <labels refhash="9060cd32522ffa50f7d2763f51878be95fafe2b3"
+      <labels refhash="04090160230a08f70d26fbb8168cf2b34de301e0"
       />
       <build require_libri="true"
       />
@@ -660,7 +659,7 @@
       />
       <validate name="QP band structure"
                 file="librpa/GW_band_spin_*.dat"
-                comparison="cmp_table.abs_diff(1e-4,allow_matching_nan=true)"
+                comparison="cmp_table.abs_diff(1e-4)"
       />
     </testcase>
 
