@@ -30,6 +30,7 @@
 #include "../core/qpoint_view.h"
 #include "../core/qsgw/headwing_velocity.h"
 #include "../math/la_connector.h"
+#include "../math/lebedev_laikov.h"
 #include "../io/global_io.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../mpi/base_blacs.h"
@@ -926,12 +927,14 @@ void test_rpa_headwing_gamma_cell_volume_uses_reciprocal_lattice()
                          vol_2d / 64.0, 1e-14);
 }
 
-void test_strict_2d_gamma_cell_rotated_and_sheared_bases(const BlacsCtxtHandler &blacs_h)
+void test_gamma_cell_quadrature_in_rotated_and_sheared_bases(const BlacsCtxtHandler &blacs_h)
 {
-    // A rectangular mesh rotated in the xy plane. After shear, the
-    // shortest vector along its second axis has mesh indices (-3, 1).
+    // The same rectangular mesh, with spacings 1, 1/5, 3/4 along rotated
+    // axes, in two different bases. In the sheared basis the shortest
+    // y vector has coefficients (-3,1,0), outside the nearest index shell.
     const double c = 0.8, s = 0.6;
     const Matrix3 rotation(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0);
+    const auto grid = librpa_int::lebedev_laikov::grid(5810);
     const AtomicBasis basis({1});
     MeanField mf(1, 1, 2, 1);
     mf.get_eigenvals()[0](0, 0) = -0.5;
@@ -940,34 +943,43 @@ void test_strict_2d_gamma_cell_rotated_and_sheared_bases(const BlacsCtxtHandler 
     mf.get_weight()[0](0, 1) = 0.0;
     librpa_int::velocity_matrix_t velocity;
     librpa_int::initialize_velocity_matrix(velocity, 1, 1, 2);
-    for (bool shear : {false, true})
-    {
-        PeriodicBoundaryData pbc;
-        pbc.set_period(2, 3, 1);
-        pbc.G = Matrix3(2.0, 0.0, 0.0, shear ? 9.0 : 0.0, 0.6, 0.0, 0.0, 0.0, 3.0) * rotation;
-        pbc.latvec = pbc.G.Inverse().Transpose();
-        diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, basis, {0.5},
-                         1, 2, 1, 1, pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
-        model.use_2d_dielectric = true;
-        model.init(0.0, {});
-        model.cal_head();
-        model.init_wing(0.0, {});
-        model.set_0_wing();
-        librpa_int::RpaHeadwingSettings settings;
-        settings.use_2d_dielectric = true;
-        const auto input = model.get_sternheimer_rpa_headwing_input(0, settings);
-        assert(input.strict_2d_radial);
-        assert(input.directions.size() == 5000);
-        for (const auto &point : input.directions)
+    for (bool planar : {false, true})
+        for (bool shear : {false, true})
         {
-            const auto &u = point.direction;
-            const double x = c * u[0] + s * u[1], y = -s * u[0] + c * u[1];
-            // Half widths 1/2 and 1/10 in internal reciprocal units.
-            const double radius = 0.5 / std::max(std::abs(x), 5.0 * std::abs(y));
-            assert(std::isfinite(point.qmax));
-            require_double_close(point.qmax / librpa_int::TWO_PI, radius, 1e-12);
+            PeriodicBoundaryData pbc;
+            pbc.set_period(2, 3, planar ? 1 : 4);
+            pbc.G = Matrix3(2.0, 0.0, 0.0, shear ? 9.0 : 0.0, 0.6, 0.0,
+                            shear && !planar ? -4.0 : 0.0, shear && !planar ? 1.6 : 0.0, 3.0)
+                    * rotation;
+            pbc.latvec = pbc.G.Inverse().Transpose();
+            diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, basis, {0.5},
+                             1, 2, 1, 1, pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+            model.use_2d_dielectric = planar;
+            model.init(0.0, {});
+            model.cal_head();
+            model.init_wing(0.0, {});
+            model.set_0_wing();
+            librpa_int::RpaHeadwingSettings settings;
+            settings.use_2d_dielectric = planar;
+            const auto input = model.get_sternheimer_rpa_headwing_input(0, settings);
+            assert(input.strict_2d_radial == planar);
+            assert(input.directions.size() == (planar ? 5000 : grid.weights.size()));
+            for (std::size_t i = 0; i < input.directions.size(); ++i)
+            {
+                const auto &point = input.directions[i];
+                const auto &u = point.direction;
+                const double x = c * u[0] + s * u[1], y = -s * u[0] + c * u[1];
+                const double radius = 0.5 / std::max({std::abs(x), 5.0 * std::abs(y),
+                                                       std::abs(u[2]) / 0.75});
+                // Strict 2D exports physical radii. 3D folds the radius
+                // into the weight for a box of volume 1 * 0.2 * 0.75.
+                const double actual = planar ? point.qmax / librpa_int::TWO_PI :
+                    std::cbrt(point.weight * 3.0 * 0.15 /
+                              (2.0 * librpa_int::TWO_PI * grid.weights[i]));
+                assert(std::isfinite(actual));
+                require_double_close(actual, radius, 1e-12);
+            }
         }
-    }
 }
 
 void test_strict_2d_headwing_prefactors_use_inplane_area()
@@ -5604,7 +5616,7 @@ int main(int argc, char *argv[])
         test_rpa_trace_log_average_uses_directional_head_and_wing();
         test_rpa_headwing_regular_body_start_channel();
         test_rpa_headwing_gamma_cell_volume_uses_reciprocal_lattice();
-        test_strict_2d_gamma_cell_rotated_and_sheared_bases(blacs_h);
+        test_gamma_cell_quadrature_in_rotated_and_sheared_bases(blacs_h);
         test_strict_2d_headwing_prefactors_use_inplane_area();
         test_strict_2d_auxiliary_normalization_is_computed_from_basis_metadata();
         test_strict_2d_gamma_cell_uses_physical_reciprocal_measure();

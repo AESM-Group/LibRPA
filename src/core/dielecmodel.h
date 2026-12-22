@@ -258,8 +258,6 @@ private:
     size_t n_nonsingular;
     // Lebedev-Laikov angular grid; qw has absorbed 4Pi.
     std::vector<double> qx_leb, qy_leb, qz_leb, qw_leb;
-    // 26 mesh neighbors in 3D or one vector per opposite plane pair in 2D.
-    std::vector<Vector3_Order<double>> g_enclosing_gamma;
     std::vector<double> q_gamma;
     double vol_gamma = 0.0;
     double strict_2d_pw_to_auxiliary_scale_ = 0.0;
@@ -470,10 +468,7 @@ public:
 
     // Lebedev-Laikov quadrature
     void get_Leb_points();
-    void get_g_enclosing_gamma();
-    void get_g_enclosing_gamma_2d();
     void calculate_q_gamma();
-    void calculate_q_gamma_2d();
     // Apply this object's head tensor and Gamma-cell quadrature to the raw
     // pointer kernel. The caller supplies Y, weighted wing, layout and storage.
     void rewrite_eps_abf_space(

@@ -104,12 +104,18 @@
 
 ### Fixed
 
+- Corrected the 3D optical Gamma-cell radii. Builds through `1c8e8773`
+  could transpose the reciprocal mesh or miss cell faces on skew meshes.
+  In a rectangular control a joint 90-degree rotation of the lattice and
+  dielectric tensor changed the normalized average from 0.314779 to
+  0.152433. See [Gamma-cell geometry](docs/theory/gw/gamma_cell.md).
+
 - Corrected the strict-2D optical Gamma-cell radii. Builds through
   `1c8e8773` could use transposed mesh vectors or miss faces outside
   the first index shell in rotated or skew cells. For a mesh with rows
   (1, 0) and (3, 0.2) at unit periods, the old radius along +x was
   4.42 instead of 0.5 in internal reciprocal units.
-  The 3D quadrature is unchanged. See [planar geometry](docs/theory/gw/gamma_cell_2d.md).
+  See [planar geometry](docs/theory/gw/gamma_cell_2d.md).
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that

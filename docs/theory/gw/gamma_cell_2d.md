@@ -34,6 +34,7 @@ directions have nonnegative dot product. Adding their individual
 bisector inequalities therefore gives $2q\cdot g\le |g|^2$.
 The three pairs are represented by $v_1$, $v_2$ and $v_1+v_2$.
 
-`calculate_q_gamma_2d` evaluates the inverse-radius formula on these
-pairs. The existing strict-2D kernel converts the resulting radii to
-physical wave numbers. The 3D path is independent.
+`calculate_q_gamma` evaluates the inverse-radius formula on the three
+pairs returned by `gamma_cell_planes`. The strict-2D kernel converts
+the resulting radii to physical wave numbers. The [3D calculation](gamma_cell.md)
+shares the plane construction and uses seven pairs and a volume measure.
