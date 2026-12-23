@@ -84,6 +84,10 @@ g_\ell^{(p)}=
 \qquad \ell\ge p\ge1,
 $$
 with $a_p=g_p^{(p)}$ for $p=0,\ldots,N-1$.
+This recurrence assumes nonzero denominators. For example,
+if a self-energy matrix element vanishes at every selected
+node, the first reciprocal difference would give $0/0$.
+LibRPA returns the zero interpolant directly in this case.
 
 Alternatively, we can determine the interpolant by solving
 a linear system using the **barycentric representation**.
@@ -125,6 +129,11 @@ With a denominator of degree $M$, the $[M-1/M]$ approximant
 satisfies $R(z)=O(1/z)$ as $|z|\to\infty$,
 consistent with this asymptotic behavior.
 
+If a reciprocal difference breaks down, LibRPA accepts a
+lower-order continued fraction only if it reproduces all
+selected samples to numerical precision. Otherwise it tries
+the barycentric construction.
+
 ### AAA approximation
 
 Rather than interpolating all samples, we can often obtain
@@ -133,8 +142,9 @@ The **AAA algorithm** (adaptive Antoulas–Anderson) {cite:p}`NakatsukasaY18`
 uses the barycentric representation, Eq. {eq}`ac-barycentric`,
 and selects the support points adaptively.
 
-Starting with the mean of the sampled values as a constant
-approximation, we choose the node with the largest error
+In the original algorithm, we start with the mean of the
+sampled values as a constant approximation. At each step,
+we choose the remaining node with the largest error
 $|R(z_\ell)-f_\ell|$ as the next support point.
 After adding each support point, we update all barycentric
 weights using the remaining samples.
@@ -154,10 +164,24 @@ without changing the ratio in Eq. {eq}`ac-barycentric`.
 A solution is given by the right singular vector of $L$
 associated with its smallest singular value.
 
-We repeat the selection of support points and the update
-of the weights until the maximum approximation error
-falls below a prescribed tolerance or the number of
-support points reaches a chosen limit.
+We repeat the selection and weight update until the maximum
+error meets the prescribed tolerance or the number of support
+points reaches a chosen limit.
+
+LibRPA takes the node with the largest $|f_\ell|$ as the first
+support point. If the limit is one, it uses the first sample.
+Each subsequent support point maximizes $|R(z_\ell)-f_\ell|$
+over the remaining nodes. LibRPA checks the maximum error over
+all samples against `anacon_aaa_tolerance` times the largest
+$|f_\ell|$. If all samples vanish, LibRPA uses one as the scale.
+
+Each remaining node supplies one row of the Loewner matrix.
+To keep at least one row, LibRPA stops when only one node
+remains unselected. It also stops if all unselected nodes
+have zero residual, even if a support point with zero weight
+still contributes to the error. In either case LibRPA keeps
+the current fit. Each process logs only the first fit that
+fails to meet the tolerance.
 
 ### Ridge regression
 
@@ -171,6 +195,9 @@ To make the penalty independent of the units of the frequency
 and function values, we introduce the dimensionless variables
 $u_\ell=z_\ell/s_x$ and $y_\ell=f_\ell/s_y$, where $s_x$ and $s_y$
 are the largest magnitudes of the sample frequencies and values, respectively.
+Before dividing, LibRPA replaces each scale smaller than $10^{-30}$
+by one. Thus, for an identically zero matrix element, $y_\ell=0$
+at every node.
 For $p\leq N$ adjustable coefficients, we choose
 $n_a=\lceil p/2\rceil$ and $n_b=p-n_a$ and write
 $$
@@ -193,6 +220,8 @@ strength of the penalty, while $w_b$ sets its relative
 strength for the denominator.
 The factor $m^2$ penalizes coefficients of higher powers
 more strongly, leaving the constant $a_0$ unpenalized.
+For zero data, $P=0$ and $Q=1$ make all three terms vanish
+and hence minimize the objective.
 
 Restoring the original scales gives the continued value and its
 derivative,

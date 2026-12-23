@@ -555,10 +555,17 @@ direction along which $\mathbf q$ approaches the origin.
 We therefore still need to determine a representative
 inverse dielectric matrix for the $\mathbf q=\mathbf 0$
 point of the momentum-transfer mesh.
-Following {cite:t}`GongH26`, we represent the directional
-limits of the dielectric matrix in the eigenbasis of
-$V_{\rm t}(\mathbf 0)$, with the eigenvector of the largest
-eigenvalue corresponding to the head.
+Following {cite:t}`GongH26`, we average the directional
+limits of the inverse dielectric matrix around $\Gamma$.
+
+In three dimensions, with `replace_w_head = true` and
+`option_dielect_func = 3`, LibRPA takes the head along the
+leading eigenvector of the Coulomb matrix used for screening.
+With the default `use_fullcoul_eps = true`, this matrix is $V(\mathbf 0)$.
+For `option_dielect_func = 53`, LibRPA instead takes the leading
+eigenvector of the $s$ block of the screening Coulomb matrix,
+projects it onto the retained Coulomb subspace and normalizes
+the resulting vector.
 
 Let $\gamma$ denote the region of the Brillouin zone
 represented by the $\Gamma$ point of the momentum-transfer
@@ -624,7 +631,8 @@ Finally, we transform the averaged inverse dielectric
 matrix back to the auxiliary basis.
 To regularize the correlation part of the screened
 interaction, we replace the two external Coulomb factors
-by their truncated counterparts,
+by their truncated counterparts (`use_fullcoul_wc = false`
+by default),
 $$
 W_{\rm t}^{\rm c}(\mathbf 0,i\omega) :=V_{\rm t}^{1/2}(\mathbf 0)
 \left[\overline{\tilde\varepsilon^{-1}}(i\omega)-I\right] V_{\rm t}^{1/2}(\mathbf 0).

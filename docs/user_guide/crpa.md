@@ -582,7 +582,8 @@ onsite kernel; the GW optical convention remains the one selected by the
 ordinary GW calculation. Consequently a cRPA fully screened local comparison
 and GW W should be compared only with explicitly matched optical conventions.
 
-Method selection is shared with GW/QSGW; see [analytic continuation](../theory/analytic_continuation.md).
+For the choice of method and the parameter count used by the driver,
+see [analytic continuation settings](analytic_continuation.md).
 The original C API `librpa_continue_crpa` now uses default Pade settings with
 its requested coefficient count. Use `librpa_continue_crpa_with_options` for
 explicit Padé/AAA/ridge selection and penalties. C++ has the corresponding

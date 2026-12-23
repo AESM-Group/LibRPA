@@ -582,30 +582,41 @@ i_k_point    i_spin
 n           f_n        e_n_ha      e_n_ev
 ...
 ```
-This block contains the energies and occupation numbers of states $\left|\psi_{n,k\sigma}\right\rangle$
-`i_k_point` marks the index of SCF k-point $k$.
-`i_spin` specify the spin channel $\sigma$.
-In each of the following lines, the first integer species the index of state.
-The 3 float numbers stand for the occupation number, the energy in Hartree unit and that in electronvolt
-unit, respectively.
-For spin-unpolarized calculation, `f_n` is a number from 0 to 2, otherwise it is from 0 to 1.
+Each block gives the states at SCF k-point `i_k_point` in spin channel
+`i_spin`. Each row lists the band index, the occupation entry `f_n` and
+the band energy in Hartree and in eV.
 
-**Occupation weights on reduced meshes.** When the SCF k list is symmetry-reduced,
-the occupation column can follow one of two conventions. The native ABACUS
-output of a symmetry-reduced run stores the star multiplicity, so a filled band
-has $\mathrm{occ}_{n\mathbf k}=2|\star(\mathbf k)|n_{\rm ibz}/N_k$, one half of
-it per spin channel in a spin-polarized mean field; the mean over the reduced
-list is then the physical occupation. The PyATB velocity bundle and the
-FHI-aims reader store plain occupations, two at every point for a filled band,
-with no star multiplicity in the column. LibRPA divides by the number of stored
-k points, so the two conventions give different stored weights. For the first
-convention the per-member scale is $1/|\star(\mathbf k)|$; for the second it is
-the active-grid ratio $n_{\rm ibz}/N_k$. Both give $2/N_k$ per member for a
-filled band. The spinor route normalizes its own copy to $w=1/n_{\rm ibz}$
-before the head and wing are built, so the plain rescaling $n_{\rm ibz}/N_k$ is
-exact there. These conventions are consumed by the
-[BZ reduction](../theory/screened_interaction.md#brillouin-zone-reduction) of
-the head and wing.
+The physical occupation $f$ ranges from zero for an empty state to
+$f=2$ for a filled spin-degenerate band or $f=1$ for a filled state
+in a single spin channel or a filled spinor state.
+On a full uniform mesh, `f_n` is simply $f$. On a reduced mesh,
+the file entry can exceed these bounds.
+
+**Occupation weights on reduced meshes.** Let $N_k$ be the number of
+points on the full mesh, $n_{\rm IBZ}$ the number of representatives
+in the irreducible Brillouin zone (IBZ) and $m$ the number of points
+in the star of a representative. In the
+[BZ reduction](../theory/symmetry.md#brillouin-zone-reduction),
+each member must contribute $f/N_k$ to the occupation sum.
+
+On a reduced mesh, ABACUS writes $f m n_{\rm IBZ}/N_k$ in the
+`f_n` column. LibRPA divides this entry by $n_{\rm IBZ}$, giving the
+representative a weight of $fm/N_k$.
+For example, an unshifted $1\times3\times1$ mesh with stars of sizes
+one and two has $n_{\rm IBZ}=2$. For a filled spin-degenerate band,
+the file entries are $4/3$ and $8/3$. Their mean is two.
+Dividing the stored weights $2/3$ and $4/3$ by the respective star
+sizes gives $2/3$ per member.
+
+For the dielectric head and wings, the PyATB velocity bundle and
+FHI-aims supply plain occupations. The bundle reader divides $f$ by
+the number of points on the active list. On a reduced list this gives
+$f/n_{\rm IBZ}$, which LibRPA multiplies by $n_{\rm IBZ}/N_k$ for
+each star member. For spinors kept on the reduced list, LibRPA first
+converts star-weighted occupations to the same $f/n_{\rm IBZ}$.
+With native velocities, LibRPA expands the reduced mean field to
+the full mesh before evaluating the head and wings, so each point
+already carries $f/N_k$.
 
 (ks-eigenvector-scf)=
 ## `KS_eigenvector*`
