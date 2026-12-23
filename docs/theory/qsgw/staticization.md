@@ -80,6 +80,28 @@ For $N=220$ and 317 grid/path points, Mode B's fit count changes from
 matrix cache alone occupies 170,368,000 bytes per k point. These are work and
 allocation counts, not a measurement of whole-GW acceleration or peak memory.
 
+## Active window under the shifted-reference cut
+
+For a live spectrum $\{\epsilon_i\}_{i=0}^{N-1}$ with Fermi energy $E_F$, let
+$N_{\mathrm{occ}} = |\{i : \epsilon_i < E_F\}| \in [0, N]$ and let
+$k = \texttt{qsgw\_unoccupied\_keep} \ge 0$ be the requested number of retained
+unoccupied bands. The shifted-reference cut (`qsgw_cut_mode = 1`) retains the
+leading square block of dimension
+
+$$
+d = N_{\mathrm{occ}} + \min(N - N_{\mathrm{occ}},\, k) \in [0, N].
+$$
+
+Because $0 \le N - N_{\mathrm{occ}} \le N$, subtracting $N_{\mathrm{occ}}$
+from $N$ before taking the minimum avoids signed-integer overflow even when
+$k = \texttt{INT\_MAX}$. For $d = N$, the excluded index set $\{d, \dots, N-1\}$
+is empty, so the cut leaves every entry of the effective Hamiltonian unchanged.
+For $d < N$, the cut replaces every entry with $\max(i,j) \ge d$ by
+$\delta_{ij}(H^{(0)}_{ii} + \Delta_{\mathrm{cut}})$, independently of
+$V^c_{ij}$. When full pre-cut matrix traces are not requested, static
+continuation therefore fits only the $d \times d$ active block while keeping
+complete input validation over all $N \times N$ elements.
+
 ## Numerical checks
 
 The registered `test_qsgw_correlation_potential` evaluates an independent

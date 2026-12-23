@@ -5,13 +5,17 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "../core/analycont.h"
 #include "../core/qsgw/correlation_potential.h"
+#include "../io/global_io.h"
 
 using librpa_int::AnalyContPade;
 using librpa_int::cplxdb;
@@ -455,11 +459,16 @@ void test_cut_avoids_unused_continuations()
     MeanField mf(1, 1, 2, 1, 1);
     mf.get_efermi() = 0.0;
     mf.get_eigenvals()[0](0, 0) = -0.2;
-    mf.get_eigenvals()[0](0, 1) = 0.7;
+    mf.get_eigenvals()[0](0, 1) = 0.0;
     const std::vector<double> w{0.15, 0.35, 0.9, 1.8};
     auto sigma = make_sigma(w);
     const auto full = build_qsgw_correlation_potential(mf, w, sigma, 0, 0);
     using librpa_int::qsgw::build_active_correlation_potential;
+    using librpa_int::qsgw::build_qsgw_correlation_map;
+    using librpa_int::qsgw::HamiltonianCutMode;
+    using librpa_int::qsgw::HamiltonianCutOptions;
+    using librpa_int::qsgw::select_correlation_cut_window;
+    using librpa_int::qsgw::SpinKFrequencyMatrixMap;
     for (int n = 0; n <= 2; ++n)
     {
         const auto cut = build_active_correlation_potential(mf, w, sigma, 0, 0, {}, n);
@@ -467,14 +476,183 @@ void test_cut_avoids_unused_continuations()
             for (int j = 0; j < 2; ++j)
                 assert(cut(i, j) == (i < n && j < n ? full(i, j) : cplxdb{}));
     }
-    const auto expect_invalid = [&](int n)
+    const auto expect_invalid = [&](int n, const CorrelationPotentialSettings& settings = {})
     {
-        try { build_active_correlation_potential(mf, w, sigma, 0, 0, {}, n); }
+        try { build_active_correlation_potential(mf, w, sigma, 0, 0, settings, n); }
         catch (const std::invalid_argument&) { return; }
         assert(false);
     };
     expect_invalid(-1);
     expect_invalid(3);
+
+    // An empty active window must still validate the continuation method and parameters.
+    {
+        CorrelationPotentialSettings bad;
+        bad.anacon_method = static_cast<LibrpaAnalyContMethod>(99);
+        expect_invalid(0, bad);
+    }
+    for (const double tol : {0.0, -1.0e-6, std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity()})
+    {
+        CorrelationPotentialSettings bad;
+        bad.anacon_method = LIBRPA_ANACON_AAA;
+        bad.anacon_aaa_tolerance = tol;
+        expect_invalid(0, bad);
+    }
+    for (const double val : {-1.0e-12, std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity()})
+    {
+        CorrelationPotentialSettings bad_lambda;
+        bad_lambda.anacon_method = LIBRPA_ANACON_RIDGE;
+        bad_lambda.anacon_ridge_lambda = val;
+        expect_invalid(0, bad_lambda);
+
+        CorrelationPotentialSettings bad_weight;
+        bad_weight.anacon_method = LIBRPA_ANACON_RIDGE;
+        bad_weight.anacon_ridge_den_weight = val;
+        expect_invalid(0, bad_weight);
+    }
+
+    // Exercise the production window selector and parallel map on grid and band channels.
+    // With exact powers-of-two frequencies {1, 2}, f(i*w) = 1/(i*w) gives a bit-exact
+    // zero denominator at real energy 0 in Thiele Pade, passing validation but failing if fitted.
+    HamiltonianCutOptions partial_cut;
+    partial_cut.mode = HamiltonianCutMode::ShiftedReferenceDiagonal;
+    partial_cut.unoccupied_keep = 0;
+    assert(select_correlation_cut_window(true, false, partial_cut) == &partial_cut);
+    assert(select_correlation_cut_window(true, true, partial_cut) == nullptr);
+    assert(select_correlation_cut_window(false, false, partial_cut) == nullptr);
+
+    const std::vector<double> w_pole{1.0, 2.0};
+    auto sigma_pole = make_sigma(w_pole);
+    auto sigma_reg = make_sigma(w_pole);
+    for (const double freq : w_pole)
+    {
+        sigma_pole.at(freq)(1, 1) = cplxdb{1.0, 0.0} / cplxdb{0.0, freq};
+        sigma_reg.at(freq)(1, 1) = cplxdb{1.0, 0.0} / cplxdb{2.0, freq};
+    }
+    const auto full_pole_base = build_qsgw_correlation_potential(mf, w_pole, sigma_reg, 0, 0);
+    for (const int nk : {1, 2})
+    {
+        MeanField channel_mf(1, nk, 2, 1, 1);
+        channel_mf.get_efermi() = 0.0;
+        SpinKFrequencyMatrixMap pole_map, regular_map;
+        for (int k = 0; k < nk; ++k)
+        {
+            channel_mf.get_eigenvals()[0](k, 0) = -0.2;
+            channel_mf.get_eigenvals()[0](k, 1) = 0.0;
+            pole_map[0][k] = sigma_pole;
+            regular_map[0][k] = sigma_reg;
+        }
+        // Untraced partial cut must skip fitting the discarded (1, 1) pole.
+        const auto skipped = build_qsgw_correlation_map(
+            channel_mf, pole_map, w_pole, {},
+            select_correlation_cut_window(true, false, partial_cut));
+        for (int k = 0; k < nk; ++k)
+        {
+            assert_close(skipped.at(0).at(k)(0, 0), full_pole_base(0, 0));
+            assert_close(skipped.at(0).at(k)(1, 1), cplxdb{});
+        }
+        // Tracing requests full evaluation: regular (1, 1) stays nonzero, pole fails.
+        const auto traced = build_qsgw_correlation_map(
+            channel_mf, regular_map, w_pole, {},
+            select_correlation_cut_window(true, true, partial_cut));
+        for (int k = 0; k < nk; ++k)
+        {
+            assert(std::abs(traced.at(0).at(k)(1, 1)) > 1.0e-3);
+            assert_close(traced.at(0).at(k)(1, 1), full_pole_base(1, 1));
+        }
+        bool pole_rejected = false;
+        try
+        {
+            build_qsgw_correlation_map(channel_mf, pole_map, w_pole, {},
+                                       select_correlation_cut_window(true, true, partial_cut));
+        }
+        catch (const std::runtime_error&)
+        {
+            pole_rejected = true;
+        }
+        assert(pole_rejected);
+    }
+
+    // Multi-k OpenMP failure reporting must rethrow the lowest failing k-point index.
+    {
+        MeanField multi(1, 4, 2, 1, 1);
+        multi.get_efermi() = 0.0;
+        SpinKFrequencyMatrixMap map;
+        for (int k = 0; k < 4; ++k)
+        {
+            multi.get_eigenvals()[0](k, 0) = -0.2;
+            multi.get_eigenvals()[0](k, 1) = 0.0;
+            map[0][k] = sigma_reg;
+        }
+        // k = 1 triggers a runtime_error (pole at z = 0); k = 3 triggers invalid_argument (NaN).
+        map[0][1] = sigma_pole;
+        map[0][3].begin()->second = map[0][3].begin()->second.copy();
+        map[0][3].begin()->second(0, 0) = std::numeric_limits<double>::quiet_NaN();
+        bool caught_k1_runtime = false;
+        try
+        {
+            build_qsgw_correlation_map(multi, map, w_pole, {}, nullptr);
+        }
+        catch (const std::invalid_argument&)
+        {
+            assert(false);
+        }
+        catch (const std::runtime_error&)
+        {
+            caught_k1_runtime = true;
+        }
+        assert(caught_k1_runtime);
+    }
+
+    // Concurrent AAA tolerance-unmet fits must serialize access to global::ofs_myid.
+    {
+        const std::string warn_path = "test_qsgw_corr_aaa_warn.log";
+        std::remove(warn_path.c_str());
+        const bool was_open = librpa_int::global::ofs_myid.is_open();
+        if (!was_open) librpa_int::global::ofs_myid.open(warn_path);
+        const std::vector<double> w_aaa{0.1, 0.25, 0.5, 0.9, 1.5, 2.4, 3.8, 6.0};
+        MeanField multi(1, 8, 2, 1, 1);
+        multi.get_efermi() = 0.0;
+        SpinKFrequencyMatrixMap map;
+        for (int k = 0; k < 8; ++k)
+        {
+            multi.get_eigenvals()[0](k, 0) = -0.2;
+            multi.get_eigenvals()[0](k, 1) = 0.5;
+            for (const double freq : w_aaa)
+            {
+                Matz mat(2, 2, librpa_int::MAJOR::ROW);
+                for (int i = 0; i < 2; ++i)
+                    for (int j = 0; j < 2; ++j)
+                        mat(i, j) = cplxdb{1.0 + 0.1 * (i + j), 0.05 * (i - j)} /
+                                        cplxdb{1.5, freq} +
+                                    cplxdb{0.7, -0.2} / cplxdb{0.4 + 0.05 * k, freq} +
+                                    cplxdb{0.3, 0.1} / cplxdb{3.2, freq};
+                map[0][k].emplace(freq, std::move(mat));
+            }
+        }
+        CorrelationPotentialSettings aaa;
+        aaa.anacon_method = LIBRPA_ANACON_AAA;
+        aaa.n_params_anacon = 2;
+        aaa.anacon_aaa_tolerance = 1.0e-15;
+        const auto res = build_qsgw_correlation_map(multi, map, w_aaa, aaa, nullptr);
+        assert(res.at(0).size() == 8);
+        if (!was_open)
+        {
+            librpa_int::global::ofs_myid.close();
+            std::ifstream in(warn_path);
+            std::string line;
+            int count = 0;
+            while (std::getline(in, line))
+                if (line.find("Warning! AAA source tolerance unmet") != std::string::npos)
+                    ++count;
+            assert(count == 1);
+            std::remove(warn_path.c_str());
+        }
+    }
+
+    // Discarded NaN must still fail validation even when active < dimension.
     sigma.begin()->second(1, 1) = std::numeric_limits<double>::quiet_NaN();
     expect_invalid(1);
 }
