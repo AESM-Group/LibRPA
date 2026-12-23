@@ -2074,8 +2074,8 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
     // The filtered eigenvector starts inside a block, rather than at its edge.
     verify_gamma_wc_retained_identity(blacs_h, true, false, 3, 2, false, gpu);
     // The projected s head is not a Coulomb eigenvector. Its vacuum
-    // contribution must also cancel after filtering on the CPU route.
-    if (!gpu) verify_gamma_wc_retained_identity(blacs_h, true, true, 53, 2, false, false, true);
+    // contribution must also cancel after filtering on both CPU and GPU routes.
+    verify_gamma_wc_retained_identity(blacs_h, true, true, 53, 2, false, gpu, true);
     // Exercise wing scratch larger than the full matrix, including empty MPI owners.
     for (int n : {1, 2})
         verify_gamma_wc_retained_identity(blacs_h, false, false, 3, 1, false, gpu, false, n);
@@ -2225,8 +2225,7 @@ int main(int argc, char *argv[])
                 for (int block_size : {1, 2})
                     verify_gamma_wc_retained_identity(blacs_h, filtered, false, 53, block_size, false, true);
             }
-            for (int block_size : {1, 2})
-                verify_gamma_wc_retained_identity(blacs_h, true, true, 53, block_size, false, true, true);
+            verify_gamma_wc_retained_identity(blacs_h, true, true, 53, 1, false, true, true);
         }
 #endif
 #endif

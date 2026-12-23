@@ -3918,15 +3918,30 @@ void diele_func::calculate_q_gamma()
     const auto planes = gamma_cell_planes(pbc_, use_2d_dielectric);
     q_gamma.resize(qw_leb.size());
     const int n = as_int(qw_leb.size());
-#pragma omp parallel for schedule(static)
+    int invalid = 0;
+#pragma omp parallel for schedule(static) reduction(| : invalid)
     for (int i = 0; i < n; ++i)
     {
         const Vector3<double> direction(qx_leb[i], qy_leb[i], qz_leb[i]);
         double inverse_radius = 0.0;
         for (const auto &plane : planes)
             inverse_radius = std::max(inverse_radius, std::abs(direction * plane));
-        q_gamma[i] = 1.0 / inverse_radius;
+        if (!(inverse_radius > 0.0) || !std::isfinite(inverse_radius))
+        {
+            invalid = 1;
+            continue;
+        }
+        const double radius = 1.0 / inverse_radius;
+        if (!std::isfinite(radius))
+        {
+            invalid = 1;
+            continue;
+        }
+        q_gamma[i] = radius;
     }
+    if (invalid)
+        throw LIBRPA_RUNTIME_ERROR(
+            "Gamma-cell quadrature direction has non-positive or non-finite inverse radius");
 }
 
 void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt,
