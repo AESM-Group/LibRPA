@@ -23,6 +23,12 @@ These exact filenames can be changed in `librpa.in` with `fn_stru`,
 `fn_dielfunc`, `fn_vxc_scf`, and `fn_band_kpath_info`. Velocity/momentum files
 are selected with `prefix_velocity`.
 
+FHI-aims supplies one momentum matrix file per SCF k-point, starting
+with `mommat_ks_kpt_000001.dat` by default. The k-point order and the
+numbers of bands and spin channels must match `band_out`.
+For ABACUS, the driver reads the [velocity matrices](#velocity-matrix)
+from `velocity_matrix.txt` or `velocity_matrix` by default.
+
 The combined [`basis_out`](#basis-out) file selected by `fn_basis` is
 deprecated and is read only as a fallback when split basis files are absent.
 When `use_shrink_abfs = t`, historical datasets use `basis_aux_shrink_out`, or
@@ -684,13 +690,13 @@ where `ibasis` is the fastest index.
 
 ## `velocity_matrix`
 
-This file stores the PyATB velocity matrix used by the head/wing correction.
-LibRPA auto-detects the legacy text format and the binary v1 format from the
-file header.
-
-For an ABACUS input preset, the driver discovers the file from
-`prefix_velocity`: it prefers `<prefix_velocity>.txt` and accepts the legacy
-extensionless `<prefix_velocity>` name as a fallback.
+For the head and wing correction, the driver first looks for
+`pyatb_librpa_df/velocity_matrix` and matches the active SCF k-points
+to the bundle's `k_path_info` by fractional coordinates.
+Without this bundle, the ABACUS reader looks for `<prefix_velocity>.txt`
+and then `<prefix_velocity>` in `input_dir`, using the SCF k-point indices.
+In both cases, LibRPA detects the legacy text or binary v1 format
+from the file header.
 
 ### Legacy text format
 
@@ -712,7 +718,9 @@ v(1,1)_real v(1,1)_imag
 v(i,j)_real v(i,j)_imag
 ```
 
-All indices in the block header are 1-based.
+All indices in the block header are 1-based. Supply `nbands` × `nbands`
+complex entries for each component, with the second band index varying
+fastest.
 
 ### Binary v1 format
 
@@ -742,8 +750,8 @@ int64 payload_offset  # absolute byte offset in this file
 
 A parallel producer may split the source k-points across several files named
 `velocity_matrix`, `velocity_matrix_1.dat`, `velocity_matrix_2.dat`, etc. In
-that case each file uses its own `nkpoints_local`, while `ik` still refers to
-the 1-based index in `k_path_info`.
+that case each file has its own `nkpoints_local`. The index `ik` refers
+to the full source list, either the SCF list or the bundle's `k_path_info`.
 
 Each payload block contains one source k-point with
 `nspins * 3 * nbands * nbands` complex numbers. The payload order is:

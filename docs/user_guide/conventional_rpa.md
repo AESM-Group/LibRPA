@@ -65,10 +65,13 @@ where connector operations use local BLAS/LAPACK. The existing conventional
 assembly is selected automatically for `rtau` and builds without LibRI.
 There is no separate ScaLAPACK enable/disable switch.
 
+In the API, call the RPA energy routine on all ranks of the handler's
+communicator. Only rank zero returns the complete correlation energy
+and the weighted contributions from individual $\mathbf q$ points.
+Broadcast the results if you need them on other ranks.
+
 ## Requirements
 
-- Supply the eigenvectors of all k points of the full SCF mesh. The mesh must
-  contain -k for each k. The order of the k points can be arbitrary.
 - Use scalar or collinear-spin wave functions.
 - Keep `use_kpara_scf_eigvec`, `use_symmetry_rpa` and `use_shrink_abfs` at their
   default value, `false`.
@@ -81,23 +84,33 @@ the band energies and $\omega$. The stored occupation weights already
 include the spin multiplicity and $1/N_k$.
 
 LibRPA accumulates the response using the real part of the
-frequency-dependent factor in Eq. {eq}`rpa-band-sum`. By time-reversal
+frequency-dependent factor in Eq. {eq}`rpa-band-sum`. Under time-reversal
 symmetry, contributions from its imaginary part cancel in pairs,
-as shown in Eq. {eq}`rpa-pair`.
+as shown in Eq. {eq}`rpa-pair`. This cancellation can also occur in a
+collinear magnet if the Hamiltonian is real in each spin channel.
+[Complex conjugation](../theory/symmetry.md#time-reversal-symmetry)
+then relates $\mathbf k$ and $-\mathbf k$ within the same channel.
+
 To check this cancellation, LibRPA sums these contributions separately
 at the first frequency for each $\mathbf q$. LibRPA compares the
 maximum absolute matrix elements of this sum and of the response at
-the same $\mathbf q$ and frequency. It stops if the former exceeds
-$10^{-9}$ times the latter.
+the same $\mathbf q$ and frequency. If the former exceeds
+$10^{-9}$ times the latter, LibRPA reports a non-Hermitian response
+and stops.
 
 `n_bands_chi0` and `n_bands_exclude_chi0` apply to both bands of a transition.
-Do not set a cutoff inside a degenerate multiplet: the retained states then
-depend on the eigenvector gauge, and LibRPA can stop with a non-Hermitian
-response error. The same error occurs for time-reversal-broken input and for a
-mesh without -k.
+A cutoff inside a degenerate multiplet makes the retained states depend
+on the eigenvector gauge and can cause this check to fail.
 
 GW and cRPA use the space-time method only. They stop at the start of the
 calculation on a frequency-only grid or with `chi0_method = conventional`.
 
-Head and wing replacement (`replace_w_head`) has not been validated with this
-method.
+## Head and wing correction at Γ
+
+For `task = rpa`, the analytic correction requires the BLACS energy
+path, `replace_w_head = true` and `option_dielect_func = 3`.
+The default `rpa_headwing_mode = qavg` averages the RPA integrand over
+the Γ cell using the analytic head and wings. Use `head_only` to
+replace only the head.
+Note that head and wing replacement has not been validated with
+the conventional method.

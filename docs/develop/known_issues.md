@@ -9,6 +9,27 @@ ownership wrapper. Numerical state, updates and checkpoints live in core;
 the driver parses producer inputs and presents borrowed outputs. The task
 interface does not yet have a Fortran wrapper. See [API usage](../user_guide/api_usage.md#qsgw-task-api).
 
+### RPA calculations without BLACS
+
+For `task = rpa`, LibRPA prints `Calculating EcRPA without BLACS/ScaLAPACK`
+when it uses `parallel_routing = rtau` or a build without LibRI.
+To use the BLACS energy calculation, build with LibRI and set
+`parallel_routing` to `atompair` or `libri`.
+
+- **Overflow in the correlation energy.** Without BLACS, LibRPA forms
+  $\det(I-V\chi_0)$ before taking its logarithm in Eq. {eq}`rpa-energy`.
+  For a large auxiliary basis, the determinant can overflow even when
+  its logarithm is finite. If the energy is infinite or `NaN`, repeat
+  the calculation with BLACS, which sums the logarithms of the pivots.
+- **Missing Coulomb blocks.** With `rtau`, a positive `vq_threshold`
+  can filter out atom-pair blocks that LibRPA needs when forming
+  $V\chi_0$. This can stop the calculation even if the omitted block
+  is zero. Keep `vq_threshold = 0` with `rtau`.
+- **Omitted Γ correction.** Without BLACS, the RPA energy excludes the
+  [head and wing correction](../user_guide/conventional_rpa.md#head-and-wing-correction-at-γ)
+  even when `replace_w_head = true` and `option_dielect_func = 3`.
+  The driver can read the optical input and finish without warning.
+
 ### `nan` in GW output
 
 A `nan` in `sigc` can indicate a failure of analytic continuation or of the

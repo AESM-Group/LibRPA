@@ -40,6 +40,11 @@ using the same method. The first fit uses
 {ref}`n_params_anacon_resample <runtime-parameter-n-params-anacon-resample>`,
 which defaults to `n_params_anacon`. The second uses `n_params_anacon`.
 
+If LibRPA cannot construct the fit for a state, its GW spectral function
+remains `NaN` at all frequencies. If evaluation fails at one
+frequency, LibRPA leaves that value as `NaN` and continues with
+the remaining frequencies.
+
 In a standalone QSGW calculation, resampling applies only to the
 [quasiparticle energies of the states entering each iteration](qsgw.md#quasiparticle-roots-during-iteration).
 For the [static Hamiltonian update](../theory/qsgw/staticization.md),
