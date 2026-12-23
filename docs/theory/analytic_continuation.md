@@ -143,8 +143,9 @@ uses the barycentric representation, Eq. {eq}`ac-barycentric`,
 and selects the support points adaptively.
 
 In the original algorithm, we start with the mean of the
-sampled values as a constant approximation. At each step,
-we choose the remaining node with the largest error
+sampled values as a constant approximation.[^aaa-initialization]
+At each step, we choose the remaining node with the largest
+error
 $|R(z_\ell)-f_\ell|$ as the next support point.
 After adding each support point, we update all barycentric
 weights using the remaining samples.
@@ -166,22 +167,7 @@ associated with its smallest singular value.
 
 We repeat the selection and weight update until the maximum
 error meets the prescribed tolerance or the number of support
-points reaches a chosen limit.
-
-LibRPA takes the node with the largest $|f_\ell|$ as the first
-support point. If the limit is one, it uses the first sample.
-Each subsequent support point maximizes $|R(z_\ell)-f_\ell|$
-over the remaining nodes. LibRPA checks the maximum error over
-all samples against `anacon_aaa_tolerance` times the largest
-$|f_\ell|$. If all samples vanish, LibRPA uses one as the scale.
-
-Each remaining node supplies one row of the Loewner matrix.
-To keep at least one row, LibRPA stops when only one node
-remains unselected. It also stops if all unselected nodes
-have zero residual, even if a support point with zero weight
-still contributes to the error. In either case LibRPA keeps
-the current fit. Each process logs only the first fit that
-fails to meet the tolerance.
+points reaches a chosen limit.[^aaa-stopping]
 
 ### Ridge regression
 
@@ -275,3 +261,17 @@ self-energy and hence the renormalization factor $Z$ in Eq. {eq}`gw-qp-linearize
 In quasiparticle self-consistent GW (QSGW), the continuation
 of off-diagonal self-energy matrix elements is also required
 {cite:p}`JiaB26`.
+
+[^aaa-initialization]: LibRPA chooses the node with the largest $|f_\ell|$
+    as the first support point. This is equivalent to starting
+    with $R(z)=0$, for which the error at each node is $|f_\ell|$.
+    If only one support point is allowed, LibRPA uses the first sample.
+
+[^aaa-stopping]: LibRPA compares the maximum error over all samples
+    with `anacon_aaa_tolerance` times $\max_\ell |f_\ell|$, using one
+    as the scale if all samples vanish. To retain at least one row
+    in the Loewner matrix, LibRPA stops when only one node remains
+    unselected. It also stops if all unselected nodes have zero error,
+    even if a support point with zero weight still contributes to the
+    error. LibRPA keeps the current fit in either case. Each process
+    logs only the first fit that fails to meet the tolerance.

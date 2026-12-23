@@ -16,6 +16,7 @@ BUILDDIR      = _build
 .PHONY: html watch help clean doxygen doxysphinx runtime_parameters
 
 html: runtime_parameters doxygen doxysphinx sphinx
+	@python3 check_html.py "$(BUILDDIR)/html"
 
 sphinx: runtime_parameters
 	@$(SPHINXBUILD) -M html "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS)

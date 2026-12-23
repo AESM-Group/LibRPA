@@ -3,7 +3,8 @@
 The conventional method computes the response by a direct sum over band
 transitions at each frequency. It is available for `task = rpa`. Use it to check
 the space-time method, or to calculate on a grid without time nodes. See the
-[derivation and computational cost](../theory/chi0.md#conventional-reciprocal-space-approach).
+[derivation of the response](../theory/chi0.md#conventional-reciprocal-space-approach)
+and the [computational cost of the RPA calculation](../theory/rpa.md#computational-cost).
 
 ## Input
 
@@ -50,9 +51,15 @@ In the C and C++ APIs, set `chi0_method` to `LIBRPA_METHOD_CONVENTIONAL`, and
 
 ## Parallelization
 
-The method works with all `parallel_routing` values, and with builds without
-LibRI. With `atompair` and `libri`, MPI ranks share the atom pairs. With `rtau`,
-they share the q points. With LibRI enabled, `atompair` and `libri` select
+The conventional method supports all `parallel_routing` values and
+also works without LibRI. With `atompair` and `libri`, MPI ranks share
+the atom pairs $(I,J)$ with $I\leq J$. Each rank processes all
+$\mathbf q$ points for its pairs. For $N$ atoms, at most $N(N+1)/2$
+ranks can therefore contribute to the response sum. With `rtau`,
+each rank processes all atom pairs for its assigned $\mathbf q$ points,
+so the number of active ranks is limited by the number of $\mathbf q$ points.
+
+With LibRI enabled, `atompair` and `libri` select
 the shared BLACS/ScaLAPACK energy path automatically, including on one rank
 where connector operations use local BLAS/LAPACK. The existing conventional
 assembly is selected automatically for `rtau` and builds without LibRI.
@@ -66,6 +73,22 @@ There is no separate ScaLAPACK enable/disable switch.
 - Keep `use_kpara_scf_eigvec`, `use_symmetry_rpa` and `use_shrink_abfs` at their
   default value, `false`.
 - Use grids with strictly positive frequencies.
+
+LibRPA stores the Cartesian wave vectors in units of $2\pi$ and
+restores this factor in the Fourier phases of Eq. {eq}`rpa-transition-density-lvl`.
+In the band sum, Eq. {eq}`rpa-band-sum`, LibRPA uses Hartree for both
+the band energies and $\omega$. The stored occupation weights already
+include the spin multiplicity and $1/N_k$.
+
+LibRPA accumulates the response using the real part of the
+frequency-dependent factor in Eq. {eq}`rpa-band-sum`. By time-reversal
+symmetry, contributions from its imaginary part cancel in pairs,
+as shown in Eq. {eq}`rpa-pair`.
+To check this cancellation, LibRPA sums these contributions separately
+at the first frequency for each $\mathbf q$. LibRPA compares the
+maximum absolute matrix elements of this sum and of the response at
+the same $\mathbf q$ and frequency. It stops if the former exceeds
+$10^{-9}$ times the latter.
 
 `n_bands_chi0` and `n_bands_exclude_chi0` apply to both bands of a transition.
 Do not set a cutoff inside a degenerate multiplet: the retained states then

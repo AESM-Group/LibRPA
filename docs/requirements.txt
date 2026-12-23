@@ -1,5 +1,6 @@
 sphinx
 sphinx-book-theme
+beautifulsoup4
 sphinx-design
 sphinx-copybutton
 # Livereload

@@ -19,7 +19,10 @@ $N_k$ is the number of points on the full $\mathbf k$ mesh.
 
 We consider a time-reversal-invariant periodic system with
 collinear spins at zero temperature and assume a gapped
-KS reference.
+KS reference. We use a full, unshifted uniform $\mathbf k$ mesh
+in both derivations. We discuss how crystal symmetry
+[reduces the sums over wave vectors](symmetry.md#density-response-and-screened-interaction)
+in a separate chapter.
 
 ## Conventional reciprocal-space approach
 
@@ -224,7 +227,7 @@ c^a_{n\sigma}(\mathbf k)\,e^{i\mathbf k\cdot\mathbf R}
 $$ (rpa-bloch)
 We use real NAOs and ABFs throughout, although the Bloch
 coefficients and transition densities are generally complex.
-We assume a full, unshifted uniform $\mathbf k$ mesh, so that
+On our full, unshifted uniform $\mathbf k$ mesh,
 $e^{i\mathbf k\cdot\mathbf L}=1$ for every mesh point $\mathbf k$ and supercell translation $\mathbf L$.
 The corresponding momentum-transfer mesh contains $N_q=N_k$ points.
 
