@@ -5,7 +5,7 @@ get_filename_component(LIBRPA_SOURCE_DIR "${_LIBRPA_THIRDPARTY_MODULE_DIR}/.." A
 # invocation directory, before any existence checks or dependency resolution.
 foreach(_path_variable LIBRI_INCLUDE_DIR LIBCOMM_INCLUDE_DIR CEREAL_INCLUDE_DIR
     GREENX_SOURCE_DIR GREENX_PATH ELPA_SOURCE_DIR ELPA_PATH ELPA_ROOT
-    LIBDDLA_SOURCE_DIR LIBDDLA_PATH)
+    LIBDDLA_SOURCE_DIR LIBDDLA_PATH VORO_SOURCE_DIR VORO_PATH)
   set(${_path_variable} "${${_path_variable}}" CACHE PATH "Explicit third-party dependency path")
 endforeach()
 # Normalize legacy -D paths only when supplied; fresh caches use the new names.

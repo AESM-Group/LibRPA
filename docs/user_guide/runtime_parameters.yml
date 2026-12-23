@@ -268,6 +268,7 @@ blocks:
       - api.replace_w_head
       - api.option_dielect_func
       - api.use_2d_dielectric
+      - api.gamma_cell_quad
       - api.rpa_headwing_body_start
       - api.rpa_headwing_mode
       - api.read_sigc_mat_rf

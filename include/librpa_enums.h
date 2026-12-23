@@ -117,6 +117,14 @@ typedef enum
     LIBRPA_ANACON_RIDGE = 2,  ///< Regularized rational coefficient fit
 } LibrpaAnalyContMethod;
 
+/** @brief Quadrature method for the 3D Gamma-point Wigner-Seitz cell average. */
+typedef enum
+{
+    LIBRPA_GAMMA_QUAD_LEBEDEV_NORM = 0,  ///< Normalized 3D Lebedev angular weights (default)
+    LIBRPA_GAMMA_QUAD_LEBEDEV_RAW = 1,   ///< Unnormalized 3D Lebedev angular weights
+    LIBRPA_GAMMA_QUAD_VORONOI = 2,       ///< Exact 3D Voronoi polyhedron face quadrature (Voro++)
+} LibrpaGammaCellQuad;
+
 /**
  * @brief Method to compute a quantity on the time/frequency grid.
  *

@@ -102,3 +102,43 @@ For anisotropic systems ($u^T L u$ varying with direction), a residual
 Lebedev angular error remains across cell edges; eliminating it requires
 face-based Voronoi quadrature. The raw volume ratio $S$ is retained as a
 diagnostic, and strict 2D keeps its separate analytic radial average.
+
+## Selectable quadrature methods and Voronoi face quadrature (Voro++)
+
+The runtime option `gamma_cell_quad` (API enum `LibrpaGammaCellQuad`) keeps all
+three 3D Gamma-cell quadrature methods available:
+
+- `lebedev_norm` (`LIBRPA_GAMMA_QUAD_LEBEDEV_NORM`, default): 5810-point
+  Lebedev spherical grid intersected with the Selling-reduced Wigner–Seitz
+  planes, with weights normalized by their numerical volume sum $S$.
+- `lebedev_raw` (`LIBRPA_GAMMA_QUAD_LEBEDEV_RAW`): the same Lebedev ray
+  intersections without dividing by $S$.
+- `voronoi` (`LIBRPA_GAMMA_QUAD_VORONOI`, requires `LIBRPA_USE_VORO=ON`):
+  constructs the exact 3D Wigner–Seitz Voronoi polyhedron by cutting a
+  scale-normalized enclosing box (`vol_gamma = 1`) with all 14 Selling-reduced
+  half-spaces $\pm g_k$ via Voro++.
+
+For any homogeneous degree-0 integrand $F(\hat{q})$ on the Wigner–Seitz
+polyhedron $\Omega_\Gamma$, decomposing each convex polygonal face $f$ into
+triangles $T = (v_0, v_1, v_2)$ from its centroid splits $\Omega_\Gamma$ into
+origin-apexed tetrahedra with exact volume fraction
+$V_T / V_\Gamma = |v_0 \cdot (v_1 \times v_2)| / (6 V_\Gamma)$. Writing
+$q(t, \lambda) = t (\lambda_0 v_0 + \lambda_1 v_1 + \lambda_2 v_2)$ for
+$t \in [0, 1]$ integrates $t^2\,dt$ analytically to $1/3$, leaving a smooth
+2D integral over each face triangle with constant Jacobian:
+
+$$
+\frac{1}{V_\Gamma} \int_{\Omega_\Gamma} F(\hat{q})\, d^3 q
+  = \sum_{f} \sum_{T \subset f} \frac{V_T}{V_\Gamma}
+    \sum_s w_s^{\text{tri}}\, F\!\left(\frac{p_s}{|p_s|}\right).
+$$
+
+Because polyhedral ridges and corners lie strictly on triangle boundaries,
+the integrand is analytic on every triangle interior. LibRPA applies a
+rotation- and permutation-invariant adaptive subdivision (bisecting uniquely
+dominant long edges and symmetrically 1-to-4 splitting wide angular spans)
+together with an exact 16-point degree-8 $S_3$-symmetric strictly-positive
+triangle rule. This yields an exact volume ratio $\sum \rho = 1$ to machine
+precision, exact 3D rotational invariance, and high-order convergence on
+anisotropic cells while reusing the identical downstream CPU and GPU
+head/wing kernels.

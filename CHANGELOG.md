@@ -28,6 +28,12 @@
 
 ### Added
 
+- Added `gamma_cell_quad = lebedev_norm|lebedev_raw|voronoi` (`LibrpaGammaCellQuad`,
+  default `lebedev_norm`) to select the 3D Gamma-point Wigner-Seitz cell quadrature
+  method while retaining all three implementations, together with optional Voro++
+  0.5.0 integration (`LIBRPA_USE_VORO=ON` by default, supporting managed archive
+  preparation, `VORO_SOURCE_DIR`, `VORO_PATH`, and parent targets `VORO::voro++` /
+  `voro::voro`) for exact Voronoi polyhedron face quadrature.
 - Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
   bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
   basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,

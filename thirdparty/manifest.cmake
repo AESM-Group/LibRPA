@@ -58,3 +58,11 @@ librpa_thirdparty_declare(ELPA
   PRISTINE_SHA256 745b54b9ae98d3a3a2cd5372ad015f95128606d7594cb7dad6fa323299c38118
   TREE_SHA256 8b23f037eb2a7a533ddb4fa0c0b97cb4d63fb0ca98954ed5ee0308e9cd6e4381
   LICENSE LGPL-3.0)
+
+librpa_thirdparty_declare(voro
+  VERSION 0.5.0
+  URL "https://github.com/chr1shr/voro/archive/d894604cd6da130d35185fc7a4df0b1a39c0f8d2.tar.gz"
+  ARCHIVE "voro-0.5.0.tar.gz"
+  ARCHIVE_SHA256 8716be08d01407a9dd9daad8a9536932b35c22205cc77a6fae69f0f9eb1a3124
+  TREE_SHA256 3da87a53760e3f9a85bf07f17c5edaf558692fed3d737263785416595f211cb1
+  LICENSE BSD-3-Clause)

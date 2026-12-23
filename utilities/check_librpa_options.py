@@ -317,6 +317,7 @@ def parse_c_field_kind(raw_type: str, array: str) -> str:
         "LibrpaTimeFreqGrid",
         "LibrpaMethod",
         "LibrpaAnalyContMethod",
+        "LibrpaGammaCellQuad",
         "LibrpaVerbose",
         "LibrpaKind",
     }:

@@ -2156,30 +2156,99 @@ void verify_gamma_wc_isotropic_screening(const BlacsCtxtHandler &blacs_h, const 
         for (int j = 0; j != 3; ++j)
             assert(std::abs(head_tensor(i, j) - (i == j ? eps_iso : std::complex<double>{0.0, 0.0})) < 1e-13);
 
-    const auto actual =
-        compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, true, 3, {1.0}, &headwing,
-                          blacs_h, desc_aux, false, ".", gpu, "scalapack", "scalapack");
-    Matz expected_channels(n, n, MAJOR::COL);
-    expected_channels(0, 0) = 1.0 / eps_iso - 1.0;
-    const auto expected = cut_root * eigenvectors * expected_channels * adjoint * cut_root;
     const auto freq = grids.get_freq_nodes().front();
     const auto &q0 = pbc.klist.front();
-    double local_error = 0.0;
-    for (int i = 0; i != desc_aux.m_loc(); ++i)
-        for (int j = 0; j != desc_aux.n_loc(); ++j)
+    auto check_wc_head = [&](const std::complex<double> expected_head_corr, const char *label)
+    {
+        const auto actual =
+            compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, true, 3, {1.0}, &headwing,
+                              blacs_h, desc_aux, false, ".", gpu, "scalapack", "scalapack");
+        Matz expected_channels(n, n, MAJOR::COL);
+        expected_channels(0, 0) = expected_head_corr;
+        const auto expected = cut_root * eigenvectors * expected_channels * adjoint * cut_root;
+        double local_error = 0.0;
+        for (int i = 0; i != desc_aux.m_loc(); ++i)
+            for (int j = 0; j != desc_aux.n_loc(); ++j)
+            {
+                const auto actual_value = actual.complex_q.at(freq).at(q0)(i, j);
+                const auto expected_value =
+                    expected(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
+                local_error = std::max(local_error, std::abs(actual_value - expected_value));
+            }
+        double max_error = 0.0;
+        MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        if (blacs_h.myid == 0)
+            std::cout << "Gamma Wc isotropic screening [" << label << "]: eps=" << eps_iso.real()
+                      << " raw_vol_ratio=" << raw_ratio << " gpu=" << gpu
+                      << " max_error=" << max_error << std::endl;
+        assert(max_error < 1e-12);
+    };
+
+    // 1. Default normalized Lebedev weights: exact 1/eps - 1.
+    headwing.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_LEBEDEV_NORM);
+    check_wc_head(1.0 / eps_iso - 1.0, "lebedev_norm");
+
+    // 2. Raw unnormalized Lebedev weights: explicitly retains raw_ratio / eps - 1.
+    headwing.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_LEBEDEV_RAW);
+    check_wc_head(raw_ratio / eps_iso - 1.0, "lebedev_raw");
+
+    // 3. Exact Voronoi face quadrature via Voro++ (both isotropic and anisotropic on CPU & GPU).
+    if (librpa_int::has_voronoi_gamma_cell_quadrature())
+    {
+        headwing.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_VORONOI);
+        check_wc_head(1.0 / eps_iso - 1.0, "voronoi_iso");
+
+        // Anisotropic head tensor H = diag(eps_x, eps_y, eps_z) on the 2x1x1 cell.
+        velocity_matrix_t velocity_aniso;
+        initialize_velocity_matrix(velocity_aniso, 1, nk, nb);
+        const double v_scale[3]{1.8, 1.1, 0.6};
+        for (int ik = 0; ik != nk; ++ik)
+            for (int dir = 0; dir != 3; ++dir)
+            {
+                velocity_aniso[0][ik][dir](0, dir + 1) = v_scale[dir];
+                velocity_aniso[0][ik][dir](dir + 1, 0) = v_scale[dir];
+            }
+        diele_func hw_aniso(mf, velocity_aniso, pbc.kfrac_list, wfc_basis, aux_basis,
+                            grids.get_freq_nodes(), nb, nb, 1, n, pbc,
+                            global::mpi_comm_global_h, blacs_h);
+        hw_aniso.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_VORONOI);
+        hw_aniso.init(0.0, bare_blocks);
+        hw_aniso.cal_head();
+        hw_aniso.init_wing(0.0, bare_blocks);
+        hw_aniso.set_0_wing();
+        const auto &H = hw_aniso.get_head_tensors().at(0);
+        const auto vquad = librpa_int::build_voronoi_gamma_cell_quadrature(pbc);
+        std::complex<double> avg_inv = 0.0;
+        for (std::size_t iq = 0; iq != vquad.rho.size(); ++iq)
         {
-            const auto actual_value = actual.complex_q.at(freq).at(q0)(i, j);
-            const auto expected_value =
-                expected(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
-            local_error = std::max(local_error, std::abs(actual_value - expected_value));
+            const double u[3]{vquad.qx[iq], vquad.qy[iq], vquad.qz[iq]};
+            std::complex<double> denom = 0.0;
+            for (int i = 0; i != 3; ++i)
+                for (int j = 0; j != 3; ++j)
+                    denom += u[i] * H(i, j) * u[j];
+            avg_inv += vquad.rho[iq] / denom;
         }
-    double max_error = 0.0;
-    MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
-    if (blacs_h.myid == 0)
-        std::cout << "Gamma Wc isotropic screening control: eps=" << eps_iso.real()
-                  << " raw_vol_ratio=" << raw_ratio << " gpu=" << gpu
-                  << " max_error=" << max_error << std::endl;
-    assert(max_error < 1e-12);
+        const auto actual_aniso =
+            compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, true, 3, {1.0}, &hw_aniso,
+                              blacs_h, desc_aux, false, ".", gpu, "scalapack", "scalapack");
+        Matz exp_ch(n, n, MAJOR::COL);
+        exp_ch(0, 0) = avg_inv - 1.0;
+        const auto exp_aniso = cut_root * eigenvectors * exp_ch * adjoint * cut_root;
+        double loc_err = 0.0;
+        for (int i = 0; i != desc_aux.m_loc(); ++i)
+            for (int j = 0; j != desc_aux.n_loc(); ++j)
+            {
+                const auto av = actual_aniso.complex_q.at(freq).at(q0)(i, j);
+                const auto ev = exp_aniso(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
+                loc_err = std::max(loc_err, std::abs(av - ev));
+            }
+        double max_err = 0.0;
+        MPI_Allreduce(&loc_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        if (blacs_h.myid == 0)
+            std::cout << "Gamma Wc anisotropic Voronoi control: avg_inv=" << avg_inv.real()
+                      << " gpu=" << gpu << " max_error=" << max_err << std::endl;
+        assert(max_err < 1e-12);
+    }
 }
 
 void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool gpu = false)
