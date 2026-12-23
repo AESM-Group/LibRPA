@@ -35,6 +35,10 @@ add_executable(test_localized_operator_io test_localized_operator_io.cpp)
 target_link_libraries(test_localized_operator_io PRIVATE librpa_file_reader)
 target_compile_options(test_localized_operator_io PRIVATE -UNDEBUG)
 add_test(NAME test_localized_operator_io COMMAND $<TARGET_FILE:test_localized_operator_io>)
+set_tests_properties(test_localized_operator_io PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+add_test(NAME test_localized_operator_io_omp2 COMMAND $<TARGET_FILE:test_localized_operator_io>)
+set_tests_properties(test_localized_operator_io_omp2
+  PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OMP_DYNAMIC=FALSE")
 
 add_executable(test_bz_mapping test_bz_mapping.cpp)
 target_link_libraries(test_bz_mapping PRIVATE librpa_file_reader)
