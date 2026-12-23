@@ -745,7 +745,7 @@ The construction of the Green's function differs from that
 of the [density matrix in exact exchange](exx.md#real-space-formalism),
 Eqs. {eq}`exx-density-matrix-k` and {eq}`exx-density-matrix-r`,
 only in the replacement of the occupation numbers
-$f_{n\mathbf k\sigma}$ by $g_{n\mathbf k\sigma}(i\tau)$.
+$f_{n\mathbf k\sigma}$ by $g_{n\mathbf k\sigma}(i\tau)$.[^k-weight]
 Since the latter reduce to the occupation numbers as
 $\tau\to0^-$, we recover the density matrix in this limit,
 $$
@@ -1014,3 +1014,9 @@ rather than explicitly enumerating all pairs of bands and wave vectors.
     minimax grids.
     For a finite-temperature formulation based on minimax
     grids, see {cite:t}`KaltakM20`.
+
+[^k-weight]: In LibRPA, the band sums for both the density matrix and
+    the Green's function already include the $\mathbf k$-point weight
+    $1/N_k$ on the full uniform mesh. The inverse transforms
+    in Eqs. {eq}`exx-density-matrix-r` and {eq}`rpa-green-fourier` therefore require
+    no further normalization.

@@ -224,6 +224,53 @@ In particular, the Hamiltonian and overlap matrices are both
 block diagonal in $\mathbf k$, allowing us to solve the
 Kohn–Sham (KS) equation independently at each wave vector.
 
+### Lattice Fourier transforms on uniform meshes
+
+On the uniform mesh introduced above, we label the wave vectors
+by $\mathbf m=(m_1,m_2,m_3)$ and the cells of the Born–von Karman
+supercell by $\mathbf n=(n_1,n_2,n_3)$.
+Since $\mathbf a_\alpha\cdot\mathbf b_\beta=2\pi\delta_{\alpha\beta}$,
+we have
+$$
+\mathbf k_{\mathbf m}\cdot\mathbf R_{\mathbf n}
+=2\pi\sum_{\alpha=1}^3\frac{m_\alpha n_\alpha}{N_\alpha}.
+$$
+Thus, for each pair of orbitals, Eq. {eq}`symmetry-lattice-fourier`
+is a three-dimensional discrete Fourier transform.
+We can evaluate it by successive one-dimensional fast Fourier
+transforms (FFTs) along the three lattice directions.
+
+Now suppose we shift all the mesh points by the same vector
+$\boldsymbol\delta$.
+For a given atom pair, we may choose a lattice image
+$\mathbf R_{\mathbf n}+\mathbf L$ outside the supercell,
+where $\mathbf L$ is a supercell translation.
+Since $e^{i\mathbf k_{\mathbf m}\cdot\mathbf L}=1$, the Bloch phase becomes
+$$
+e^{i(\mathbf k_{\mathbf m}+\boldsymbol\delta)\cdot(\mathbf R_{\mathbf n}+\mathbf L)}
+=e^{i\mathbf k_{\mathbf m}\cdot\mathbf R_{\mathbf n}}
+ e^{i\boldsymbol\delta\cdot(\mathbf R_{\mathbf n}+\mathbf L)}.
+$$
+We can therefore use the same FFT as for the unshifted mesh
+if we first multiply each real-space matrix element by the
+second phase factor.
+We can reduce each cell index modulo $N_\alpha$ for the FFT,
+but we must evaluate the shift phase at the actual lattice image.
+For the inverse transform, we first apply the inverse FFT to
+the matrices on the shifted mesh and then multiply each result
+by $e^{-i\boldsymbol\delta\cdot(\mathbf R_{\mathbf n}+\mathbf L)}$.
+
+The common shift cancels in the momentum transfer
+$\mathbf q=(\mathbf k'+\boldsymbol\delta)-(\mathbf k+\boldsymbol\delta)
+=\mathbf k'-\mathbf k$.
+Thus the $\mathbf q$ mesh is unshifted.
+For example, we transform the density response $\chi_0$ from
+$\mathbf R$ to $\mathbf q$ with the phase $e^{i\mathbf q\cdot\mathbf R}$.
+For the inverse transform of the bare and screened Coulomb
+interactions, the corresponding factor is
+$e^{-i\mathbf q\cdot\mathbf R}/N_q$, where $N_q$ is the number
+of points on the full $\mathbf q$ mesh.
+
 ## Space-group symmetry
 
 Although translational symmetry allows us to solve the KS
