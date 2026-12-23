@@ -178,6 +178,13 @@ once into Ha/Bohr. S is dimensionless, and the structure reader supplies the lat
 in Bohr. Option 4 uses the same native velocity for the existing analytic head-only
 prescription. The `g0w0_band` task alias accepts the same options.
 
+(native-csr-file-access)=
+The root rank reads the native H, S and r CSR files with its OpenMP threads. It scans
+each file once, and then each thread opens the file again to read one R block at a time.
+The files must therefore be seekable (regular files, not pipes) and must stay in place
+and unchanged until the read ends. The root rank needs up to one more open file for each
+thread.
+
 The current native mode requires complete square AO/band frames, with scalar or SOC
 wavefunctions. Both a uniform full-BZ mesh and a symmetry-reduced grid whose k stars
 cover the full mesh are accepted; SOC additionally needs the magnetic spin operations.

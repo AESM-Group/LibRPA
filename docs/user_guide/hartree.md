@@ -103,7 +103,9 @@ hartree_reference_scale = 0.5
 hartree_check_tolerance = -1
 ```
 
-The reference filename is relative to `input_dir`, unless absolute. The
+The reference filename is relative to `input_dir`, unless absolute. The file
+has the same [access requirements](driver_usage.md#native-csr-file-access) as
+the native G0W0 operators. The
 explicit scale converts its energy to Hartree; `0.5` is appropriate for
 Rydberg input, while Hartree input requires `1.0`. The reader retains both
 complex triangles and all supplied lattice translations. It constructs

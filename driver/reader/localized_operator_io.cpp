@@ -1,6 +1,7 @@
 #include "localized_operator_io.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -159,9 +160,10 @@ bool skip_int(Chars& input)
 
 // Passes the characters that libstdc++ stream extraction collects for a double
 // in the C locale: a sign, digits with one decimal point, then one exponent
-// marker after a mantissa digit, with its own sign. The token can be invalid.
+// marker after a mantissa digit, with its own sign. Returns false if there is no
+// mantissa digit. Other tokens can also be invalid: read_real() checks them.
 template <class Chars>
-void skip_real(Chars& input)
+bool skip_real(Chars& input)
 {
     skip_space(input);
     if (input.peek() == '+' || input.peek() == '-') input.next();
@@ -176,14 +178,16 @@ void skip_real(Chars& input)
         else
             break;
     }
-    if (!mantissa || (input.peek() != 'e' && input.peek() != 'E')) return;
+    if (!mantissa) return false;
+    if (input.peek() != 'e' && input.peek() != 'E') return true;
     input.next();
     if (input.peek() == '+' || input.peek() == '-') input.next();
     while (is_digit(input.peek())) input.next();
+    return true;
 }
 
 // "re", "(re)" or "(re,im)", as operator>> for std::complex<double>.
-// real(k) reads part k and returns whether it is valid.
+// real(k) reads or skips part k and returns false to stop.
 template <class Chars, class Real>
 bool complex_parts(Chars& input, const Real& real)
 {
@@ -220,8 +224,7 @@ bool read_real(TextChars& input, double& value)
 {
     skip_space(input);
     const char* begin = input.p;
-    skip_real(input);
-    if (input.p == begin) return false;
+    if (!skip_real(input)) return false;
     char* end = nullptr;
     errno = 0;
     value = std::strtod(begin, &end);
@@ -340,11 +343,7 @@ bool skip_body(std::istream& input, const CsrBlock& block)
         if (!block.has_body()) return true;
         const bool modern = block.format == CsrFormat::Modern;
         StreamChars chars{*input.rdbuf()};
-        const auto skip_part = [&](int)
-        {
-            skip_real(chars);
-            return true;
-        };
+        const auto skip_part = [&](int) { return skip_real(chars); };
         if (modern) csr_marker(input, "# CSR values");
         for (int j = 0; j < block.nnz; ++j)
             if (!complex_parts(chars, skip_part)) return false;
@@ -383,21 +382,28 @@ void add_block(std::istream& input, std::vector<CsrBlock>& blocks, CsrBlock bloc
 // Converts the blocks in parallel. Rethrows the first error in file order.
 void convert_blocks(std::vector<CsrBlock>& blocks)
 {
-    std::vector<std::exception_ptr> errors(blocks.size());
-#pragma omp parallel for schedule(dynamic, 1)
+    std::exception_ptr error;
+    std::atomic<std::size_t> first_error{blocks.size()};
+#pragma omp parallel for schedule(monotonic : dynamic, 1)
     for (std::size_t i = 0; i < blocks.size(); ++i)
     {
+        // Do not allocate more matrices when an earlier block is invalid.
+        if (i > first_error) continue;
         try
         {
             blocks[i].value = matrix(blocks[i]);
         }
         catch (...)
         {
-            errors[i] = std::current_exception();
+#pragma omp critical(csr_block_error)
+            if (i < first_error)
+            {
+                first_error = i;
+                error = std::current_exception();
+            }
         }
     }
-    for (const auto& error : errors)
-        if (error) std::rethrow_exception(error);
+    if (error) std::rethrow_exception(error);
 }
 
 std::set<Vector3_Order<int>> csr_support(const librpa_int::LocalizedMatrix& blocks, const int n,

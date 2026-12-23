@@ -309,7 +309,9 @@ qsgw_headwing_velocity = current_hr
 
 `qsgw_fn_sr` defaults to `srs1_nao.csr` and `qsgw_fn_rr` to `rr.csr`; ordinary
 ABACUS files need no filename overrides. Paths are relative to `input_dir`
-unless absolute. This mode requires a full,
+unless absolute. The native H, S and r files have the same
+[access requirements](driver_usage.md#native-csr-file-access) as for G0W0.
+This mode requires a full,
 unshifted uniform mesh, replicated wavefunctions and a complete square AO/state
 basis, with full-grid inputs or the paired IBZ expansion described above. The native SOC reader accepts a
 complete two-component spinor reference with matching full-dimension S/r,
@@ -516,6 +518,8 @@ ABACUS H/S/r set must explicitly disable export with
 `qsgw_export_hamiltonian_for_pyatb = false`.
 An overlap-only
 `get_s` output named `sr_nao.csr` needs an explicit S override.
+The H, S and r files have the same
+[access requirements](driver_usage.md#native-csr-file-access) as for G0W0.
 S(R) is dimensionless and r(R) is in
 Bohr; filenames are relative to `input_dir` unless absolute. They retain their
 original real-space support. The exporter requires a complete square AO

@@ -1,12 +1,17 @@
 // The native AO operator CSR reader must return the exact value of each stored
 // element in the three supported layouts. For an invalid file it must report
 // the first error in file order.
+#include <omp.h>
+
 #include <array>
+#include <atomic>
 #include <complex>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -15,6 +20,19 @@
 #include <vector>
 
 #include "../reader/localized_operator_io.h"
+
+// Total size of the requests to operator new, for test_stop_after_error().
+std::atomic<std::size_t> allocated_bytes{0};
+
+void *operator new(const std::size_t size)
+{
+    allocated_bytes += size;
+    if (void *p = std::malloc(size == 0 ? 1 : size)) return p;
+    throw std::bad_alloc();
+}
+// Not inline: GCC would report free() as a mismatch for operator new.
+[[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 
 namespace
 {
@@ -230,6 +248,8 @@ void test_hamiltonian_errors(const fs::path &dir)
     for (const std::string bad : {"nan", "inf", "1e999", "-1e999", "(1.0,1e999)", "-.", "1e",
                                   "1.5e+", "+.e1", "(1.0,2.0", "( 1.0 , 2.0 x", "(1.0 2.0)"})
         expect(value, {{0, bad_values(bad)}});
+    for (const std::string bad : {"1e", "2.0e-"})
+        expect(value, {{0, "1.0 " + bad + "\n0 1\n0 1 2\n"}});
     // After a valid prefix, the rest of the token fails in the next field.
     for (const std::string bad : {"1.0x", "0x1p3"}) expect(value, {{0, bad_values(bad)}});
     expect(column, {{0, "1.0 2.0x\n0 1\n0 1 2\n"}});
@@ -249,6 +269,15 @@ void test_hamiltonian_errors(const fs::path &dir)
               out << "0 0 0 2\n1.0 2.0\n0 1\n0 2 1 2\n";
           });
     expect_error(range, [&] { reader::read_headwing_hamiltonian_csr(path, 1.0); });
+    // "0x1p3" is the value 0, and then text that is not the next marker.
+    write(path, [&](std::ostream &out)
+          {
+              write_header(out, Layout::modern, 2, 1);
+              out << "0 0 0 1\n # CSR values\n0x1p3\n # CSR column indices\n0\n"
+                  << " # CSR row pointers\n0 1 1\n";
+          });
+    expect_error("Expected # CSR column indices",
+                 [&] { reader::read_headwing_hamiltonian_csr(path, 1.0); });
     // The first error in file order. "1e999" is found when the block is
     // converted, and "nan" already when the file is scanned.
     const std::string late = bad_values("1e999"), early = bad_values("nan");
@@ -262,6 +291,65 @@ void test_hamiltonian_errors(const fs::path &dir)
     expect("Duplicate head/wing Hamiltonian", {{0, good}, {1, good}, {1, good}});
     expect("Duplicate head/wing Hamiltonian", {{0, good}, {0, good}, {1, late}});
     expect("Trailing head/wing Hamiltonian", {{0, good}, {1, good}}, "junk\n");
+}
+
+// With two threads, the error of the first block must win both when it is found
+// before the error of the second block and when it is found after it.
+void test_error_order_between_threads(const fs::path &dir)
+{
+    constexpr int size = 256;
+    const auto path = (dir / "order.csr").string();
+    const auto quick = [](std::ostream &out, const int x)
+    {
+        out << x << " 0 0 1\n1e999\n0\n0";
+        for (int row = 0; row < size; ++row) out << " 1";
+        out << '\n';
+    };
+    // A full block, where only the last row pointer is wrong.
+    const auto slow = [](std::ostream &out, const int x)
+    {
+        out << x << " 0 0 " << size * size << '\n';
+        for (int j = 0; j < size * size; ++j) out << "1.5 ";
+        for (int j = 0; j < size * size; ++j) out << j % size << ' ';
+        for (int row = 0; row < size; ++row) out << row * size << ' ';
+        out << "0\n";
+    };
+    for (const bool quick_first : {true, false})
+    {
+        write(path, [&](std::ostream &out)
+              {
+                  write_header(out, Layout::legacy, size, 2);
+                  quick_first ? quick(out, 0) : slow(out, 0);
+                  quick_first ? slow(out, 1) : quick(out, 1);
+              });
+        expect_error(quick_first ? "Invalid QSGW AO CSR value" : "Invalid QSGW AO CSR row range",
+                     [&] { reader::read_headwing_hamiltonian_csr(path, 1.0); });
+    }
+}
+
+// The blocks after an invalid block must not allocate their dense matrices.
+// One thread, because other threads can start later blocks before the error.
+void test_stop_after_error(const fs::path &dir)
+{
+    constexpr int size = 256, cells = 8;
+    const auto path = (dir / "stop.csr").string();
+    write(path, [&](std::ostream &out)
+          {
+              write_header(out, Layout::legacy, size, cells);
+              out << "0 0 0 1\n1e999\n0\n0";
+              for (int row = 0; row < size; ++row) out << " 1";
+              for (int x = 1; x < cells; ++x) out << '\n' << x << " 0 0 0";
+              out << '\n';
+          });
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+    const std::size_t before = allocated_bytes;
+    expect_error("Invalid QSGW AO CSR value",
+                 [&] { reader::read_headwing_hamiltonian_csr(path, 1.0); });
+    const std::size_t bytes = allocated_bytes - before;
+    omp_set_num_threads(threads);
+    if (bytes >= sizeof(Z) * size * size)
+        throw std::runtime_error("the reader allocates matrices after an invalid block");
 }
 
 void test_operator_errors(const fs::path &dir)
@@ -310,13 +398,20 @@ int main()
 {
     const auto dir = fs::temp_directory_path() /
                      ("librpa_csr_io_" + std::to_string(std::random_device{}()));
+    std::error_code create_error;
+    if (!fs::create_directory(dir, create_error))
+    {
+        std::cerr << "Cannot create test directory " << dir << std::endl;
+        return 1;
+    }
     int status = 0;
     try
     {
-        fs::create_directories(dir);
         for (const auto layout : {Layout::compact, Layout::legacy, Layout::modern})
             test_layout(dir, layout);
         test_hamiltonian_errors(dir);
+        test_error_order_between_threads(dir);
+        test_stop_after_error(dir);
         test_operator_errors(dir);
         std::cout << "LOCALIZED_OPERATOR_IO_OK" << std::endl;
     }

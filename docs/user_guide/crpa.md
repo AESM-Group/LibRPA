@@ -383,7 +383,9 @@ For a gapped three-dimensional input, `replace_w_head = true` with
 one-particle eigenpairs and their velocity matrices. `option_velocity = native`
 selects the same full head/wing calculation and computes velocity from native
 H(R), S(R) and r(R), using the existing `g0w0_fn_hr`, `g0w0_fn_sr`,
-`g0w0_fn_rr` and unit parameters. With option 3, select either that native
+`g0w0_fn_rr` and unit parameters. The files have the same
+[access requirements](driver_usage.md#native-csr-file-access).
+With option 3, select either that native
 source or the existing `velocity_matrix` file through `option_velocity = pyatb`. Full
 screening uses every physical transition; constrained screening omits a pair
 only when both original endpoints belong to A. The RI optical charge vertex
