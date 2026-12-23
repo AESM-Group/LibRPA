@@ -1046,7 +1046,7 @@ void Task::run()
                                     row(out, "ks_diagonal", i + 1, i + 1, matrix(i, i));
                             // Append complete k blocks in their original order. Keep the callback
                             // payload bounded independently of the number of k points.
-                            output_text(OutputKind::Hartree, out.str(), state, 0, true);
+                            output_text(OutputKind::Hartree, out.str(), state, spin, true);
                             out.str("");
                             out.clear();
                         }

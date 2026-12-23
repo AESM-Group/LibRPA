@@ -1,7 +1,13 @@
 #include "../utils/base_utility.h"
 #include "../utils/ordered_text.h"
 #include <cassert>
+#include <set>
 #include <stdexcept>
+#include <thread>
+#include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using namespace librpa_int;
 
@@ -21,13 +27,39 @@ int main (int argc, char *argv[])
     auto col_fast = FastLess<std::pair<int, int>>{false};
     assert(col_fast({0, 1}, {1, 0}));
 
-    // Cross chunk boundaries. The callback must see each row once and in order.
+    // Cross chunk boundaries. The callback must see each row once, in order,
+    // and exclusively on the calling thread even when OpenMP workers format rows.
+    const auto caller = std::this_thread::get_id();
     int next = 0;
-    utils::ordered_text_rows(521, 512, [](auto &line, int i) { line << i; },
+    std::vector<int> format_tid(521, -1);
+    int team_size = 1;
+#ifdef _OPENMP
+#pragma omp parallel
+    {
+#pragma omp single
+        team_size = omp_get_num_threads();
+    }
+#endif
+    utils::ordered_text_rows(
+        521, 512,
+        [&](auto &line, int i) {
+#ifdef _OPENMP
+            format_tid[i] = omp_get_thread_num();
+#else
+            format_tid[i] = 0;
+#endif
+            line << i;
+        },
         [&](const auto &row) {
+            if (std::this_thread::get_id() != caller)
+                throw std::runtime_error("write invoked off calling thread");
             if (row != std::to_string(next++)) throw std::runtime_error("out-of-order export");
         });
     if (next != 521) return 1;
+    std::set<int> used_threads(format_tid.begin(), format_tid.end());
+    if (used_threads.count(-1)) return 1;
+    if (team_size > 1 && used_threads.size() < 2) return 1;
+
     bool failed = false;
     try
     {

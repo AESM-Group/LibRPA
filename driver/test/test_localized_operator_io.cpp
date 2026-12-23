@@ -1,0 +1,159 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include <cassert>
+#include <cmath>
+#include <complex>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <locale>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+#include "../reader/localized_operator_io.h"
+#include "../../src/utils/constants.h"
+
+namespace
+{
+using librpa_int::cplxdb;
+using librpa_int::LocalizedAoOperators;
+using librpa_int::LocalizedMatrix;
+using librpa_int::MAJOR;
+using librpa_int::Matz;
+using librpa_int::Vector3_Order;
+
+std::string format_serial_reference(const LocalizedMatrix& blocks,
+                                    const std::set<Vector3_Order<int>>& support, const int n,
+                                    const double scale, const int iteration, const int precision,
+                                    const bool modern, const int spin_directions = 1,
+                                    const int spin_index = 1)
+{
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    if (modern)
+    {
+        out << " --- Ionic Step " << iteration << " ---\n"
+            << " # print H matrix in real space H(R)\n"
+            << ' ' << spin_directions << " # number of spin directions\n " << spin_index
+            << " # spin index\n " << n << " # number of localized basis\n " << support.size()
+            << " # number of Bravais lattice vector R\n\n # CSR Format\n";
+    }
+    else
+    {
+        out << "STEP: " << iteration << "\nMatrix Dimension of H(R): " << n
+            << "\nMatrix number of H(R): " << support.size() << '\n';
+    }
+    out << std::setprecision(precision) << std::scientific;
+    for (const auto& r : support)
+    {
+        const auto found = blocks.find(r);
+        out << r.x << ' ' << r.y << ' ' << r.z << ' ' << n * n << '\n';
+        if (modern) out << " # CSR values\n";
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+            {
+                const auto z = found == blocks.end() ? cplxdb{} : found->second(i, j) * scale;
+                out << '(' << z.real() << ',' << z.imag() << ") ";
+            }
+        out << '\n';
+        if (modern) out << " # CSR column indices\n";
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) out << j << ' ';
+        out << '\n';
+        if (modern) out << " # CSR row pointers\n";
+        for (int i = 0; i <= n; ++i) out << i * n << ' ';
+        out << '\n';
+    }
+    return out.str();
+}
+
+std::string read_bytes(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("Cannot open " + path.string());
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+Matz make_block(const int n, const int seed)
+{
+    Matz block(n, n, MAJOR::ROW);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            block(i, j) = cplxdb{0.01 * ((i + 3 * j + seed) % 19 - 9),
+                                 0.005 * ((2 * i - j + seed) % 17 - 8)};
+    return block;
+}
+}  // namespace
+
+int main()
+{
+    // Dimension 257 crosses the 256-row ordered_text_rows batch boundary.
+    // Five translations with one missing H(R) block in the modern support union.
+    constexpr int n = 257;
+    const Vector3_Order<int> r_present[4] = {{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const Vector3_Order<int> r_missing{0, -1, 0};
+
+    LocalizedMatrix hamiltonian;
+    std::set<Vector3_Order<int>> legacy_support;
+    for (int idx = 0; idx < 4; ++idx)
+    {
+        hamiltonian.emplace(r_present[idx], make_block(n, idx + 1));
+        legacy_support.insert(r_present[idx]);
+    }
+
+    LocalizedAoOperators operators;
+    operators.dimension = n;
+    operators.overlap.emplace(r_present[1], make_block(n, 10));
+    operators.overlap.emplace(r_missing, make_block(n, 11));
+    std::set<Vector3_Order<int>> modern_support = legacy_support;
+    modern_support.insert(r_missing);
+
+    const auto temp_dir = std::filesystem::temp_directory_path() / "librpa_test_localized_io_257";
+    std::filesystem::create_directories(temp_dir);
+    const auto legacy_path = temp_dir / "legacy_257.csr";
+    const auto modern_path = temp_dir / "modern_257.csr";
+
+    librpa::reader::write_headwing_hamiltonian_csr(legacy_path.string(), hamiltonian);
+    const std::string legacy_actual = read_bytes(legacy_path);
+    const std::string legacy_expected =
+        format_serial_reference(hamiltonian, legacy_support, n, librpa_int::HA2EV, 0, 17, false);
+    assert(legacy_actual == legacy_expected);
+
+    librpa::reader::write_qsgw_hamiltonian_csr(modern_path.string(), hamiltonian, operators, 3, 2,
+                                               2);
+    const std::string modern_actual = read_bytes(modern_path);
+    const std::string modern_expected =
+        format_serial_reference(hamiltonian, modern_support, n, 2.0, 3, 16, true, 2, 2);
+    assert(modern_actual == modern_expected);
+    assert(modern_actual.find(" # CSR values\n") != std::string::npos);
+    assert(modern_actual.find(" # CSR column indices\n") != std::string::npos);
+    assert(modern_actual.find(" # CSR row pointers\n") != std::string::npos);
+
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+
+    // On POSIX systems with /dev/full, a small buffered legacy write must fail on flush/close.
+    if (std::filesystem::exists("/dev/full"))
+    {
+        LocalizedMatrix tiny;
+        tiny.emplace(Vector3_Order<int>{0, 0, 0}, make_block(2, 1));
+        bool rejected = false;
+        try
+        {
+            librpa::reader::write_headwing_hamiltonian_csr("/dev/full", tiny);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+
+    std::cout << "test_localized_operator_io: 257-dim legacy/modern byte identity passed\n";
+    return 0;
+}

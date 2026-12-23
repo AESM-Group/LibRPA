@@ -174,7 +174,9 @@ struct OutputFiles
             }
             std::ofstream file(join_path(directory, filename),
                                event.append ? std::ios::app : std::ios::trunc);
+            if (!file) throw std::runtime_error("Cannot open QSGW output " + filename);
             file.write(event.text, event.text_size);
+            file.close();
             if (!file) throw std::runtime_error("Cannot write QSGW output " + filename);
             return 0;
         }

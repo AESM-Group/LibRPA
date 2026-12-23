@@ -323,6 +323,8 @@ void write_headwing_hamiltonian_csr(const std::string& filename,
     write_full_hamiltonian_csr(output, blocks, support, n, librpa_int::HA2EV, 0, 17);
     output.flush();
     if (!output) throw std::runtime_error("Cannot flush QSGW head/wing Hamiltonian: " + filename);
+    output.close();
+    if (!output) throw std::runtime_error("Cannot close QSGW head/wing Hamiltonian: " + filename);
 }
 
 void write_qsgw_hamiltonian_csr(const std::string& filename,
