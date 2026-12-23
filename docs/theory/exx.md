@@ -119,12 +119,19 @@ $$
 \end{aligned}
 $$ (exx-nao-k)
 
-Using the resolution of identity (RI) expansion
+Defining the auxiliary Bloch sums with the same normalization
+as the NAO Bloch sums,
+$$
+P_{\mu\mathbf q}(\mathbf r)
+=\frac{1}{\sqrt{N_k}}\sum_{\mathbf T}
+e^{i\mathbf q\cdot\mathbf T}P_{\mu\mathbf T}(\mathbf r),
+$$
+we write the resolution of identity (RI) expansion as
 $$
 \varphi^*_{c\mathbf k'}(\mathbf r) \varphi_{d\mathbf k}(\mathbf r)
 \simeq \sum_{\mu} C^{\mu}_{cd}(\mathbf k', \mathbf k) P_{\mu,\mathbf k -\mathbf k'}(\mathbf r),
 $$
-we can rewrite Eq. {eq}`exx-nao-k` as
+and rewrite Eq. {eq}`exx-nao-k` as
 $$
 \begin{aligned}
 \Sigma^{\rm x}_{ad,\sigma}(\mathbf k) \simeq&
