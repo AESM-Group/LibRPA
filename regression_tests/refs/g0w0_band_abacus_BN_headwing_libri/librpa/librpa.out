@@ -1,4 +1,4 @@
-Initialized LibRPA global environment at [2026-12-22 16:26:28.121]
+Initialized LibRPA global environment at [2026-12-23 19:20:16.200]
 Total number of tasks    :     4
 Total number of nodes    :     1
 Maximal number of threads:   1
@@ -12,20 +12,20 @@ MPI tasks information:
 
 LibRPA CMake build info:
 | Build type               : Debug
-| Build time               : Dec 22 2026 15:40:55
+| Build time               : Dec 23 2026 19:01:45
 | Source code directory    : <build-path>
 | Source code Git reference: GITDIR-NOTFOUND
 | Source code Git hash     : GITDIR-NOTFOUND
 | C++ compiler             : <build-path>
-| C++ compiler flags       :   -fopenmp
+| C++ compiler flags       :   -fiopenmp
 | Fortran compiler         : <build-path>
-| Fortran compiler flags   :
+| Fortran compiler flags   : 
 | GreenX commit hash       : c90d131
 | Use LibRI                : ON
 | LibRI include directory  : <build-path>
 | LibComm include directory: <build-path>
 | cereal include directory : <build-path>
-| Third-party sources      : LibRI=managed(589f6f8) LibComm=managed(12457e7) cereal=managed(d81e2f7) greenX=managed
+| Third-party sources      : LibRI=managed(589f6f8) LibComm=managed(12457e7) cereal=managed(d81e2f7) greenX=managed 
 
 ===== Begin driver parameters  =====
 task = g0w0
@@ -34,19 +34,19 @@ input_preset = fhi-aims
 input_dir = ../dataset/
 prefix_lri_coeff = Cs_data
 prefix_lri_coeff_shrink = Cs_shrinked_data
-prefix_lri_coeff_hartree =
+prefix_lri_coeff_hartree = 
 prefix_shrink_sinvS = shrink_sinvS_
 prefix_coul_full = coulomb_mat
-prefix_coul_hartree =
-hartree_fn_reference =
+prefix_coul_hartree = 
+hartree_fn_reference = 
 prefix_sternheimer_chi0 = v1_sternheimer_chi0_iq_
-fn_sternheimer_qpoints =
-fn_sternheimer_partial_manifest =
-fn_sternheimer_symmetry_routes =
-fn_sternheimer_qstar_routes =
-prefix_sternheimer_reconstructed =
-prefix_sternheimer_kresolved =
-prefix_sternheimer_symmetry_diagnostic =
+fn_sternheimer_qpoints = 
+fn_sternheimer_partial_manifest = 
+fn_sternheimer_symmetry_routes = 
+fn_sternheimer_qstar_routes = 
+prefix_sternheimer_reconstructed = 
+prefix_sternheimer_kresolved = 
+prefix_sternheimer_symmetry_diagnostic = 
 prefix_coul_cut = coulomb_cut
 prefix_eigvecs_scf = KS_eigenvector
 fn_stru = stru_out
@@ -140,7 +140,7 @@ use_symmetry_rpa = false
 output_abacus_gw_gf = false
 use_shrink_abfs = false
 use_shrink_chi = true
-use_gpu = false
+use_gpu_replace_scalapack = false
 use_kpara_scf_eigvec = true
 read_sigc_mat_rf = false
 output_gw_sigc_ks_kf = false
@@ -234,17 +234,17 @@ Finished Cs parsing
 Coulomb reader (coulomb_mat): legacy
 Begin READ_Vq_Row
 ASCII format V files detected
-| Process     0: coulomb_mat read. Wall/CPU time [min]:       0.0002       0.0002
-| Process     1: coulomb_mat read. Wall/CPU time [min]:       0.0002       0.0000
-| Process     2: coulomb_mat read. Wall/CPU time [min]:       0.0002       0.0003
-| Process     3: coulomb_mat read. Wall/CPU time [min]:       0.0002       0.0002
-| Process     0: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0014       0.0013
-| Process     1: Cs with              8 non-zero keys from local atpair size       0. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0014       0.0013
-| Process     2: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0014       0.0013
-| Process     3: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0014       0.0013
+| Process     0: coulomb_mat read. Wall/CPU time [min]:       0.0001       0.0001
+| Process     1: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0000
+| Process     2: coulomb_mat read. Wall/CPU time [min]:       0.0001       0.0001
+| Process     3: coulomb_mat read. Wall/CPU time [min]:       0.0001       0.0001
+| Process     0: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0007       0.0007
+| Process     1: Cs with              8 non-zero keys from local atpair size       0. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0007       0.0007
+| Process     2: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0007       0.0007
+| Process     3: Cs with              8 non-zero keys from local atpair size       1. Data memory:       0.18 MB. Wall/CPU time [min]:       0.0007       0.0007
 Actual parallel routing used: libri
 Initialization finished, Wall/CPU time [min]:       0.0000       0.0000
-Free memory on node     0 [GB]:  111.063
+Free memory on node     0 [GB]:  372.283
 Common data parsed, task g0w0 will begin
 g0w0: One-shot GW for quasi-paricle energies
 Coulomb reader (coulomb_cut): legacy
@@ -286,14 +286,14 @@ Head k matrix (iomega=0): route=full_bz ik=7 k=( 0.500000000000, 0.500000000000,
 ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00)
 ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00)
 ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00)
-Freqency node & Head of dielectric function(Re, Im):
+Freqency node & Head of dielectric function(Re, Im): 
  0      0.05646138      9.03304999      0.00000000
  1      0.20424536      7.41080266      0.00000000
  2      0.49071025      4.29058030      0.00000000
  3      1.16414433      1.96946996      0.00000000
  4      2.95876612      1.18874978      0.00000000
  5      8.93964662      1.02268018      0.00000000
-The first freqency head tensor:
+The first freqency head tensor: 
 (  9.0330,   0.0000)  (  0.0000,   0.0000)  (  0.0000,  -0.0000)
 (  0.0000,  -0.0000)  (  9.0330,   0.0000)  (  0.0000,  -0.0000)
 (  0.0000,   0.0000)  (  0.0000,   0.0000)  (  9.0330,   0.0000)
@@ -392,12 +392,12 @@ Wing_mu k Gram (iomega=0): route=full_bz ik=7 k=( 0.500000000000, 0.500000000000
 ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00)
 ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00) ( 0.00000000e+00, 0.00000000e+00)
 * Success: calculate wing term.
-Wing_mu diagnostics (iomega=0): max_abs_real= 1.10099611e-16 max_abs_imag= 7.05445992e-01 max_abs_value= 7.05445992e-01 real_over_abs= 1.56070929e-16
+Wing_mu diagnostics (iomega=0): max_abs_real= 1.10295776e-16 max_abs_imag= 7.05445992e-01 max_abs_value= 7.05445992e-01 real_over_abs= 1.56349001e-16
 Wing_mu Gram (iomega=0, rows alpha, columns beta):
-( 1.16478950e+00, 0.00000000e+00) ( 2.00443835e-09, 1.71228670e-17) ( 2.00448800e-09,-4.94759527e-17)
-( 2.00443835e-09,-1.71228670e-17) ( 1.16478950e+00, 0.00000000e+00) ( 2.00446878e-09,-5.30353887e-17)
-( 2.00448800e-09, 4.94759527e-17) ( 2.00446878e-09, 5.30353887e-17) ( 1.16478950e+00, 0.00000000e+00)
-Index of abfs & wing(iomega=0, z) of dielectric function(Re, Im):
+( 1.16478950e+00, 0.00000000e+00) ( 2.00443837e-09, 1.71563775e-17) ( 2.00448800e-09,-4.94698140e-17)
+( 2.00443837e-09,-1.71563775e-17) ( 1.16478950e+00, 0.00000000e+00) ( 2.00446881e-09,-5.29809922e-17)
+( 2.00448800e-09, 4.94698140e-17) ( 2.00446881e-09, 5.29809922e-17) ( 1.16478950e+00, 0.00000000e+00)
+Index of abfs & wing(iomega=0, z) of dielectric function(Re, Im): 
  0     -0.00000000     -0.00001807
  1     -0.00000000     -0.00001780
  2      0.00000000      0.34985092
@@ -433,24 +433,23 @@ Index of abfs & wing(iomega=0, z) of dielectric function(Re, Im):
 32      0.00000000     -0.00000000
 33     -0.00000000     -0.00000000
 * Success: Read DFT xc potential, solve quasi-particle equation
-GW build: wavefunctions=distributed route=2 gpu=0 spinor=1
 Grid type: Minimax time-frequency grids
 Grid size: 6
-Frequency node & weight:
+Frequency node & weight: 
  0      0.0564613753263648      0.1182358054885935
  1      0.2042453565294935      0.1931145879019547
  2      0.4907102466097558      0.4168339087650921
  3      1.1641443267048972      1.0351901900076457
  4      2.9587661191764645      2.9232742406133991
  5      8.9396466198825877     11.7321658290659965
-Time node & weight:
+Time node & weight: 
  0      0.0447043587626410      0.1179935122723900
  1      0.2679833555907969      0.3543460626848747
  2      0.8441066187784056      0.8683926365578086
  3      2.2178015125836388      2.0322904304188647
  4      5.3643239093140656      4.5968895594881598
  5     12.5646191661277022     10.8766231604320378
-t->f transform:
+t->f transform: 
 
  Cosine transform matrix (row: freq, col: time)
 nr = 6, nc = 6
@@ -469,7 +468,7 @@ nr = 6, nc = 6
  5.83566e-02 3.26218e-02 1.96334e+00 5.96923e-01 -1.71193e+00 1.48393e+00
  -2.13515e-02 7.32279e-01 3.14234e-01 -6.16824e-01 4.92303e-01 -4.52546e-01
  1.55845e-01 1.78040e-01 -1.83793e-01 1.31794e-01 -1.11712e-01 1.10404e-01
-f->t transform:
+f->t transform: 
 
  Cosine transform matrix (row: time, col: freq)
 nr = 6, nc = 6
@@ -487,21 +486,20 @@ Total count of GFs IJR: 32
 | Number of GFs IJR on Proc    2: 8
 | Number of GFs IJR on Proc    3: 8
 Use LibRI for chi0
-LibRI chi0 backend=CPU
 Green's Function sums over all states.
-chi0s for time point 0.044704, spin 0. CPU time: 0.100000 (tensor), 0.000000 (trans). Wall time 0.095209
+chi0s for time point 0.044704, spin 0. CPU time: 0.058936 (tensor), 0.000313 (trans). Wall time 0.059193
 Green's Function sums over all states.
-chi0s for time point 0.267983, spin 0. CPU time: 0.090000 (tensor), 0.000000 (trans). Wall time 0.092844
+chi0s for time point 0.267983, spin 0. CPU time: 0.062717 (tensor), 0.000248 (trans). Wall time 0.062788
 Green's Function sums over all states.
-chi0s for time point 0.844107, spin 0. CPU time: 0.100000 (tensor), 0.000000 (trans). Wall time 0.092551
+chi0s for time point 0.844107, spin 0. CPU time: 0.062020 (tensor), 0.000688 (trans). Wall time 0.062606
 Green's Function sums over all states.
-chi0s for time point 2.217802, spin 0. CPU time: 0.090000 (tensor), 0.000000 (trans). Wall time 0.093150
+chi0s for time point 2.217802, spin 0. CPU time: 0.054822 (tensor), 0.000699 (trans). Wall time 0.055561
 Green's Function sums over all states.
-chi0s for time point 5.364324, spin 0. CPU time: 0.090000 (tensor), 0.000000 (trans). Wall time 0.092805
+chi0s for time point 5.364324, spin 0. CPU time: 0.058981 (tensor), 0.000250 (trans). Wall time 0.059156
 Green's Function sums over all states.
-chi0s for time point 12.564619, spin 0. CPU time: 0.090000 (tensor), 0.000000 (trans). Wall time 0.093112
+chi0s for time point 12.564619, spin 0. CPU time: 0.054574 (tensor), 0.000258 (trans). Wall time 0.055290
 
-LibRI EXX backend=CPU
+Computing EXX orbital energy using LibRI
 Task    0: V setup for EXX
 Task    1: V setup for EXX
 Task    2: V setup for EXX
@@ -510,10 +508,10 @@ Task    0: DM setup for EXX
 Task    1: DM setup for EXX
 Task    2: DM setup for EXX
 Task    3: DM setup for EXX
-Task    0: cal_Hs elapsed time: 0.076022
-Task    1: cal_Hs elapsed time: 0.076222
-Task    2: cal_Hs elapsed time: 0.076080
-Task    3: cal_Hs elapsed time: 0.076050
+Task    0: cal_Hs elapsed time: 0.038792
+Task    1: cal_Hs elapsed time: 0.038793
+Task    2: cal_Hs elapsed time: 0.038749
+Task    3: cal_Hs elapsed time: 0.038791
 Dielectric function parsed as head correction:
 1 0.056461 9.033050
 2 0.204245 7.410803
@@ -525,554 +523,554 @@ W q parallelism: 4 groups, 1 MPI ranks per group, 1 x 1 BLACS grid
 Computing Wc(q) batch, 1-4 / 8
 Calculating Wc using descriptor-based linear algebra
 Calculating Wc with complex FP64 matrices
-Time for Wc initialization (seconds, Wall/CPU): 0.000515 0.000000
-Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): 0.002335 0.000000
-Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): 0.001461 0.000000
-Time for Wc(i_q=1, i_omega=1) (seconds, Wall/CPU): 0.034849 0.040000
-Time for Wc(i_q=1, i_omega=2) (seconds, Wall/CPU): 0.032305 0.030000
-Time for Wc(i_q=1, i_omega=3) (seconds, Wall/CPU): 0.032201 0.030000
-Time for Wc(i_q=1, i_omega=4) (seconds, Wall/CPU): 0.029785 0.030000
-Time for Wc(i_q=1, i_omega=5) (seconds, Wall/CPU): 0.027544 0.030000
-Time for Wc(i_q=1, i_omega=6) (seconds, Wall/CPU): 0.024231 0.020000
-Time for Wc computation (seconds, Wall/CPU): 0.186302 0.180000
+Time for Wc initialization (seconds, Wall/CPU): 0.000125 0.000125
+Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): 0.001165 0.001164
+Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): 0.000732 0.000732
+Optical Gamma-cell quadrature volume ratio: 1.000245735687 (normalize=true)
+Time for Wc(i_q=1, i_omega=1) (seconds, Wall/CPU): 0.010964 0.010962
+Time for Wc(i_q=1, i_omega=2) (seconds, Wall/CPU): 0.010591 0.010469
+Time for Wc(i_q=1, i_omega=3) (seconds, Wall/CPU): 0.008744 0.008744
+Time for Wc(i_q=1, i_omega=4) (seconds, Wall/CPU): 0.007405 0.007404
+Time for Wc(i_q=1, i_omega=5) (seconds, Wall/CPU): 0.007114 0.007114
+Time for Wc(i_q=1, i_omega=6) (seconds, Wall/CPU): 0.006756 0.006756
+Time for Wc computation (seconds, Wall/CPU): 0.054010 0.053884
 Computing Wc(q) batch, 5-8 / 8
 Calculating Wc using descriptor-based linear algebra
 Calculating Wc with complex FP64 matrices
-Time for Wc initialization (seconds, Wall/CPU): 0.000325 0.000000
-Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): 0.001725 0.000000
-Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): 0.001395 0.000000
-Time for Wc(i_q=5, i_omega=1) (seconds, Wall/CPU): 0.044397 0.050000
-Time for Wc(i_q=5, i_omega=2) (seconds, Wall/CPU): 0.042577 0.040000
-Time for Wc(i_q=5, i_omega=3) (seconds, Wall/CPU): 0.040980 0.040000
-Time for Wc(i_q=5, i_omega=4) (seconds, Wall/CPU): 0.039607 0.030000
-Time for Wc(i_q=5, i_omega=5) (seconds, Wall/CPU): 0.040437 0.040000
-Time for Wc(i_q=5, i_omega=6) (seconds, Wall/CPU): 0.040666 0.050000
-Time for Wc computation (seconds, Wall/CPU): 0.253324 0.260000
+Time for Wc initialization (seconds, Wall/CPU): 0.000165 0.000165
+Time to prepare sqrt root of Coulomb for Wc(q) (seconds, Wall/CPU): 0.001013 0.001013
+Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): 0.000785 0.000784
+Time for Wc(i_q=5, i_omega=1) (seconds, Wall/CPU): 0.009726 0.009725
+Time for Wc(i_q=5, i_omega=2) (seconds, Wall/CPU): 0.006974 0.006973
+Time for Wc(i_q=5, i_omega=3) (seconds, Wall/CPU): 0.005379 0.005378
+Time for Wc(i_q=5, i_omega=4) (seconds, Wall/CPU): 0.004931 0.004930
+Time for Wc(i_q=5, i_omega=5) (seconds, Wall/CPU): 0.004604 0.004603
+Time for Wc(i_q=5, i_omega=6) (seconds, Wall/CPU): 0.004514 0.004514
+Time for Wc computation (seconds, Wall/CPU): 0.038474 0.038471
 Calculating correlation self-energy by space-time method
 Using real tensor
 Converting Wc(q,w) -> W(R,t)
 Converting Wc q,w -> R,t
 Done converting Wc(q,w) -> Wc(R,w)
 Done converting Wc q,w -> R,t
-Time for Fourier transform of Wc in GW (seconds, Wall/CPU): 0.034720 0.030000
-LibRI CWCG backend=CPU
-Time for LibRI G0W0 setup (seconds, Wall/CPU): 0.012044 0.010000
-Time for Green's function, i_spin 1 i_tau 1 (seconds, Wall/CPU): 0.022769 0.020000
-Task    0. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.078829
-Task    1. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.080172
-Task    2. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.078783
-Task    3. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.078343
-Task    0. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.079201
-Task    1. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.080080
-Task    2. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.078352
-Task    3. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.078307
-Time for Green's function, i_spin 1 i_tau 2 (seconds, Wall/CPU): 0.022765 0.030000
-Task    0. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.079204
-Task    1. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.080128
-Task    2. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.078553
-Task    3. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.078106
-Task    0. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.079351
-Task    1. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.079980
-Task    2. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.078327
-Task    3. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.078369
-Time for Green's function, i_spin 1 i_tau 3 (seconds, Wall/CPU): 0.023571 0.010000
-Task    0. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.079220
-Task    1. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.080114
-Task    2. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.079628
-Task    3. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.079280
-Task    0. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.079783
-Task    1. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.080309
-Task    2. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.079107
-Task    3. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.079174
-Time for Green's function, i_spin 1 i_tau 4 (seconds, Wall/CPU): 0.022739 0.020000
-Task    0. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.078896
-Task    1. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.079937
-Task    2. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.078438
-Task    3. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.078103
-Task    0. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.079006
-Task    1. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.079958
-Task    2. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.078472
-Task    3. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.078423
-Time for Green's function, i_spin 1 i_tau 5 (seconds, Wall/CPU): 0.022737 0.020000
-Task    0. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.078867
-Task    1. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.079879
-Task    2. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.078409
-Task    3. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.077985
-Task    0. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.079039
-Task    1. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.079797
-Task    2. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.078226
-Task    3. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.078249
-Time for Green's function, i_spin 1 i_tau 6 (seconds, Wall/CPU): 0.022517 0.020000
-Task    0. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.078886
-Task    1. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.079957
-Task    2. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.078477
-Task    3. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.078206
-Task    0. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.078658
-Task    1. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.079510
-Task    2. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.078105
-Task    3. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.078171
+Time for Fourier transform of Wc in GW (seconds, Wall/CPU): 0.011697 0.011695
+Time for LibRI G0W0 setup (seconds, Wall/CPU): 0.011884 0.010935
+Time for Green's function, i_spin 1 i_tau 1 (seconds, Wall/CPU): 0.011354 0.011352
+Task    0. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.038459
+Task    1. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.036999
+Task    2. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.038209
+Task    3. libRI G0W0, spin 0, time grid     0.044704. Wc size 8, GF size 8. Wall time 0.037125
+Task    0. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.046667
+Task    1. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.033192
+Task    2. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.033064
+Task    3. libRI G0W0, spin 0, time grid    -0.044704. Wc size 8, GF size 8. Wall time 0.046606
+Time for Green's function, i_spin 1 i_tau 2 (seconds, Wall/CPU): 0.007031 0.007030
+Task    0. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.048443
+Task    1. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.033278
+Task    2. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.033477
+Task    3. libRI G0W0, spin 0, time grid     0.267983. Wc size 8, GF size 8. Wall time 0.048380
+Task    0. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.051105
+Task    1. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.034510
+Task    2. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.034521
+Task    3. libRI G0W0, spin 0, time grid    -0.267983. Wc size 8, GF size 8. Wall time 0.051116
+Time for Green's function, i_spin 1 i_tau 3 (seconds, Wall/CPU): 0.007381 0.007380
+Task    0. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.036019
+Task    1. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.035124
+Task    2. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.035325
+Task    3. libRI G0W0, spin 0, time grid     0.844107. Wc size 8, GF size 8. Wall time 0.046333
+Task    0. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.033882
+Task    1. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.033885
+Task    2. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.033885
+Task    3. libRI G0W0, spin 0, time grid    -0.844107. Wc size 8, GF size 8. Wall time 0.034019
+Time for Green's function, i_spin 1 i_tau 4 (seconds, Wall/CPU): 0.007000 0.006999
+Task    0. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.034975
+Task    1. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.036516
+Task    2. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.034974
+Task    3. libRI G0W0, spin 0, time grid     2.217802. Wc size 8, GF size 8. Wall time 0.047204
+Task    0. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.034780
+Task    1. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.034784
+Task    2. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.034796
+Task    3. libRI G0W0, spin 0, time grid    -2.217802. Wc size 8, GF size 8. Wall time 0.046560
+Time for Green's function, i_spin 1 i_tau 5 (seconds, Wall/CPU): 0.009171 0.009171
+Task    0. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.037333
+Task    1. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.037352
+Task    2. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.037520
+Task    3. libRI G0W0, spin 0, time grid     5.364324. Wc size 8, GF size 8. Wall time 0.038943
+Task    0. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.034325
+Task    1. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.034338
+Task    2. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.034341
+Task    3. libRI G0W0, spin 0, time grid    -5.364324. Wc size 8, GF size 8. Wall time 0.034329
+Time for Green's function, i_spin 1 i_tau 6 (seconds, Wall/CPU): 0.011481 0.011462
+Task    0. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.038884
+Task    1. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.037751
+Task    2. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.037773
+Task    3. libRI G0W0, spin 0, time grid    12.564619. Wc size 8, GF size 8. Wall time 0.037781
+Task    0. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.047939
+Task    1. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.032733
+Task    2. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.032825
+Task    3. libRI G0W0, spin 0, time grid   -12.564619. Wc size 8, GF size 8. Wall time 0.047949
 Printing quasi-particle energy [unit: eV]
 
-spin  1, k-point    1: (0.00000, 0.00000, 0.00000)
+spin  1, k-point    1: (0.00000, 0.00000, 0.00000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -8.72322        -15.48598        -25.84203        -52.72588         -1.41741        -71.80515
-    2          2.00000         11.68273        -18.54882        -22.58367        -10.47301         -2.96353         -2.82513
-    3          2.00000         11.68273        -18.54882        -22.58367        -10.47301         -2.96353         -2.82513
-    4          2.00000         11.68273        -18.54882        -22.58367        -10.47301         -2.96353         -2.82513
-    5          0.00000         20.11637        -13.78369         -8.35124        -70.67498         -1.23408        -45.12615
-    6          0.00000         20.11637        -13.78369         -8.35124        -70.67498         -1.23408        -45.12615
-    7          0.00000         20.11637        -13.78369         -8.35124        -70.67498         -1.23408        -45.12615
-    8          0.00000         22.29696        -16.10234        -14.21901        -90.90886          1.30104        -66.72857
-    9          0.00000         43.86715        -14.08063         -4.93559         -3.89032         -0.45601         49.12187
-   10          0.00000         43.86715        -14.08063         -4.93559         -3.89032         -0.45601         49.12187
-   11          0.00000         55.46696        -14.58613         -4.73380       -128.27405          0.36777        -62.95476
-   12          0.00000         55.46696        -14.58613         -4.73380       -128.27405          0.36777        -62.95476
-   13          0.00000         55.46696        -14.58613         -4.73380       -128.27405          0.36777        -62.95476
-   14          0.00000         61.46721        -14.76902        -11.75408       -387.33967         -6.99572       -322.85752
-   15          0.00000         61.46721        -14.76902        -11.75408       -387.33967         -6.99572       -322.85752
-   16          0.00000         61.46721        -14.76902        -11.75408       -387.33967         -6.99572       -322.85752
-   17          0.00000         65.61832        -11.91724        -50.98237       -823.21230        -91.14399       -796.65912
-   18          0.00000        101.02207        -15.56564        -12.86031       -379.59299        -14.59527       -275.86559
-   19          0.00000        101.02207        -15.56564        -12.86031       -379.59299        -14.59527       -275.86559
-   20          0.00000        101.02207        -15.56564        -12.86031       -379.59299        -14.59527       -275.86559
-   21          0.00000        101.47314        -17.61700         -6.41259        -17.90774          2.73081         94.76981
-   22          0.00000        101.47314        -17.61700         -6.41259        -17.90774          2.73081         94.76981
-   23          0.00000        126.62883        -18.12613        -36.72494       -703.90441        -19.88227       -595.87440
-   24          0.00000        126.62883        -18.12613        -36.72494       -703.90441        -19.88227       -595.87440
-   25          0.00000        126.62883        -18.12613        -36.72494       -703.90441        -19.88227       -595.87440
-   26          0.00000        142.37194        -11.88331        -74.48775       -763.88120        -72.66029       -684.11370
+    1          2.00000         -8.72322        -15.48598        -25.84203        -52.72592         -1.41714        -71.80519
+    2          2.00000         11.68273        -18.54882        -22.58367        -10.47251         -2.96300         -2.82463
+    3          2.00000         11.68273        -18.54882        -22.58367        -10.47251         -2.96300         -2.82463
+    4          2.00000         11.68273        -18.54882        -22.58367        -10.47251         -2.96300         -2.82463
+    5          0.00000         20.11637        -13.78369         -8.35124        -70.66836         -1.23370        -45.11953
+    6          0.00000         20.11637        -13.78369         -8.35124        -70.66836         -1.23370        -45.11953
+    7          0.00000         20.11637        -13.78369         -8.35124        -70.66836         -1.23370        -45.11953
+    8          0.00000         22.29696        -16.10234        -14.21901        -90.90847          1.30112        -66.72819
+    9          0.00000         43.86715        -14.08063         -4.93559         -3.89033         -0.45597         49.12186
+   10          0.00000         43.86715        -14.08063         -4.93559         -3.89033         -0.45597         49.12186
+   11          0.00000         55.46696        -14.58613         -4.73380       -128.26563          0.36844        -62.94633
+   12          0.00000         55.46696        -14.58613         -4.73380       -128.26563          0.36844        -62.94633
+   13          0.00000         55.46696        -14.58613         -4.73380       -128.26563          0.36844        -62.94633
+   14          0.00000         61.46721        -14.76902        -11.75408       -387.31479         -6.99682       -322.83264
+   15          0.00000         61.46721        -14.76902        -11.75408       -387.31479         -6.99682       -322.83264
+   16          0.00000         61.46721        -14.76902        -11.75408       -387.31479         -6.99682       -322.83264
+   17          0.00000         65.61832        -11.91724        -50.98237       -823.20981        -91.14435       -796.65663
+   18          0.00000        101.02207        -15.56564        -12.86031       -379.58703        -14.59511       -275.85963
+   19          0.00000        101.02207        -15.56564        -12.86031       -379.58703        -14.59511       -275.85963
+   20          0.00000        101.02207        -15.56564        -12.86031       -379.58703        -14.59511       -275.85963
+   21          0.00000        101.47314        -17.61700         -6.41259        -17.90747          2.73083         94.77008
+   22          0.00000        101.47314        -17.61700         -6.41259        -17.90747          2.73083         94.77008
+   23          0.00000        126.62883        -18.12613        -36.72494       -703.86686        -19.88669       -595.83685
+   24          0.00000        126.62883        -18.12613        -36.72494       -703.86686        -19.88669       -595.83685
+   25          0.00000        126.62883        -18.12613        -36.72494       -703.86686        -19.88669       -595.83685
+   26          0.00000        142.37194        -11.88331        -74.48775       -763.87780        -72.66080       -684.11030
 
-spin  1, k-point    2: (0.50000, 0.00000, 0.00000)
+spin  1, k-point    2: (0.50000, 0.00000, 0.00000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43581         -3.41863        -21.61744
-    2          2.00000          0.69750        -14.46410        -20.66056        -23.62974         -1.80056        -29.12870
-    3          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    4          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    5          0.00000         21.74614        -14.82108        -13.29803       -104.90676          0.09013        -81.63757
-    6          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    7          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    8          0.00000         28.11374        -17.34624        -13.25451       -108.63377          0.35175        -76.42831
-    9          0.00000         38.33288        -13.05715         -2.74706        -73.07982          3.48082        -24.43685
-   10          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   11          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   12          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   13          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   14          0.00000         56.22298        -13.91560         -5.83319       -202.16631          0.36570       -137.86093
-   15          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   16          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   17          0.00000         80.59202        -16.75438        -13.50238       -401.14488        -19.70504       -317.30087
-   18          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   19          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   20          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   21          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   22          0.00000        105.81676        -17.93116        -89.03565      -1007.28632       -105.31554       -972.57405
-   23          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   24          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32928       -178.64752      -1291.60102
-   26          0.00000        198.47810        -11.59054        -57.63003       -917.20320       -100.16233       -764.76459
+    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43574         -3.41823        -21.61736
+    2          2.00000          0.69750        -14.46410        -20.66056        -23.62982         -1.80025        -29.12878
+    3          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    4          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    5          0.00000         21.74614        -14.82108        -13.29803       -104.90600          0.09023        -81.63681
+    6          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    7          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    8          0.00000         28.11374        -17.34624        -13.25451       -108.63175          0.35199        -76.42629
+    9          0.00000         38.33288        -13.05715         -2.74706        -73.07959          3.48087        -24.43662
+   10          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   11          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   12          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   13          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   14          0.00000         56.22298        -13.91560         -5.83319       -202.16546          0.36582       -137.86007
+   15          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   16          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   17          0.00000         80.59202        -16.75438        -13.50238       -401.14171        -19.70496       -317.29769
+   18          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   19          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   20          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   21          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   22          0.00000        105.81676        -17.93116        -89.03565      -1007.27840       -105.31717       -972.56613
+   23          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   24          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32075       -178.64893      -1291.59249
+   26          0.00000        198.47810        -11.59054        -57.63003       -917.20204       -100.16240       -764.76342
 
-spin  1, k-point    3: (0.00000, 0.50000, 0.00000)
+spin  1, k-point    3: (0.00000, 0.50000, 0.00000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43581         -3.41863        -21.61744
-    2          2.00000          0.69750        -14.46410        -20.66056        -23.62974         -1.80056        -29.12870
-    3          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    4          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    5          0.00000         21.74614        -14.82108        -13.29803       -104.90676          0.09013        -81.63757
-    6          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    7          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    8          0.00000         28.11374        -17.34624        -13.25451       -108.63377          0.35175        -76.42831
-    9          0.00000         38.33288        -13.05715         -2.74706        -73.07982          3.48082        -24.43685
-   10          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   11          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   12          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   13          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   14          0.00000         56.22298        -13.91560         -5.83319       -202.16631          0.36570       -137.86093
-   15          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   16          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   17          0.00000         80.59202        -16.75438        -13.50238       -401.14488        -19.70504       -317.30087
-   18          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   19          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   20          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   21          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   22          0.00000        105.81676        -17.93116        -89.03565      -1007.28632       -105.31554       -972.57405
-   23          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   24          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32928       -178.64752      -1291.60102
-   26          0.00000        198.47810        -11.59054        -57.63003       -917.20320       -100.16233       -764.76459
+    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43574         -3.41823        -21.61736
+    2          2.00000          0.69750        -14.46410        -20.66056        -23.62982         -1.80025        -29.12878
+    3          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    4          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    5          0.00000         21.74614        -14.82108        -13.29803       -104.90600          0.09023        -81.63681
+    6          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    7          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    8          0.00000         28.11374        -17.34624        -13.25451       -108.63175          0.35199        -76.42629
+    9          0.00000         38.33288        -13.05715         -2.74706        -73.07959          3.48087        -24.43662
+   10          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   11          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   12          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   13          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   14          0.00000         56.22298        -13.91560         -5.83319       -202.16546          0.36582       -137.86007
+   15          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   16          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   17          0.00000         80.59202        -16.75438        -13.50238       -401.14171        -19.70496       -317.29769
+   18          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   19          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   20          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   21          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   22          0.00000        105.81676        -17.93116        -89.03565      -1007.27840       -105.31717       -972.56613
+   23          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   24          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32075       -178.64893      -1291.59249
+   26          0.00000        198.47810        -11.59054        -57.63003       -917.20204       -100.16240       -764.76342
 
-spin  1, k-point    4: (0.50000, 0.50000, 0.00000)
+spin  1, k-point    4: (0.50000, 0.50000, 0.00000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82209         -5.14033        -16.10202
-    2          2.00000          2.51737        -15.27115        -21.34520        -14.18701         -2.11566        -17.74368
-    3          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    4          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    5          0.00000         16.00971        -12.56799         -7.00800        -54.55426          1.73480        -32.98456
-    6          0.00000         21.42099        -13.41390        -12.50740       -121.57577         -0.26820        -99.24829
-    7          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    8          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    9          0.00000         35.13456        -17.54581         -7.44548        -17.82890          1.98657         27.40599
-   10          0.00000         40.21105        -13.60124         -3.08164        -26.10484          3.17541         24.62580
-   11          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   12          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   13          0.00000         57.58260        -13.17883         -4.24410         -7.79911          0.70597         58.71822
-   14          0.00000         68.39286        -17.66791         -6.15808         -5.77125         -0.83060         74.13144
-   15          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   16          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   17          0.00000         69.74807        -14.72471         -9.16400       -285.72188         -7.27705       -210.41310
-   18          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   19          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   20          0.00000         91.31584        -17.95331         -5.83530        -18.69182          3.86459         84.74203
-   21          0.00000         96.64723        -15.45803        -56.70116       -680.25546        -63.34757       -624.85135
-   22          0.00000        101.89450        -18.56952        -16.95350       -268.68470         -4.39795       -165.17417
-   23          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   24          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76209       -210.46153      -1362.93606
-   26          0.00000        200.69309        -10.52157        -17.99007       -471.18378        -19.59201       -277.95919
+    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82175         -5.13958        -16.10167
+    2          2.00000          2.51737        -15.27115        -21.34520        -14.18707         -2.11536        -17.74374
+    3          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    4          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    5          0.00000         16.00971        -12.56799         -7.00800        -54.55385          1.73490        -32.98415
+    6          0.00000         21.42099        -13.41390        -12.50740       -121.57490         -0.26811        -99.24741
+    7          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    8          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    9          0.00000         35.13456        -17.54581         -7.44548        -17.82839          1.98648         27.40649
+   10          0.00000         40.21105        -13.60124         -3.08164        -26.10430          3.17542         24.62634
+   11          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   12          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   13          0.00000         57.58260        -13.17883         -4.24410         -7.79888          0.70599         58.71845
+   14          0.00000         68.39286        -17.66791         -6.15808         -5.77091         -0.83043         74.13178
+   15          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   16          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   17          0.00000         69.74807        -14.72471         -9.16400       -285.72174         -7.27703       -210.41296
+   18          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   19          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   20          0.00000         91.31584        -17.95331         -5.83530        -18.69138          3.86461         84.74248
+   21          0.00000         96.64723        -15.45803        -56.70116       -680.25351        -63.34778       -624.84941
+   22          0.00000        101.89450        -18.56952        -16.95350       -268.68332         -4.39779       -165.17279
+   23          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   24          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76042       -210.46168      -1362.93440
+   26          0.00000        200.69309        -10.52157        -17.99007       -471.18127        -19.59189       -277.95668
 
-spin  1, k-point    5: (0.00000, 0.00000, 0.50000)
+spin  1, k-point    5: (0.00000, 0.00000, 0.50000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43581         -3.41863        -21.61744
-    2          2.00000          0.69750        -14.46410        -20.66056        -23.62974         -1.80056        -29.12870
-    3          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    4          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    5          0.00000         21.74614        -14.82108        -13.29803       -104.90676          0.09013        -81.63757
-    6          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    7          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    8          0.00000         28.11374        -17.34624        -13.25451       -108.63377          0.35175        -76.42831
-    9          0.00000         38.33288        -13.05715         -2.74706        -73.07982          3.48082        -24.43685
-   10          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   11          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   12          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   13          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   14          0.00000         56.22298        -13.91560         -5.83319       -202.16631          0.36570       -137.86093
-   15          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   16          0.00000         74.51386        -15.92886         -4.25836       -164.84240          3.93728        -78.65804
-   17          0.00000         80.59202        -16.75438        -13.50238       -401.14488        -19.70504       -317.30087
-   18          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   19          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   20          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   21          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   22          0.00000        105.81676        -17.93116        -89.03565      -1007.28632       -105.31554       -972.57405
-   23          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   24          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11237
-   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32928       -178.64752      -1291.60102
-   26          0.00000        198.47810        -11.59054        -57.63003       -917.20320       -100.16233       -764.76459
+    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43574         -3.41823        -21.61736
+    2          2.00000          0.69750        -14.46410        -20.66056        -23.62982         -1.80025        -29.12878
+    3          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    4          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    5          0.00000         21.74614        -14.82108        -13.29803       -104.90600          0.09023        -81.63681
+    6          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    7          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    8          0.00000         28.11374        -17.34624        -13.25451       -108.63175          0.35199        -76.42629
+    9          0.00000         38.33288        -13.05715         -2.74706        -73.07959          3.48087        -24.43662
+   10          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   11          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   12          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   13          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   14          0.00000         56.22298        -13.91560         -5.83319       -202.16546          0.36582       -137.86007
+   15          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   16          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   17          0.00000         80.59202        -16.75438        -13.50238       -401.14171        -19.70496       -317.29769
+   18          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   19          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   20          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   21          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   22          0.00000        105.81676        -17.93116        -89.03565      -1007.27840       -105.31717       -972.56613
+   23          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   24          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32075       -178.64893      -1291.59249
+   26          0.00000        198.47810        -11.59054        -57.63003       -917.20204       -100.16240       -764.76342
 
-spin  1, k-point    6: (0.50000, 0.00000, 0.50000)
+spin  1, k-point    6: (0.50000, 0.00000, 0.50000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82209         -5.14033        -16.10202
-    2          2.00000          2.51737        -15.27115        -21.34520        -14.18701         -2.11566        -17.74368
-    3          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    4          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    5          0.00000         16.00971        -12.56799         -7.00800        -54.55426          1.73480        -32.98456
-    6          0.00000         21.42099        -13.41390        -12.50740       -121.57577         -0.26820        -99.24829
-    7          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    8          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    9          0.00000         35.13456        -17.54581         -7.44548        -17.82890          1.98657         27.40599
-   10          0.00000         40.21105        -13.60124         -3.08164        -26.10484          3.17541         24.62580
-   11          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   12          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   13          0.00000         57.58260        -13.17883         -4.24410         -7.79911          0.70597         58.71822
-   14          0.00000         68.39286        -17.66791         -6.15808         -5.77125         -0.83060         74.13144
-   15          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   16          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   17          0.00000         69.74807        -14.72471         -9.16400       -285.72188         -7.27705       -210.41310
-   18          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   19          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   20          0.00000         91.31584        -17.95331         -5.83530        -18.69182          3.86459         84.74203
-   21          0.00000         96.64723        -15.45803        -56.70116       -680.25546        -63.34757       -624.85135
-   22          0.00000        101.89450        -18.56952        -16.95350       -268.68470         -4.39795       -165.17417
-   23          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   24          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76209       -210.46153      -1362.93606
-   26          0.00000        200.69309        -10.52157        -17.99007       -471.18378        -19.59201       -277.95919
+    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82175         -5.13958        -16.10167
+    2          2.00000          2.51737        -15.27115        -21.34520        -14.18707         -2.11536        -17.74374
+    3          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    4          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    5          0.00000         16.00971        -12.56799         -7.00800        -54.55385          1.73490        -32.98415
+    6          0.00000         21.42099        -13.41390        -12.50740       -121.57490         -0.26811        -99.24741
+    7          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    8          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    9          0.00000         35.13456        -17.54581         -7.44548        -17.82839          1.98648         27.40649
+   10          0.00000         40.21105        -13.60124         -3.08164        -26.10430          3.17542         24.62634
+   11          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   12          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   13          0.00000         57.58260        -13.17883         -4.24410         -7.79888          0.70599         58.71845
+   14          0.00000         68.39286        -17.66791         -6.15808         -5.77091         -0.83043         74.13178
+   15          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   16          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   17          0.00000         69.74807        -14.72471         -9.16400       -285.72174         -7.27703       -210.41296
+   18          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   19          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   20          0.00000         91.31584        -17.95331         -5.83530        -18.69138          3.86461         84.74248
+   21          0.00000         96.64723        -15.45803        -56.70116       -680.25351        -63.34778       -624.84941
+   22          0.00000        101.89450        -18.56952        -16.95350       -268.68332         -4.39779       -165.17279
+   23          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   24          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76042       -210.46168      -1362.93440
+   26          0.00000        200.69309        -10.52157        -17.99007       -471.18127        -19.59189       -277.95668
 
-spin  1, k-point    7: (0.00000, 0.50000, 0.50000)
+spin  1, k-point    7: (0.00000, 0.50000, 0.50000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82209         -5.14033        -16.10202
-    2          2.00000          2.51737        -15.27115        -21.34520        -14.18701         -2.11566        -17.74368
-    3          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    4          2.00000          6.58721        -16.42596        -21.22646         -7.66291         -2.61844         -5.87620
-    5          0.00000         16.00971        -12.56799         -7.00800        -54.55426          1.73480        -32.98456
-    6          0.00000         21.42099        -13.41390        -12.50740       -121.57577         -0.26820        -99.24829
-    7          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    8          0.00000         29.44790        -16.64384         -9.53438        -42.26734          0.64647         -5.70997
-    9          0.00000         35.13456        -17.54581         -7.44548        -17.82890          1.98657         27.40599
-   10          0.00000         40.21105        -13.60124         -3.08164        -26.10484          3.17541         24.62580
-   11          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   12          0.00000         50.78247        -13.72693         -5.69516        -67.96619          2.84369         -9.15195
-   13          0.00000         57.58260        -13.17883         -4.24410         -7.79911          0.70597         58.71822
-   14          0.00000         68.39286        -17.66791         -6.15808         -5.77125         -0.83060         74.13144
-   15          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   16          0.00000         68.79844        -15.02271         -4.65199       -148.35641          3.85744        -69.18725
-   17          0.00000         69.74807        -14.72471         -9.16400       -285.72188         -7.27705       -210.41310
-   18          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   19          0.00000         84.80493        -16.68802         -9.12750       -222.95336         -0.81816       -130.58792
-   20          0.00000         91.31584        -17.95331         -5.83530        -18.69182          3.86459         84.74203
-   21          0.00000         96.64723        -15.45803        -56.70116       -680.25546        -63.34757       -624.85135
-   22          0.00000        101.89450        -18.56952        -16.95350       -268.68470         -4.39795       -165.17417
-   23          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   24          0.00000        127.69027        -16.53770        -48.77881       -770.56214        -64.03553       -675.11298
-   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76209       -210.46153      -1362.93606
-   26          0.00000        200.69309        -10.52157        -17.99007       -471.18378        -19.59201       -277.95919
+    1          2.00000         -3.00970        -17.36696        -25.63718         -4.82175         -5.13958        -16.10167
+    2          2.00000          2.51737        -15.27115        -21.34520        -14.18707         -2.11536        -17.74374
+    3          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    4          2.00000          6.58721        -16.42596        -21.22646         -7.66262         -2.61813         -5.87591
+    5          0.00000         16.00971        -12.56799         -7.00800        -54.55385          1.73490        -32.98415
+    6          0.00000         21.42099        -13.41390        -12.50740       -121.57490         -0.26811        -99.24741
+    7          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    8          0.00000         29.44790        -16.64384         -9.53438        -42.26619          0.64661         -5.70882
+    9          0.00000         35.13456        -17.54581         -7.44548        -17.82839          1.98648         27.40649
+   10          0.00000         40.21105        -13.60124         -3.08164        -26.10430          3.17542         24.62634
+   11          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   12          0.00000         50.78247        -13.72693         -5.69516        -67.96549          2.84378         -9.15125
+   13          0.00000         57.58260        -13.17883         -4.24410         -7.79888          0.70599         58.71845
+   14          0.00000         68.39286        -17.66791         -6.15808         -5.77091         -0.83043         74.13178
+   15          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   16          0.00000         68.79844        -15.02271         -4.65199       -148.35445          3.85772        -69.18529
+   17          0.00000         69.74807        -14.72471         -9.16400       -285.72174         -7.27703       -210.41296
+   18          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   19          0.00000         84.80493        -16.68802         -9.12750       -222.95041         -0.81784       -130.58497
+   20          0.00000         91.31584        -17.95331         -5.83530        -18.69138          3.86461         84.74248
+   21          0.00000         96.64723        -15.45803        -56.70116       -680.25351        -63.34778       -624.84941
+   22          0.00000        101.89450        -18.56952        -16.95350       -268.68332         -4.39779       -165.17279
+   23          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   24          0.00000        127.69027        -16.53770        -48.77881       -770.55262        -64.03658       -675.10346
+   25          0.00000        145.72705        -13.94840       -101.84943      -1420.76042       -210.46168      -1362.93440
+   26          0.00000        200.69309        -10.52157        -17.99007       -471.18127        -19.59189       -277.95668
 
-spin  1, k-point    8: (0.50000, 0.50000, 0.50000)
+spin  1, k-point    8: (0.50000, 0.50000, 0.50000) 
 ----------------------------------------------------------------------------------------------------------------------------
 State              occ             e_mf             v_xc            v_exx           ReSigc           ImSigc             e_qp
 ----------------------------------------------------------------------------------------------------------------------------
-    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43581         -3.41863        -21.61744
-    2          2.00000          0.69750        -14.46410        -20.66056        -23.62974         -1.80056        -29.12870
-    3          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    4          2.00000          9.64017        -17.60164        -22.01377         -7.53965         -2.77561         -2.31161
-    5          0.00000         21.74614        -14.82108        -13.29803       -104.90676          0.09013        -81.63757
-    6          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    7          0.00000         22.32348        -14.19734         -8.03914        -43.45132          0.41933        -14.96965
-    8          0.00000         28.11374        -17.34624        -13.25451       -108.63377          0.35175        -76.42831
-    9          0.00000         38.33288        -13.05715         -2.74706        -73.07982          3.48082        -24.43685
-   10          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   11          0.00000         44.55129        -14.76916         -4.30071        -32.70199          2.99069         22.31775
-   12          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   13          0.00000         52.45018        -14.26098         -5.36690        -27.21534          3.55235         34.12892
-   14          0.00000         56.22298        -13.91560         -5.83319       -202.16631          0.36570       -137.86093
-   15          0.00000         74.51386        -15.92886         -4.25836       -164.84239          3.93728        -78.65804
-   16          0.00000         74.51386        -15.92886         -4.25836       -164.84239          3.93728        -78.65804
-   17          0.00000         80.59202        -16.75438        -13.50238       -401.14488        -19.70504       -317.30087
-   18          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   19          0.00000         81.89317        -15.75747        -10.52557       -290.10696         -6.50716       -202.98190
-   20          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   21          0.00000        100.23692        -17.20195         -7.42517       -111.64113          5.87316         -1.62743
-   22          0.00000        105.81676        -17.93116        -89.03565      -1007.28631       -105.31554       -972.57404
-   23          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11236
-   24          0.00000        130.76773        -16.90806        -32.52742       -641.26073        -42.98097       -526.11236
-   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32928       -178.64752      -1291.60102
-   26          0.00000        198.47810        -11.59054        -57.63003       -917.20319       -100.16233       -764.76457
+    1          2.00000         -4.40704        -16.94547        -25.72005         -8.43574         -3.41823        -21.61736
+    2          2.00000          0.69750        -14.46410        -20.66056        -23.62982         -1.80025        -29.12878
+    3          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    4          2.00000          9.64017        -17.60164        -22.01377         -7.53913         -2.77535         -2.31108
+    5          0.00000         21.74614        -14.82108        -13.29803       -104.90600          0.09023        -81.63681
+    6          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    7          0.00000         22.32348        -14.19734         -8.03914        -43.44941          0.41950        -14.96773
+    8          0.00000         28.11374        -17.34624        -13.25451       -108.63175          0.35199        -76.42629
+    9          0.00000         38.33288        -13.05715         -2.74706        -73.07959          3.48087        -24.43661
+   10          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   11          0.00000         44.55129        -14.76916         -4.30071        -32.70021          2.99082         22.31952
+   12          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   13          0.00000         52.45018        -14.26098         -5.36690        -27.21487          3.55235         34.12939
+   14          0.00000         56.22298        -13.91560         -5.83319       -202.16546          0.36582       -137.86007
+   15          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   16          0.00000         74.51386        -15.92886         -4.25836       -164.84078          3.93753        -78.65643
+   17          0.00000         80.59202        -16.75438        -13.50238       -401.14170        -19.70496       -317.29769
+   18          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   19          0.00000         81.89317        -15.75747        -10.52557       -290.10037         -6.50675       -202.97531
+   20          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   21          0.00000        100.23692        -17.20195         -7.42517       -111.64090          5.87321         -1.62720
+   22          0.00000        105.81676        -17.93116        -89.03565      -1007.27839       -105.31717       -972.56612
+   23          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   24          0.00000        130.76773        -16.90806        -32.52742       -641.24835        -42.98203       -526.09998
+   25          0.00000        135.71635        -13.55913        -83.54722      -1357.32074       -178.64893      -1291.59248
+   26          0.00000        198.47810        -11.59054        -57.63003       -917.20202       -100.16240       -764.76341
 
 Band analysis on the k-grid
 Band analysis, spin  1
 Band analysis unavailable: occupied-band count varies across k-points.
 Band k-path file band_kpath_info is not found under ../dataset/, skip band calculation
-Finalizing LibRPA global environment at [2026-12-22 16:26:31.481]
-Entry                                             #calls       CPU time (s)       Wall time (s)
+Finalizing LibRPA global environment at [2026-12-23 19:20:17.999]
+Entry                                             #calls       CPU time (s)       Wall time (s)     
 ----------------------------------------------------------------------------------------------------
-Total for driver                                  1            3.2400             3.3583
- Driver Read Input Parameters                     1             0.0000             0.0030
- Driver Read Task-Common Input Data               1             0.1200             0.1333
-  DFT SCF eigenvalues/occupations                 1              0.0000             0.0024
-   api_set_scf_dimension                          1               0.0000             0.0013
-   api_set_wg_ekb_efermi                          1               0.0000             0.0003
-  Structure                                       1              0.0000             0.0024
-   api_set_latvec_and_G                           1               0.0000             0.0011
-   api_set_atoms                                  1               0.0000             0.0007
-  BZ sampling                                     1              0.0100             0.0024
-   api_set_kgrids_kvec                            1               0.0000             0.0007
-   api_set_kq_mapping                             1               0.0000             0.0005
-  Basis (wave-function and auxiliary)             1              0.0200             0.0194
-   api_set_ao_basis_wfc                           1               0.0000             0.0006
-   api_set_ao_basis_aux                           1               0.0000             0.0002
-  SCF eigenvectors                                1              0.0000             0.0079
-   driver_read_eigenvector_kblacs_2d              1               0.0000             0.0074
-    redistribute_meanfield_eigvecs_kblacs_opt     1                0.0000             0.0006
-  driver_read_ri                                  1              0.0900             0.0976
-   driver_read_Cs                                 1               0.0800             0.0831
-    handle_Cs_file_dry                            1                0.0500             0.0380
-    handle_Cs_file                                1                0.0300             0.0411
-     api_set_lri_coeff                            8                 0.0000             0.0021
-   driver_read_Vq                                 1               0.0100             0.0129
-    handle_Vq_row_file                            1                0.0100             0.0075
-    set_aux_coulomb_k_atom_pair_out               1                0.0000             0.0028
-     api_set_aux_bare_coulomb_k_atom_pair         8                 0.0000             0.0015
- G0W0 quasi-particle calculation                  1             3.1200             3.2167
-  Load truncated Coulomb                          1              0.0200             0.0128
-   handle_Vq_row_file                             1               0.0200             0.0079
-   set_aux_coulomb_k_atom_pair_out                1               0.0000             0.0027
-    api_set_aux_cut_coulomb_k_atom_pair           8                0.0000             0.0015
-  api_get_imaginary_freq_grids                    1              0.0200             0.0243
-   initialize_ds_tfgrids                          1               0.0200             0.0240
-  redistribute_meanfield_eigvecs_kblacs_opt       1              0.0000             0.0002
-  cal_head                                        1              0.0100             0.0025
-  cal_wing_mu                                     1              0.1600             0.1592
-   headwing_transform_Cs2mnk_kblacs_para          1               0.0900             0.0941
-    headwing_Cs_fourier_world                     1                0.0200             0.0079
-     headwing_fourier_fft                         4                 0.0100             0.0052
-    headwing_Cs_ijk_redist                        1                0.0400             0.0450
-   Comm_wing                                      1               0.0100             0.0004
-  Load DFT xc potential                           1              0.0000             0.0006
-  api_build_g0w0_sigma                            1              2.7800             2.8734
-   initialize_ds_tfgrids                          1               0.0300             0.0232
-   initialize_ds_atpairs_local                    1               0.0000             0.0008
-   redistribute_coulomb_blacs2ap                  1               0.0000             0.0004
-   initialize_ds_headwing                         1               0.0000             0.0001
-   initialize_ds_chi0                             1               0.0000             0.0005
-   Build response function chi0                   1               0.5900             0.5885
-    Loop over LibRI                               1                0.5900             0.5867
-     chi0_libri_routing_set_parallel              1                 0.0000             0.0031
-     Set Cs                                       1                 0.0200             0.0138
-     chi0_libri_routing_prepare_gf_index          1                 0.0000             0.0029
-      index_scheduler_init_pairs_unordered_map    1                  0.0000             0.0004
-      index_scheduler_ids_rc                      1                  0.0000             0.0001
-      index_scheduler_compute_map                 1                  0.0000             0.0004
-      index_scheduler_flatten                     1                  0.0000             0.0001
-     chi0_gf_pos_entry_wait                       6                 0.0100             0.0020
-     build_gf_Rt_libri_kblacs_para                12                0.1400             0.1454
-      get_gf_cplx_imagtimes_Rs_kblacs_para        12                 0.1100             0.1193
-       gf_check_same_imagtimes                    12                  0.0000             0.0037
-       gf_collect_Rs                              12                  0.0000             0.0028
-       gf_check_kpoint_distribution               12                  0.0000             0.0027
-       gf_workspace_init                          12                  0.0100             0.0024
-       gf_scale_wfc                               24                  0.0000             0.0038
-       pgemm_wfc_scaled_wfc_h                     24                  0.0400             0.0381
-        pgemm_entry_wait                          24                   0.0000             0.0034
-        pgemm                                     24                   0.0200             0.0038
-        pgemm_exit_wait                           24                   0.0000             0.0034
-        pgemr2d                                   24                   0.0000             0.0035
-        pgemr2d_exit_wait                         24                   0.0000             0.0034
-       gf_pack_kmat                               24                  0.0000             0.0034
-       gf_k_to_R_local                            48                  0.0000             0.0073
-       gf_k_to_R_reduce                           48                  0.0300             0.0190
-       gf_store_R                                 12                  0.0000             0.0022
-      fill_ap_map_from_blacs_dist_scheduler       24                 0.0200             0.0161
-     chi0_gf_neg_entry_wait                       6                 0.0000             0.0021
-     chi0_set_Gs                                  6                 0.0500             0.0642
-     chi0_cal_entry_wait                          6                 0.0000             0.0013
-     Call cal_chi0s                               6                 0.3000             0.3024
-     chi0_libri_routing_free_gf                   6                 0.0000             0.0012
-     chi0_collect_entry_wait                      6                 0.0100             0.0056
-     Collect R blocks                             6                 0.0400             0.0221
-      chi0_collect_comm_map2_first                6                  0.0400             0.0197
-     Cosine transform to R-space                  6                 0.0000             0.0036
-     chi0_tau_malloc_trim                         6                 0.0000             0.0017
-     Delayed Fourier transform                    1                 0.0100             0.0027
-   Build exchange self-energy                     1               0.1200             0.1177
-    initialize_ds_exx                             1                0.0000             0.0004
-    Fourier transform truncated Coulomb           1                0.0000             0.0015
-    g0w0_exx_real_work                            1                0.1200             0.1150
-     Prepare EXX coefficients                     1                 0.0200             0.0106
-     Prepare EXX Coulomb blocks                   1                 0.0100             0.0049
-      build_real_space_exx_2_1                    1                  0.0000             0.0004
-      build_real_space_exx_2_2                    1                  0.0100             0.0042
-     build_real_space_exx_prepare_index           1                 0.0000             0.0017
-      index_scheduler_init_pairs_unordered_map    1                  0.0000             0.0002
-      index_scheduler_ids_rc                      1                  0.0000             0.0001
-      index_scheduler_compute_map                 1                  0.0000             0.0004
-      index_scheduler_flatten                     1                  0.0000             0.0001
-     Prepare EXX density matrix                   1                 0.0100             0.0159
-      exx_build_dmat_libri_kblacs_para            1                  0.0100             0.0067
-       get_dmat_cplx_Rs_kblacs_para               1                   0.0000             0.0045
-        pgemm_wfc_scaled_wfc_h                    2                    0.0000             0.0031
-         pgemm_entry_wait                         2                     0.0000             0.0003
-         pgemm                                    2                     0.0000             0.0003
-         pgemm_exit_wait                          2                     0.0000             0.0003
-         pgemr2d                                  2                     0.0000             0.0003
-         pgemr2d_exit_wait                        2                     0.0000             0.0003
-       fill_ap_map_from_blacs_dist_scheduler      2                   0.0000             0.0013
-      build_real_space_exx_libri_set_Ds           1                  0.0000             0.0088
-     Contract exchange Hamiltonian                1                 0.0800             0.0760
-     build_real_space_exx_5                       1                 0.0000             0.0014
-   Build screened interaction                     1               0.7600             0.7685
-    epsilon_q_pool_collect                        2                0.2500             0.2515
-     Setup libRI object                           8                 0.0000             0.0023
-     libRI Communicate                            8                 0.0400             0.0155
-     Collect 2D-block from IJ                     2                 0.0000             0.0028
-     epsilon_prepare_chi0_2d_comm_map2            48                0.1100             0.0923
-     epsilon_prepare_chi0_2d_collect_block        12                0.0200             0.0167
-    compute_Wc_freq_q_init                        2                0.0000             0.0008
-    compute_Wc_freq_q_work                        2                0.4400             0.4396
-     Prepare sqrt of truncated Coulomb            2                 0.0000             0.0041
-      Perform square root                         2                  0.0000             0.0034
-       power_hemat_la                             2                   0.0000             0.0029
-        power_hemat_la_scalapack                  2                    0.0000             0.0021
-     Prepare sqrt of bare Coulomb                 2                 0.0000             0.0029
-      power_hemat_la                              2                  0.0000             0.0022
-       power_hemat_la_scalapack                   2                   0.0000             0.0014
-     epsilon_wc_work_q_omega                      12                0.4300             0.4296
-      Prepare Chi0 2D block                       12                 0.1800             0.1872
-      Compute dielectric matrix                   12                 0.0800             0.0541
-       epsilon_compute_eps_pgemm_1                12                  0.0000             0.0021
-       epsilon_compute_eps_pgemm_2                12                  0.0000             0.0020
-       epsilon_headwing_abf_build_M               6                   0.0000             0.0009
-       epsilon_headwing_abf_inverse               6                   0.0000             0.0016
-       epsilon_headwing_abf_wing                  6                   0.0000             0.0008
-       epsilon_headwing_abf_angular               6                   0.0800             0.0333
-       epsilon_headwing_abf_assemble              6                   0.0000             0.0008
-      epsilon_to_wc                               12                 0.0100             0.0073
-       Multiply truncated Coulomb                 6                   0.0000             0.0013
-       epsilon_solver_coulwc                      6                   0.0100             0.0013
-       Multiply truncated Coulomb                 6                   0.0000             0.0010
-    epsilon_q_pool_redistribute                   2                0.0000             0.0098
-   initialize_ds_g0w0                             1               0.0000             0.0004
-   Build real-space correlation self-energy       1               1.2200             1.2271
-    Transform Wc (q,w) -> (R,t)                   1                0.0300             0.0347
-     Perform transformation                       1                 0.0000             0.0057
-     Compute balance atom-pairs distribution      1                 0.0000             0.0005
-     index_scheduler_init_pairs_unordered_map     1                 0.0000             0.0002
-     index_scheduler_ids_rc                       1                 0.0000             0.0001
-     index_scheduler_compute_map                  1                 0.0000             0.0005
-     index_scheduler_flatten                      1                 0.0000             0.0001
-     Prepare LibRI Wc object                      6                 0.0300             0.0256
-      fill_ap_map_from_blacs_dist_scheduler       48                 0.0200             0.0154
-    Setup LibRI G0W0 object and C data            1                0.0100             0.0120
-    g0w0_build_spacetime_prepare_gf_index         1                0.0000             0.0016
-     index_scheduler_init_pairs_unordered_map     1                 0.0000             0.0002
-     index_scheduler_ids_rc                       1                 0.0000             0.0001
-     index_scheduler_compute_map                  1                 0.0000             0.0003
-     index_scheduler_flatten                      1                 0.0000             0.0001
-    g0w0_setup_wc_entry_wait                      6                0.0000             0.0009
-    Setup LibRI Wc                                6                0.0300             0.0311
-     g0w0_setup_wc_set_Ws                         6                 0.0300             0.0272
-     g0w0_setup_wc_malloc_trim                    6                 0.0000             0.0013
-    g0w0_gf_entry_wait                            6                0.0100             0.0017
-    Compute G(R,t) and G(R,-t)                    6                0.1200             0.1371
-     g0w0_build_gf_libri_kblacs_para              6                 0.1200             0.1353
-      get_gf_cplx_imagtimes_Rs_kblacs_para        6                  0.1100             0.1113
-       gf_check_same_imagtimes                    6                   0.0000             0.0019
-       gf_collect_Rs                              6                   0.0000             0.0014
-       gf_check_kpoint_distribution               6                   0.0000             0.0015
-       gf_workspace_init                          6                   0.0000             0.0013
-       gf_scale_wfc                               24                  0.0000             0.0039
-       pgemm_wfc_scaled_wfc_h                     24                  0.0500             0.0384
-        pgemm_entry_wait                          24                   0.0100             0.0034
-        pgemm                                     24                   0.0100             0.0038
-        pgemm_exit_wait                           24                   0.0000             0.0034
-        pgemr2d                                   24                   0.0000             0.0035
-        pgemr2d_exit_wait                         24                   0.0000             0.0034
-       gf_pack_kmat                               24                  0.0100             0.0035
-       gf_k_to_R_local                            48                  0.0000             0.0073
-       gf_k_to_R_reduce                           48                  0.0100             0.0199
-       gf_store_R                                 12                  0.0100             0.0021
-      fill_ap_map_from_blacs_dist_scheduler       24                 0.0100             0.0158
-    g0w0_set_Gs                                   12               0.0700             0.0796
-    g0w0_cal_sigc_entry_wait                      12               0.0000             0.0034
-    Call libRI cal_Sigc                           12               0.8700             0.8543
-    g0w0_build_spacetime_5_clean                  12               0.0000             0.0035
-    Transform Sigc (R,t) -> (R,w)                 6                0.0500             0.0393
-    g0w0_build_spacetime_free_Ws                  6                0.0000             0.0010
-  api_get_exx_pot_kgrid                           1              0.0200             0.0122
-   exx_build_KS_rotate_kpara_klocal_blacs         1               0.0200             0.0106
-    exx_build_KS_fourier_world                    1                0.0000             0.0024
-     exx_projection_fft                           4                 0.0000             0.0015
-    exx_build_KS_ijk_redist                       1                0.0100             0.0054
-    Hexx IJ/K -> 2D block                         2                0.0000             0.0009
-    Rotate Hexx ij -> KS                          2                0.0000             0.0009
-  api_get_g0w0_sigc_kgrid                         1              0.0500             0.0568
-   Correlation self-energy in K-S space           1               0.0500             0.0513
-    g0w0_build_sigc_KS                            1                0.0500             0.0508
-     g0w0_build_sigc_KS_rotate_kpara_klocal_blacs 1                 0.0500             0.0499
-      g0w0_build_sigc_KS_fourier_world            6                  0.0100             0.0127
-       gw_projection_fft                          24                  0.0100             0.0082
-      g0w0_build_sigc_KS_ijk_redist               6                  0.0400             0.0319
-   Solve quasi-particle equation                  1               0.0000             0.0043
+Total for driver                                  1            1.7865             1.7984            
+ Driver Read Input Parameters                     1             0.0005             0.0005           
+ Driver Read Task-Common Input Data               1             0.0684             0.0684           
+  DFT SCF eigenvalues/occupations                 1              0.0013             0.0013          
+   api_set_scf_dimension                          1               0.0006             0.0006         
+   api_set_wg_ekb_efermi                          1               0.0001             0.0001         
+  Structure                                       1              0.0007             0.0007          
+   api_set_latvec_and_G                           1               0.0003             0.0003         
+   api_set_atoms                                  1               0.0002             0.0002         
+  BZ sampling                                     1              0.0009             0.0009          
+   api_set_kgrids_kvec                            1               0.0004             0.0004         
+   api_set_kq_mapping                             1               0.0002             0.0002         
+  Basis (wave-function and auxiliary)             1              0.0145             0.0145          
+   api_set_ao_basis_wfc                           1               0.0001             0.0001         
+   api_set_ao_basis_aux                           1               0.0000             0.0000         
+  SCF eigenvectors                                1              0.0026             0.0026          
+   driver_read_eigenvector_kblacs_2d              1               0.0025             0.0025         
+    redistribute_meanfield_eigvecs_kblacs_opt     1                0.0002             0.0002        
+  driver_read_ri                                  1              0.0480             0.0480          
+   driver_read_Cs                                 1               0.0439             0.0439         
+    handle_Cs_file_dry                            1                0.0223             0.0223        
+    handle_Cs_file                                1                0.0214             0.0214        
+     api_set_lri_coeff                            8                 0.0006             0.0006       
+   driver_read_Vq                                 1               0.0039             0.0039         
+    handle_Vq_row_file                            1                0.0033             0.0033        
+    set_aux_coulomb_k_atom_pair_out               1                0.0004             0.0004        
+     api_set_aux_bare_coulomb_k_atom_pair         8                 0.0002             0.0002       
+ G0W0 quasi-particle calculation                  1             1.7091             1.7206           
+  Load truncated Coulomb                          1              0.0038             0.0038          
+   handle_Vq_row_file                             1               0.0033             0.0033         
+   set_aux_coulomb_k_atom_pair_out                1               0.0004             0.0004         
+    api_set_aux_cut_coulomb_k_atom_pair           8                0.0002             0.0002        
+  api_get_imaginary_freq_grids                    1              0.0205             0.0225          
+   initialize_ds_tfgrids                          1               0.0205             0.0224         
+  redistribute_meanfield_eigvecs_kblacs_opt       1              0.0001             0.0001          
+  cal_head                                        1              0.0018             0.0018          
+  cal_wing_mu                                     1              0.1150             0.1150          
+   headwing_transform_Cs2mnk_kblacs_para          1               0.0939             0.0939         
+    headwing_Cs_fourier_world                     1                0.0048             0.0048        
+     headwing_fourier_fft                         4                 0.0035             0.0035       
+    headwing_Cs_ijk_redist                        1                0.0473             0.0472        
+   Comm_wing                                      1               0.0152             0.0152         
+  Load DFT xc potential                           1              0.0003             0.0002          
+  api_build_g0w0_sigma                            1              1.4262             1.4321          
+   initialize_ds_tfgrids                          1               0.0142             0.0142         
+   initialize_ds_atpairs_local                    1               0.0001             0.0001         
+   redistribute_coulomb_blacs2ap                  1               0.0000             0.0000         
+   initialize_ds_headwing                         1               0.0000             0.0000         
+   initialize_ds_chi0                             1               0.0001             0.0001         
+   Build response function chi0                   1               0.3754             0.3754         
+    Loop over LibRI                               1                0.3749             0.3750        
+     chi0_libri_routing_set_parallel              1                 0.0006             0.0006       
+     Set Cs                                       1                 0.0071             0.0070       
+     chi0_libri_routing_prepare_gf_index          1                 0.0063             0.0063       
+      index_scheduler_init_pairs_unordered_map    1                  0.0000             0.0000      
+      index_scheduler_ids_rc                      1                  0.0000             0.0000      
+      index_scheduler_compute_map                 1                  0.0001             0.0001      
+      index_scheduler_flatten                     1                  0.0000             0.0000      
+     chi0_gf_pos_entry_wait                       6                 0.0039             0.0039       
+     build_gf_Rt_libri_kblacs_para                12                0.0575             0.0576       
+      get_gf_cplx_imagtimes_Rs_kblacs_para        12                 0.0448             0.0448      
+       gf_check_same_imagtimes                    12                  0.0016             0.0016     
+       gf_collect_Rs                              12                  0.0011             0.0011     
+       gf_check_kpoint_distribution               12                  0.0008             0.0008     
+       gf_workspace_init                          12                  0.0012             0.0012     
+       gf_scale_wfc                               24                  0.0017             0.0017     
+       pgemm_wfc_scaled_wfc_h                     24                  0.0096             0.0096     
+        pgemm_entry_wait                          24                   0.0007             0.0007    
+        pgemm                                     24                   0.0019             0.0019    
+        pgemm_exit_wait                           24                   0.0007             0.0007    
+        pgemr2d                                   24                   0.0011             0.0011    
+        pgemr2d_exit_wait                         24                   0.0007             0.0007    
+       gf_pack_kmat                               24                  0.0014             0.0014     
+       gf_k_to_R_local                            48                  0.0029             0.0029     
+       gf_k_to_R_reduce                           48                  0.0152             0.0152     
+       gf_store_R                                 12                  0.0009             0.0009     
+      fill_ap_map_from_blacs_dist_scheduler       24                 0.0090             0.0090      
+     chi0_gf_neg_entry_wait                       6                 0.0042             0.0042       
+     chi0_set_Gs                                  6                 0.0495             0.0492       
+     chi0_cal_entry_wait                          6                 0.0045             0.0045       
+     Call cal_chi0s                               6                 0.1915             0.1916       
+     chi0_libri_routing_free_gf                   6                 0.0003             0.0003       
+     chi0_collect_entry_wait                      6                 0.0238             0.0239       
+     Collect R blocks                             6                 0.0145             0.0147       
+      chi0_collect_comm_map2_first                6                  0.0136             0.0138      
+     Cosine transform to R-space                  6                 0.0022             0.0022       
+     chi0_tau_malloc_trim                         6                 0.0011             0.0011       
+     Delayed Fourier transform                    1                 0.0012             0.0012       
+   Build exchange self-energy                     1               0.0646             0.0652         
+    initialize_ds_exx                             1                0.0000             0.0000        
+    Fourier transform truncated Coulomb           1                0.0005             0.0005        
+    g0w0_exx_real_work                            1                0.0640             0.0646        
+     Prepare C libRI object                       1                 0.0064             0.0063       
+     Prepare V libRI object                       1                 0.0032             0.0032       
+      build_real_space_exx_2_1                    1                  0.0001             0.0001      
+      build_real_space_exx_2_2                    1                  0.0031             0.0030      
+     build_real_space_exx_prepare_index           1                 0.0008             0.0008       
+      index_scheduler_init_pairs_unordered_map    1                  0.0000             0.0000      
+      index_scheduler_ids_rc                      1                  0.0000             0.0000      
+      index_scheduler_compute_map                 1                  0.0001             0.0001      
+      index_scheduler_flatten                     1                  0.0000             0.0000      
+     Prepare DM libRI object                      1                 0.0117             0.0118       
+      exx_build_dmat_libri_kblacs_para            1                  0.0031             0.0031      
+       get_dmat_cplx_Rs_kblacs_para               1                   0.0024             0.0024     
+        pgemm_wfc_scaled_wfc_h                    2                    0.0006             0.0006    
+         pgemm_entry_wait                         2                     0.0000             0.0000   
+         pgemm                                    2                     0.0001             0.0001   
+         pgemm_exit_wait                          2                     0.0001             0.0001   
+         pgemr2d                                  2                     0.0001             0.0001   
+         pgemr2d_exit_wait                        2                     0.0000             0.0000   
+       fill_ap_map_from_blacs_dist_scheduler      2                   0.0005             0.0005     
+      build_real_space_exx_libri_set_Ds           1                  0.0085             0.0086      
+     Call libRI Hexx calculation                  1                 0.0382             0.0388       
+     build_real_space_exx_5                       1                 0.0005             0.0005       
+   Build screened interaction                     1               0.2652             0.2672         
+    epsilon_q_pool_collect                        2                0.1647             0.1666        
+     Setup libRI object                           8                 0.0006             0.0006       
+     libRI Communicate                            8                 0.0116             0.0119       
+     Collect 2D-block from IJ                     2                 0.0012             0.0012       
+     epsilon_prepare_chi0_2d_comm_map2            48                0.0721             0.0733       
+     epsilon_prepare_chi0_2d_collect_block        12                0.0117             0.0117       
+    compute_Wc_freq_q_init                        2                0.0003             0.0003        
+    compute_Wc_freq_q_work                        2                0.0924             0.0925        
+     Prepare sqrt of truncated Coulomb            2                 0.0022             0.0022       
+      Perform square root                         2                  0.0019             0.0019      
+       power_hemat_la                             2                   0.0017             0.0017     
+        power_hemat_la_scalapack                  2                    0.0013             0.0013    
+     Prepare sqrt of bare Coulomb                 2                 0.0015             0.0015       
+      power_hemat_la                              2                  0.0012             0.0012      
+       power_hemat_la_scalapack                   2                   0.0008             0.0008     
+     epsilon_wc_work_q_omega                      12                0.0876             0.0877       
+      Prepare Chi0 2D block                       12                 0.0284             0.0284      
+      Compute dielectric matrix                   12                 0.0300             0.0301      
+       epsilon_compute_eps_pgemm_1                12                  0.0008             0.0008     
+       epsilon_compute_eps_pgemm_2                12                  0.0006             0.0006     
+       epsilon_headwing_abf_build_M               6                   0.0003             0.0003     
+       epsilon_headwing_abf_inverse               6                   0.0008             0.0008     
+       epsilon_headwing_abf_wing                  6                   0.0002             0.0002     
+       epsilon_headwing_abf_angular               6                   0.0212             0.0213     
+       epsilon_headwing_abf_assemble              6                   0.0003             0.0003     
+      epsilon_to_wc                               12                 0.0022             0.0022      
+       Multiply truncated Coulomb                 6                   0.0005             0.0005     
+       epsilon_solver_coulwc                      6                   0.0007             0.0007     
+       Multiply truncated Coulomb                 6                   0.0002             0.0002     
+    epsilon_q_pool_redistribute                   2                0.0067             0.0067        
+   initialize_ds_g0w0                             1               0.0000             0.0000         
+   Build real-space correlation self-energy       1               0.6487             0.6519         
+    Transform Wc (q,w) -> (R,t)                   1                0.0117             0.0117        
+     Perform transformation                       1                 0.0043             0.0043       
+     Compute balance atom-pairs distribution      1                 0.0001             0.0001       
+     index_scheduler_init_pairs_unordered_map     1                 0.0000             0.0000       
+     index_scheduler_ids_rc                       1                 0.0000             0.0000       
+     index_scheduler_compute_map                  1                 0.0001             0.0001       
+     index_scheduler_flatten                      1                 0.0000             0.0000       
+     Prepare LibRI Wc object                      6                 0.0068             0.0068       
+      fill_ap_map_from_blacs_dist_scheduler       48                 0.0048             0.0048      
+    Setup LibRI G0W0 object and C data            1                0.0109             0.0119        
+    g0w0_build_spacetime_prepare_gf_index         1                0.0019             0.0019        
+     index_scheduler_init_pairs_unordered_map     1                 0.0000             0.0000       
+     index_scheduler_ids_rc                       1                 0.0000             0.0000       
+     index_scheduler_compute_map                  1                 0.0001             0.0001       
+     index_scheduler_flatten                      1                 0.0000             0.0000       
+    g0w0_setup_wc_entry_wait                      6                0.0003             0.0003        
+    Setup LibRI Wc                                6                0.0167             0.0173        
+     g0w0_setup_wc_set_Ws                         6                 0.0157             0.0163       
+     g0w0_setup_wc_malloc_trim                    6                 0.0005             0.0005       
+    g0w0_gf_entry_wait                            6                0.0038             0.0038        
+    Compute G(R,t) and G(R,-t)                    6                0.0534             0.0534        
+     g0w0_build_gf_libri_kblacs_para              6                 0.0530             0.0530       
+      get_gf_cplx_imagtimes_Rs_kblacs_para        6                  0.0398             0.0398      
+       gf_check_same_imagtimes                    6                   0.0006             0.0006     
+       gf_collect_Rs                              6                   0.0004             0.0004     
+       gf_check_kpoint_distribution               6                   0.0003             0.0003     
+       gf_workspace_init                          6                   0.0008             0.0008     
+       gf_scale_wfc                               24                  0.0021             0.0021     
+       pgemm_wfc_scaled_wfc_h                     24                  0.0116             0.0116     
+        pgemm_entry_wait                          24                   0.0008             0.0008    
+        pgemm                                     24                   0.0021             0.0021    
+        pgemm_exit_wait                           24                   0.0009             0.0009    
+        pgemr2d                                   24                   0.0015             0.0015    
+        pgemr2d_exit_wait                         24                   0.0009             0.0009    
+       gf_pack_kmat                               24                  0.0017             0.0017     
+       gf_k_to_R_local                            48                  0.0033             0.0033     
+       gf_k_to_R_reduce                           48                  0.0091             0.0091     
+       gf_store_R                                 12                  0.0011             0.0011     
+      fill_ap_map_from_blacs_dist_scheduler       24                 0.0095             0.0095      
+    g0w0_set_Gs                                   12               0.0475             0.0490        
+    g0w0_cal_sigc_entry_wait                      12               0.0041             0.0041        
+    Call libRI cal_Sigc                           12               0.4248             0.4249        
+    g0w0_build_spacetime_5_clean                  12               0.0024             0.0025        
+    Transform Sigc (R,t) -> (R,w)                 6                0.0271             0.0271        
+    g0w0_build_spacetime_free_Ws                  6                0.0003             0.0003        
+  api_get_exx_pot_kgrid                           1              0.0077             0.0083          
+   exx_build_KS_rotate_kpara_klocal_blacs         1               0.0073             0.0078         
+    exx_build_KS_fourier_world                    1                0.0009             0.0009        
+     exx_projection_fft                           4                 0.0007             0.0007       
+    exx_build_KS_ijk_redist                       1                0.0049             0.0055        
+    Hexx IJ/K -> 2D block                         2                0.0007             0.0007        
+    Rotate Hexx ij -> KS                          2                0.0005             0.0005        
+  api_get_g0w0_sigc_kgrid                         1              0.0618             0.0650          
+   Correlation self-energy in K-S space           1               0.0524             0.0556         
+    g0w0_build_sigc_KS                            1                0.0523             0.0555        
+     g0w0_build_sigc_KS_rotate_kpara_klocal_blacs 1                 0.0519             0.0551       
+      g0w0_build_sigc_KS_fourier_world            6                  0.0105             0.0105      
+       gw_projection_fft                          24                  0.0086             0.0086     
+      g0w0_build_sigc_KS_ijk_redist               6                  0.0365             0.0397      
+   Solve quasi-particle equation                  1               0.0090             0.0090         
 libRPA finished successfully

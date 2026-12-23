@@ -56,7 +56,8 @@ the reference results under `refs/${CASE}/librpa`.
 
 The [cell and head equations](../docs/theory/gw/gamma_cell.md) change the
 3D angular average entering the correlation self-energy. The following
-fixtures cover the correction in `04090160`. They are finite driver checks.
+fixtures cover the corrected Wigner–Seitz geometry and normalized 3D
+angular quadrature weights. They are finite driver checks.
 Some high empty states still trigger RI warnings. Their numbers only test
 reproducibility of the calculation.
 
@@ -65,36 +66,36 @@ precision. Let R be the largest distance from the center of a primitive
 mesh parallelepiped to a corner. R bounds the covering radius by rounding
 the three mesh coefficients to integers. Enumerate all neighbors within
 2R, bounding each integer coefficient by 2R times its dual-vector norm.
-Intersect each ray directly with each bisector. For the bare head, sum
-the raw inverse first and subtract the excess weight separately. This
-control shares the downstream self-energy and continuation code.
+Intersect each ray directly with each bisector and normalize the raw
+quadrature weights by their numerical volume sum in extended precision
+for both head and wing-induced body contributions. This control shares
+the downstream self-energy and continuation code.
 
 * **BN** uses the four-rank enumeration for all four optical cases.
-  Their finite angular weights sum to about 1.00025. Geometry alone
-  leaves the printed tables unchanged. Matching the bare head changes
-  the correlation term, including in the filtered Coulomb subspace.
+  Their raw finite angular weights sum to about 1.00025. Geometry alone
+  leaves the printed tables unchanged. Normalizing the quadrature weights
+  removes the unscreened-limit volume drift without over-subtracting in
+  the screened limit, including in the filtered Coulomb subspace.
 * **Four-state SOC** uses the retained symmetry-off full input at one
-  rank for the 12 complex Sigma matrices in each fixture. The full and
-  restored grids agree with the enumeration to within 1e-15 Ha. The
-  existing velocity, head and wing references are unchanged.
+  rank for the 12 complex Sigma matrices in each fixture. Both full and
+  restored grids agree with the independent enumeration to within
+  6e-17 Ha (and with each other to 1.5e-17 Ha). The existing velocity,
+  head and wing references are unchanged.
 * **AlAs** uses one-rank matrices and energies. The corrected radii move
   some entries across the writer's 1e-10 cutoff. The two 64 by 64
-  matrices have 3954 and 3952 entries. Both masks match the four-rank
-  enumeration and the largest absolute difference is below 2e-13.
+  matrices have 3954 and 3952 entries. Both masks match the independent
+  enumeration and the largest absolute difference is below 2e-14.
 * **MnO2** uses the four-rank enumeration for three cases. With fixed
   damping 0.1 the old native and shrink paths missed roots at points
-  9 and 25. The new screening gives oscillating iterates at point 9,
-  band 24 in both cases, even after 100000 iterations. These two inputs
-  use adaptive damping and a 1e-9 Ha iteration threshold. All 4752
-  returned grid and path energies satisfy the original 1e-6 Ha residual
-  bound when reevaluated, with maximum residual below 1.5e-8 Ha.
-  The path checks now reject every NaN. The symmetry-reduced k-grid
-  input keeps its original solver settings.
+  9 and 25. The native and shrink inputs use adaptive damping and a
+  1e-9 Ha iteration threshold, returning finite roots across all grid
+  and path points. The path checks reject every NaN. The symmetry-reduced
+  k-grid input keeps its original solver settings.
 
 The independent and production runs agree in the printed energy tables
-and path values at the same settings. The reference logs omit hostnames
-and local build paths. No production solver default or comparison
-tolerance changed.
+and path values (`0.000e+00` printed diff) at the same settings. The
+reference logs omit hostnames and local build paths. No production solver
+default or comparison tolerance changed.
 
 ## Create a regression test case data
 

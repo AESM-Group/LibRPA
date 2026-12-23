@@ -188,9 +188,6 @@ void invert_headwing_body_with_identity_solve(
 // small holds max(storage(desc_small), storage(desc_cart)). Storage is at least
 // max(1,LLD*local_columns), including empty owners. Buffers do not alias.
 // Callers allocate/upload all inputs; the kernel never initializes handles.
-// If match_bare_head is true the caller subtracts the retained projector
-// for Wc. Offset the head coefficient by 1-sum(rho) in this case only.
-// The default requests the unmodified averaged inverse.
 void rewrite_eps_abf_space(
     std::complex<double> *epsilon, std::complex<double> *factor,
     std::complex<double> *scratch, std::complex<double> *small,
@@ -201,8 +198,7 @@ void rewrite_eps_abf_space(
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
     const ArrayDesc &desc_cart,
     const std::vector<double> &qx, const std::vector<double> &qy,
-    const std::vector<double> &qz, const std::vector<double> &rho,
-    bool match_bare_head = false);
+    const std::vector<double> &qz, const std::vector<double> &rho);
 
 class diele_func
 {
@@ -271,7 +267,10 @@ public:
     bool use_soc = false;
     bool debug = false;
     //! Normalize only the angular Gamma-cell average, preserving its vacuum limit.
-    bool normalize_gamma_cell_weights = false;
+    // Normalize the finite Gamma-cell quadrature weights by their numerical
+    // sum so every constant (vacuum, isotropic screening, metallic limit) is
+    // integrated exactly with the same measure for both head and wing terms.
+    bool normalize_gamma_cell_weights = true;
     //! Set before init/cal_head: omit pairs whose two original KS endpoints are selected.
     void set_excluded_band_pairs(const HeadwingBandSelection &selection);
 
@@ -482,8 +481,7 @@ public:
         const std::complex<double> *weighted_wing, const int ifreq,
         const ArrayDesc &desc, const ArrayDesc &desc_y,
         const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
-        const ArrayDesc &desc_cart,
-        bool match_bare_head = false);
+        const ArrayDesc &desc_cart);
     void cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt, ArrayDesc &desc_body,
                           const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid = nullptr);
     void assign_chi0(matrix_m<std::complex<double>> &chi0_block,

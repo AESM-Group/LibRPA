@@ -1950,8 +1950,9 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
         }
         else if (!ordinary_screening && iq == 0 && (dielectric_option == 3 || dielectric_option == 53))
         {
-            // The constant head has zero optical response. Subtracting
-            // its own bare moment leaves zero even when sum(rho) != 1.
+            // Normalized 3D Gamma-cell weights sum to 1 even when the raw
+            // Lebedev volume ratio differs from 1, so zero optical response
+            // yields zero correlation in the head channel.
             assert(std::abs(rectangular_gamma_volume_ratio() - 1.0) > 1e-6);
             expected_channels(0, 0) = 1.0;
             for (int i = 0; i != n; ++i)
@@ -2053,8 +2054,137 @@ void verify_scalar_gamma_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filt
     assert(maximum<1e-12);
 }
 
+void verify_gamma_wc_isotropic_screening(const BlacsCtxtHandler &blacs_h, const bool gpu)
+{
+    // On the 2x1x1 rectangular mesh where raw Lebedev weights sum to != 1,
+    // an isotropic dielectric head H = eps * I (eps > 5, mimicking Si) must
+    // yield exact head correlation 1/eps - 1. Both unnormalized weights
+    // (error +delta/eps) and unnormalized bare subtraction (error -delta*(1-1/eps))
+    // fail this check by O(1e-5 .. 1e-4).
+    const double raw_ratio = rectangular_gamma_volume_ratio();
+    assert(std::abs(raw_ratio - 1.0) > 1e-6);
+
+    constexpr int n = 4;
+    const double eigenvalues[n]{10.0, 2.5, 0.8, 0.4};
+    Matz eigenvectors({{{0.5, 0.0}, {0.5, 0.0}, {0.5, 0.0}, {0.5, 0.0}},
+                       {{0.5, 0.0}, {-0.5, 0.0}, {0.5, 0.0}, {-0.5, 0.0}},
+                       {{0.5, 0.0}, {0.5, 0.0}, {-0.5, 0.0}, {-0.5, 0.0}},
+                       {{0.5, 0.0}, {-0.5, 0.0}, {-0.5, 0.0}, {0.5, 0.0}}},
+                      MAJOR::COL);
+    const auto adjoint = transpose(eigenvectors, true);
+    Matz diagonal(n, n, MAJOR::COL), cut_root_channels(n, n, MAJOR::COL);
+    const double cut_diagonal[n]{1.2, 1.1, 1.4, 0.9};
+    for (int i = 0; i != n; ++i)
+    {
+        diagonal(i, i) = eigenvalues[i];
+        cut_root_channels(i, i) = cut_diagonal[i];
+    }
+    const auto bare = eigenvectors * diagonal * adjoint;
+    const auto cut_root = eigenvectors * cut_root_channels * adjoint;
+    const auto cut = cut_root * cut_root;
+
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI, 0.0, 0.0});
+    constexpr int nb = 4;
+    AtomicBasis wfc_basis({static_cast<std::size_t>(nb)}), aux_basis({static_cast<std::size_t>(n)});
+    const int nk = as_int(pbc.klist.size());
+    MeanField mf(1, nk, nb, nb);
+    for (int ik = 0; ik != nk; ++ik)
+    {
+        mf.get_eigenvals()[0](ik, 0) = -1.0;
+        mf.get_weight()[0](ik, 0) = 2.0 / nk;
+        for (int ib = 1; ib != nb; ++ib)
+        {
+            mf.get_eigenvals()[0](ik, ib) = 1.0;
+            mf.get_weight()[0](ik, ib) = 0.0;
+        }
+    }
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, nk);
+    ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+    desc_wfc.init(nb, nb, 1, 1, 0, 0);
+    desc_aux.init(n, n, 2, 2, 0, 0);
+    const SymmetryContext context;
+    Chi0 chi0(mf, wfc_basis, aux_basis, pbc, context, grids, kctx, desc_wfc, false, false);
+    atpair_k_cplx_mat_t bare_blocks, cut_blocks;
+    using ResponseMap =
+        std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+    auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+    if (blacs_h.myid == 0)
+    {
+        for (const auto &q : pbc.klist)
+        {
+            auto &v = bare_blocks[0][0][q];
+            auto &vc = cut_blocks[0][0][q];
+            v = std::make_shared<ComplexMatrix>(n, n);
+            vc = std::make_shared<ComplexMatrix>(n, n);
+            for (int i = 0; i != n; ++i)
+                for (int j = 0; j != n; ++j)
+                {
+                    (*v)(i, j) = bare(i, j);
+                    (*vc)(i, j) = cut(i, j);
+                }
+            for (const auto freq : grids.get_freq_nodes())
+            {
+                auto &chi = response_blocks[freq][q][0][0];
+                chi.create(n, n);
+            }
+        }
+    }
+    velocity_matrix_t velocity;
+    initialize_velocity_matrix(velocity, 1, nk, nb);
+    for (int ik = 0; ik != nk; ++ik)
+        for (int dir = 0; dir != 3; ++dir)
+        {
+            velocity[0][ik][dir](0, dir + 1) = 1.5;
+            velocity[0][ik][dir](dir + 1, 0) = 1.5;
+        }
+    diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis, grids.get_freq_nodes(),
+                        nb, nb, 1, n, pbc, global::mpi_comm_global_h, blacs_h);
+    assert(headwing.normalize_gamma_cell_weights);
+    headwing.init(0.0, bare_blocks);
+    headwing.cal_head();
+    headwing.init_wing(0.0, bare_blocks);
+    headwing.set_0_wing();
+
+    const auto &head_tensor = headwing.get_head_tensors().at(0);
+    const std::complex<double> eps_iso = head_tensor(0, 0);
+    assert(eps_iso.real() > 5.0 && std::abs(eps_iso.imag()) < 1e-13);
+    for (int i = 0; i != 3; ++i)
+        for (int j = 0; j != 3; ++j)
+            assert(std::abs(head_tensor(i, j) - (i == j ? eps_iso : std::complex<double>{0.0, 0.0})) < 1e-13);
+
+    const auto actual =
+        compute_Wc_freq_q(chi0, bare_blocks, cut_blocks, 0.0, true, 3, {1.0}, &headwing,
+                          blacs_h, desc_aux, false, ".", gpu, "scalapack", "scalapack");
+    Matz expected_channels(n, n, MAJOR::COL);
+    expected_channels(0, 0) = 1.0 / eps_iso - 1.0;
+    const auto expected = cut_root * eigenvectors * expected_channels * adjoint * cut_root;
+    const auto freq = grids.get_freq_nodes().front();
+    const auto &q0 = pbc.klist.front();
+    double local_error = 0.0;
+    for (int i = 0; i != desc_aux.m_loc(); ++i)
+        for (int j = 0; j != desc_aux.n_loc(); ++j)
+        {
+            const auto actual_value = actual.complex_q.at(freq).at(q0)(i, j);
+            const auto expected_value =
+                expected(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
+            local_error = std::max(local_error, std::abs(actual_value - expected_value));
+        }
+    double max_error = 0.0;
+    MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (blacs_h.myid == 0)
+        std::cout << "Gamma Wc isotropic screening control: eps=" << eps_iso.real()
+                  << " raw_vol_ratio=" << raw_ratio << " gpu=" << gpu
+                  << " max_error=" << max_error << std::endl;
+    assert(max_error < 1e-12);
+}
+
 void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool gpu = false)
 {
+    verify_gamma_wc_isotropic_screening(blacs_h, gpu);
     for (const bool rank_deficient : {true, false})
         for (const bool zero_response : {true, false})
             verify_gamma_wc_retained_identity(blacs_h, rank_deficient, zero_response, 3, 1, false, gpu);

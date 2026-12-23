@@ -50,7 +50,7 @@ inequalities gives $2q\cdot g\leq |g|^2$ for every $g$. Opposite subsets
 give the same pair of planes. The nonempty subsets omitting $v_0$ therefore
 suffice, with three pairs in 2D and seven in 3D.
 
-## Subtracting the bare interaction in 3D
+## Normalizing the 3D angular quadrature weights
 
 Let $h$ denote the unit head direction in the retained Coulomb space, $P$
 its full retained projector, $D$ the lifted inverse on the regular body,
@@ -64,26 +64,41 @@ D+\frac{hh^\dagger+Auu^T A^\dagger}{u^T L u}.
 $$
 
 For solid-angle weights $w_j$ and cell volume $V_\Gamma$, radial integration
-gives $\rho_j=w_j r(u_j)^3/(3V_\Gamma)$. The finite grid need not integrate
-a constant exactly. Integrate the direction-independent body analytically
-and apply the same quadrature to the screened and bare head. Before the
-external Coulomb factors the correlation interaction is
+gives raw weights $\rho_j=w_j r(u_j)^3/(3V_\Gamma)$ whose numerical sum
+$S=\sum_j \rho_j = V_{\Gamma,\text{num}} / V_\Gamma$ need not equal one on a
+finite Lebedev grid because $r(u)$ is piecewise smooth across polyhedral
+edges. If unnormalized weights are used while the caller subtracts the
+retained projector $P$, then zero response ($D=P-hh^\dagger, A=0, L=I$)
+leaves a spurious vacuum correlation $(S-1)hh^\dagger$. Conversely,
+subtracting $S$ from the head without normalizing removes the error at
+$L=I$ but shifts an isotropic dielectric $L=\varepsilon I$ by
+$-(S-1)(1-1/\varepsilon)$ instead of $(S-1)/\varepsilon$, magnifying the
+volume error by $\varepsilon-1$ in semiconductors and producing negative
+screened heads in the metallic limit $\varepsilon\to\infty$ when $S>1$.
+
+Normalizing the quadrature weights by the numerical cell volume,
 
 $$
-D-(P-hh^\dagger)
-+\sum_j\rho_j\left[
-  \left(\frac{1}{u_j^T L u_j}-1\right)hh^\dagger
-  +\frac{A u_j u_j^T A^\dagger}{u_j^T L u_j}
-\right].
+\tilde{\rho}_j = \frac{w_j r(u_j)^3}{\sum_i w_i r(u_i)^3} = \frac{\rho_j}{\sum_i \rho_i},
+\qquad \sum_j \tilde{\rho}_j = 1,
 $$
 
-The caller already subtracts $P$. The kernel therefore supplies a head
-coefficient $1+\sum_j \rho_j(1/(u_j^T L u_j)-1)$ when preparing this
-subtraction. For zero response, $D=P-hh^\dagger$, $A=0$ and $L=I$, so the
-expression vanishes. Using the raw averaged inverse here leaves
-$(\sum_j\rho_j-1)hh^\dagger$.
+applies the same probability measure to both the head and the wing-induced
+body correction:
 
-A raw inverse request still returns $\sum_j\rho_j/(u_j^T L u_j)$ for the
-head. Normalized cRPA weights already sum to one. Strict 2D computes a
-separate radial average of the complete interaction. Neither requires the
-3D offset. The geometry is shared with the RPA angular quadrature.
+$$
+D+\sum_j \tilde{\rho}_j\frac{hh^\dagger+Au_j u_j^T A^\dagger}{u_j^T L u_j}.
+$$
+
+Every constant integrand is integrated exactly:
+- at zero response ($\chi_0 \to 0$, $L=I$, $A=0$), $W\to v$ and $W_c\to 0$;
+- for any isotropic dielectric ($L=\varepsilon I$, $A=0$), the head is
+  exact ($1/\varepsilon$ for $W$ and $1/\varepsilon - 1$ for $W_c$),
+  including the metallic limit $\varepsilon\to\infty$;
+- both head and wing-body terms share the same angular measure, matching the
+  normalized cRPA path.
+
+For anisotropic systems ($u^T L u$ varying with direction), a residual
+Lebedev angular error remains across cell edges; eliminating it requires
+face-based Voronoi quadrature. The raw volume ratio $S$ is retained as a
+diagnostic, and strict 2D keeps its separate analytic radial average.

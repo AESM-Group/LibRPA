@@ -104,12 +104,14 @@
 
 ### Fixed
 
-- Matched the bare and screened optical head integrals for 3D GW with
-  unnormalized Gamma weights. Builds through `1c8e8773` using this path
-  could produce nonzero correlation even at zero response. A rectangular
-  two-point test with option 3 gave a maximum matrix error of 1.9746e-4.
-  The raw inverse, normalized cRPA and strict 2D keep their own conventions.
-  See the [subtraction formula](docs/theory/gw/gamma_cell.md#subtracting-the-bare-interaction-in-3d).
+- Normalized the 3D optical Gamma-cell Lebedev quadrature weights by the
+  numerical cell volume for both head and wing-induced body contributions
+  (unifying 3D GW with normalized cRPA while retaining the raw volume ratio
+  diagnostic). Builds through `1c8e8773` using unnormalized weights could
+  produce nonzero correlation at zero response (up to 1.9746e-4 in a
+  rectangular two-point option-3 test) and volume-ratio errors in isotropic
+  screening. See the
+  [normalized quadrature formula](docs/theory/gw/gamma_cell.md#normalizing-the-3d-angular-quadrature-weights).
 
 - Corrected the 3D optical Gamma-cell radii. Builds through `1c8e8773`
   could transpose the reciprocal mesh or miss cell faces on skew meshes.

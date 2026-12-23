@@ -4390,8 +4390,7 @@ void rewrite_eps_abf_space(
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
     const ArrayDesc &desc_cart,
     const std::vector<double> &qx, const std::vector<double> &qy,
-    const std::vector<double> &qz, const std::vector<double> &rho,
-    bool match_bare_head)
+    const std::vector<double> &qz, const std::vector<double> &rho)
 {
     using Z = std::complex<double>;
     using global::profiler;
@@ -4456,15 +4455,11 @@ void rewrite_eps_abf_space(
                          y * (x * l[1] + y * l[4] + z * l[7]) +
                          z * (x * l[2] + y * l[5] + z * l[8]);
         const auto weight = rho[p] / qlq;
-        // For Wc integrate the head difference on the same grid. The
-        // body inverse is direction independent and keeps unit weight.
-        a0 += match_bare_head ? weight - rho[p] : weight;
+        a0 += weight;
         const std::array<double, 3> q{{x, y, z}};
         for (int j = 0; j != 3; ++j)
             for (int i = 0; i != 3; ++i) k[i + 3 * j] += weight * q[i] * q[j];
     }
-    // The caller subtracts the retained projector, including one bare head.
-    if (match_bare_head) a0 += 1.0;
     local.fill(Z{});
     for (int j = 0; j != 3; ++j)
         for (int i = 0; i != 3; ++i)
@@ -4495,8 +4490,7 @@ void diele_func::rewrite_eps_abf_space(
     const std::complex<double> *weighted_wing, const int ifreq,
     const ArrayDesc &desc, const ArrayDesc &desc_y,
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
-    const ArrayDesc &desc_cart,
-    bool match_bare_head)
+    const ArrayDesc &desc_cart)
 {
     this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, use_2d_dielectric);
     const int nleb = static_cast<int>(qw_leb.size());
@@ -4507,20 +4501,25 @@ void diele_func::rewrite_eps_abf_space(
                         ? qw_leb[ileb] * std::pow(q_gamma[ileb], 2) / (2.0 * vol_gamma)
                         : qw_leb[ileb] * std::pow(q_gamma[ileb], 3) / (3.0 * vol_gamma);
     }
+    const double volume_ratio = std::accumulate(rho.begin(), rho.end(), 0.0);
+    if (!std::isfinite(volume_ratio) || volume_ratio <= 0.0)
+        throw LIBRPA_RUNTIME_ERROR("invalid optical Gamma-cell quadrature weight");
+    if (debug && ifreq == 0 && comm_h.is_root())
+    {
+        global::lib_printf(
+            "Optical Gamma-cell quadrature volume ratio: %.12f (normalize=%s)\n",
+            volume_ratio, normalize_gamma_cell_weights ? "true" : "false");
+    }
     if (normalize_gamma_cell_weights)
     {
-        const double weight = std::accumulate(rho.begin(), rho.end(), 0.0);
-        if (!std::isfinite(weight) || weight <= 0.0)
-            throw LIBRPA_RUNTIME_ERROR("invalid optical Gamma-cell quadrature weight");
-        for (auto &value : rho) value /= weight;
+        for (auto &value : rho) value /= volume_ratio;
     }
     std::array<std::complex<double>, 9> host_head{};
     for (int j = 0; j != 3; ++j)
         for (int i = 0; i != 3; ++i) host_head[i + 3 * j] = head.at(ifreq)(i, j);
     librpa_int::rewrite_eps_abf_space(epsilon, factor, scratch, small, complement,
         weighted_wing, host_head.data(), desc, desc_y, desc_wing, desc_small,
-        desc_cart, qx_leb, qy_leb, qz_leb, rho,
-        match_bare_head && !use_2d_dielectric && !normalize_gamma_cell_weights);
+        desc_cart, qx_leb, qy_leb, qz_leb, rho);
 }
 
 void diele_func::rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block, const int ifreq,
