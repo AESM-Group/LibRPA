@@ -8,7 +8,9 @@
 #include <complex>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "../core/qsgw/distributed_matrix.h"
 #include "../io/global_io.h"
@@ -27,6 +29,7 @@ using librpa_int::MAJOR;
 using librpa_int::Matz;
 using librpa_int::ScalapackConnector;
 using librpa_int::qsgw::broadcast_spin_k_matrix_map;
+using librpa_int::qsgw::SpinKBroadcastStats;
 using librpa_int::qsgw::SpinKMatrixMap;
 
 namespace
@@ -98,6 +101,8 @@ void test_distributed_complex_matrix_is_collected_exactly_once_on_root(BlacsCtxt
 void test_spin_k_matrix_map_is_broadcast_with_layout(const librpa_int::MpiCommHandler& communicator)
 {
     SpinKMatrixMap values;
+    decltype(Matz().sptr()) root_first_sptr;
+    decltype(Matz().sptr()) root_second_sptr;
     if (communicator.myid == 0)
     {
         Matz first(2, 2, MAJOR::ROW);
@@ -105,12 +110,14 @@ void test_spin_k_matrix_map_is_broadcast_with_layout(const librpa_int::MpiCommHa
         first(0, 1) = {2.0, 3.0};
         first(1, 0) = {4.0, 5.0};
         first(1, 1) = {6.0, 0.0};
+        root_first_sptr = first.sptr();
         values[0][1] = std::move(first);
 
         Matz second(1, 3, MAJOR::COL);
         second(0, 0) = {-1.0, 0.5};
         second(0, 1) = {-2.0, 1.5};
         second(0, 2) = {-3.0, 2.5};
+        root_second_sptr = second.sptr();
         values[2][4] = std::move(second);
     }
     else
@@ -121,6 +128,11 @@ void test_spin_k_matrix_map_is_broadcast_with_layout(const librpa_int::MpiCommHa
     }
 
     broadcast_spin_k_matrix_map(values, 0, communicator);
+    if (communicator.myid == 0)
+    {
+        assert(values.at(0).at(1).sptr() == root_first_sptr);
+        assert(values.at(2).at(4).sptr() == root_second_sptr);
+    }
     assert(values.size() == 2);
     assert(values.count(9) == 0);
     const auto& first = values.at(0).at(1);
@@ -132,6 +144,25 @@ void test_spin_k_matrix_map_is_broadcast_with_layout(const librpa_int::MpiCommHa
     assert(second.nr() == 1 && second.nc() == 3);
     assert(second.major() == MAJOR::COL);
     assert_close(second(0, 2), {-3.0, 2.5});
+
+    // Reject MAJOR::AUTO on both single-rank and multi-rank communicators.
+    SpinKMatrixMap auto_layout;
+    if (communicator.myid == 0)
+    {
+        Matz bad(1, 1, MAJOR::AUTO);
+        bad.ptr()[0] = {1.0, 0.0};
+        auto_layout[0][0] = std::move(bad);
+    }
+    bool auto_rejected = false;
+    try
+    {
+        broadcast_spin_k_matrix_map(auto_layout, 0, communicator);
+    }
+    catch (const std::exception&)
+    {
+        auto_rejected = true;
+    }
+    assert(auto_rejected);
 }
 
 void test_spin_k_panels(const librpa_int::MpiCommHandler& comm)
@@ -140,15 +171,33 @@ void test_spin_k_panels(const librpa_int::MpiCommHandler& comm)
     const int root = comm.nprocs - 1;
     SpinKMatrixMap blocks;
     const int sizes[] = {257, 257, 1025, 719, 719, 719};
+    std::vector<decltype(Matz().sptr())> root_sptrs;
     if (comm.myid == root)
         for (int k = 0; k < 6; ++k)
         {
             Matz m(sizes[k], sizes[k], k % 2 ? MAJOR::COL : MAJOR::ROW);
             for (std::size_t i = 0; i < m.size(); ++i)
                 m.ptr()[i] = cplxdb(double(k), double(i));
+            root_sptrs.push_back(m.sptr());
             blocks[0][k] = std::move(m);
         }
-    broadcast_spin_k_matrix_map(blocks, root, comm);
+    SpinKBroadcastStats stats;
+    broadcast_spin_k_matrix_map(blocks, root, comm, &stats);
+    if (comm.myid == root)
+    {
+        for (int k = 0; k < 6; ++k) assert(blocks.at(0).at(k).sptr() == root_sptrs[k]);
+    }
+    if (comm.nprocs > 1)
+    {
+        const std::vector<int> expected_payloads{132098, 1050625, 1033922, 516961};
+        assert(stats.payload_counts == expected_payloads);
+        assert(stats.panel_elements == 1033922u);
+    }
+    else
+    {
+        assert(stats.payload_counts.empty());
+        assert(stats.panel_elements == 0u);
+    }
     for (int k = 0; k < 6; ++k)
     {
         const auto& m = blocks.at(0).at(k);
@@ -156,6 +205,30 @@ void test_spin_k_panels(const librpa_int::MpiCommHandler& comm)
         assert(m.major() == (k % 2 ? MAJOR::COL : MAJOR::ROW));
         for (std::size_t i = 0; i < m.size(); ++i)
             assert(m.ptr()[i] == cplxdb(double(k), double(i)));
+    }
+    // Two 800x800 blocks individually fit the 16 MiB cap (640000 <= 1048576)
+    // but cannot be paired (1280000 > 1048576); every transfer is direct and
+    // no staging panel should be allocated.
+    SpinKMatrixMap direct_pair;
+    if (comm.myid == root)
+        for (int k = 0; k < 2; ++k)
+        {
+            Matz m(800, 800, k == 0 ? MAJOR::ROW : MAJOR::COL);
+            m.ptr()[0] = cplxdb(double(k + 1), -0.5);
+            m.ptr()[m.size() - 1] = cplxdb(-double(k + 1), 0.25);
+            direct_pair[0][k] = std::move(m);
+        }
+    SpinKBroadcastStats direct_stats;
+    broadcast_spin_k_matrix_map(direct_pair, root, comm, &direct_stats);
+    assert(direct_stats.panel_elements == 0u);
+    if (comm.nprocs > 1)
+        assert((direct_stats.payload_counts == std::vector<int>{640000, 640000}));
+    for (int k = 0; k < 2; ++k)
+    {
+        const auto& m = direct_pair.at(0).at(k);
+        assert(m.nr() == 800 && m.nc() == 800);
+        assert(m.ptr()[0] == cplxdb(double(k + 1), -0.5));
+        assert(m.ptr()[m.size() - 1] == cplxdb(-double(k + 1), 0.25));
     }
     if (comm.myid == root)
         blocks.at(0).at(5)(0, 0) = std::numeric_limits<double>::infinity();
