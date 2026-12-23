@@ -590,7 +590,9 @@ struct DriverParams
     //! @since Unreleased
     bool qsgw_output_qp;
 
-    //! Export the complete SCF-grid Hamiltonian before each QSGW diagonalization.
+    //! Export the complete SCF-grid Hamiltonian for the initial/restored state
+    //! and after each accepted QSGW update (following grid occupation refill and
+    //! any band diagonalization, before checkpoint write).
     //! Writes full complex Ry CSR as hrsS_nao_qsgw_iter_NNNN.csr, with H padded
     //! to the actual H/S/r support union. Preserves native DFT hrs1_nao.csr
     //! (also hrs2_nao.csr for two physical collinear channels) and transforms

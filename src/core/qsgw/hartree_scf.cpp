@@ -146,8 +146,9 @@ SpinKMatrixMap replace_hartree(const SpinKMatrixMap& initial, const SpinKMatrixM
                                const SpinKMatrixMap& trial, const SpinKMatrixMap& reference,
                                const MeanField& frozen, const HamiltonianCutOptions& cut)
 {
-    // The entering field occurs once in the mixed Hamiltonian. Replace it at
-    // unit weight, independently of outer mixing. Freeze the entering cut.
+    // Add the projected Hartree increment relative to the reconstructed entering
+    // field at unit weight (independent of outer mixing) and enforce the frozen
+    // entering active window when a cut is enabled.
     SpinKMatrixMap result;
     for (const auto& [s, grid] : initial)
         for (const auto& [k, h] : grid)

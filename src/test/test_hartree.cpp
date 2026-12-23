@@ -1,14 +1,22 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <iostream>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "../api/hartree_input.h"
 #include "../core/hartree.h"
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
+#include "librpa_compute.h"
+#include "librpa_handler.h"
+#include "librpa_input.h"
+#include "librpa_options.h"
 
 using namespace librpa_int;
 
@@ -352,6 +360,270 @@ void check_even_mesh(const MpiCommHandler& comm)
     }
 }
 
+void check_qsgw_hartree_inner_api_contracts(const MpiCommHandler& comm)
+{
+    auto make_handler = [&]()
+    {
+        std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> h(
+            librpa_create_handler(comm.comm), librpa_destroy_handler);
+        librpa_set_scf_dimension(h.get(), 1, 2, 2, 2, 1);
+        const double wg[4] = {1.0, 0.0, 1.0, 0.0};
+        const double ekb[4] = {-0.6, 0.4, -0.5, 0.5};
+        librpa_set_wg_ekb_efermi(h.get(), 1, 2, 2, wg, ekb, 0.0);
+        for (int k = 0; k < 2; ++k)
+        {
+            const double theta = 0.25 + 0.13 * k;
+            const double c = std::cos(theta), s = std::sin(theta);
+            const double wfc_ri[8] = {c, 0.0, s, 0.0, -s, 0.0, c, 0.0};
+            librpa_set_wfc_packed(h.get(), 0, k, 2, 2, wfc_ri);
+        }
+        const std::size_t nbs[1] = {2};
+        librpa_set_ao_basis_wfc(h.get(), 1, nbs);
+        librpa_set_ao_basis_aux(h.get(), 1, nbs);
+        librpa_set_basis_convention(h.get(), -1, 0, LIBRPA_ANGULAR_ORDER_NATURAL,
+                                    LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M);
+        const double L = 4.0;
+        const double G = two_pi / L;
+        const double lat[9] = {L, 0, 0, 0, L, 0, 0, 0, L};
+        const double rec[9] = {G, 0, 0, 0, G, 0, 0, 0, G};
+        librpa_set_latvec_and_G(h.get(), lat, rec);
+        const int types[1] = {0};
+        const double pos[3] = {0.0, 0.0, 0.0};
+        librpa_set_atoms(h.get(), 1, types, pos);
+        const double kvecs[6] = {0.0, 0.0, 0.0, 0.5 * G, 0.0, 0.0};
+        const double kweights[2] = {0.5, 0.5};
+        librpa_set_kgrids_kvec(h.get(), 2, 1, 1, 2, kvecs, kweights);
+        if (comm.is_root())
+        {
+            const int r0[3] = {0, 0, 0};
+            const double cs[8] = {0.8, 0.15, 0.2, 0.5, 0.2, 0.5, 0.3, 0.7};
+            librpa_set_lri_coeff(h.get(), LIBRPA_ROUTING_LIBRI, 0, 0, 2, 2, 2, r0, cs, 0);
+            const double v_re[4] = {2.5, 0.3, 0.3, 1.8};
+            const double v_im[4] = {0.0, 0.0, 0.0, 0.0};
+            for (int ik = 0; ik < 2; ++ik)
+            {
+                librpa_set_aux_bare_coulomb_k_atom_pair(h.get(), ik, 0, 0, 2, 2, v_re, v_im, 0.0);
+                librpa_set_aux_cut_coulomb_k_atom_pair(h.get(), ik, 0, 0, 2, 2, v_re, v_im, 0.0);
+            }
+        }
+        return h;
+    };
+
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.nfreq = 6;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.replace_w_head = LIBRPA_SWITCH_OFF;
+
+    // 1. Mismatched Hartree/cut controls across MPI ranks must be rejected collectively.
+    if (comm.nprocs >= 2)
+    {
+        for (const int cut_mode : {0, 1})
+        {
+            auto h = make_handler();
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.min_iterations = 1;
+            controls.max_iterations = 1;
+            controls.export_hamiltonian = 0;
+            controls.output_qp = 0;
+            controls.checkpoint_file = "none";
+            controls.cut_mode = cut_mode;
+            controls.update_hartree = 1;
+            controls.hartree_inner = comm.is_root() ? 1 : 0;
+            int local_rejected = 0;
+            try
+            {
+                std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+                    librpa_create_qsgw_task(h.get(), &opts, &controls), librpa_delete_qsgw_task);
+            }
+            catch (const std::exception&)
+            {
+                local_rejected = 1;
+            }
+            int all_rejected = 0;
+            MPI_Allreduce(&local_rejected, &all_rejected, 1, MPI_INT, MPI_MIN, comm.comm);
+            require(all_rejected == 1,
+                    "Mismatched hartree_inner across MPI ranks was not rejected collectively");
+        }
+        {
+            auto h = make_handler();
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.min_iterations = 1;
+            controls.max_iterations = 1;
+            controls.export_hamiltonian = 0;
+            controls.output_qp = 0;
+            controls.checkpoint_file = "none";
+            controls.update_hartree = comm.is_root() ? 1 : 0;
+            int local_rejected = 0;
+            try
+            {
+                std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+                    librpa_create_qsgw_task(h.get(), &opts, &controls), librpa_delete_qsgw_task);
+            }
+            catch (const std::exception&)
+            {
+                local_rejected = 1;
+            }
+            int all_rejected = 0;
+            MPI_Allreduce(&local_rejected, &all_rejected, 1, MPI_INT, MPI_MIN, comm.comm);
+            require(all_rejected == 1,
+                    "Mismatched update_hartree across MPI ranks was not rejected collectively");
+        }
+    }
+
+    // 2. An unsuccessful inner solve (reaching hartree_max_iter) must leave the handler's
+    //    entering MeanField intact so a fresh task on the same handler reproduces a clean run.
+    const std::array<std::array<double, 8>, 2> vxc_data{{
+        {-0.30, 0.0, 0.35, 0.08, 0.35, -0.08, -0.10, 0.0},
+        {-0.28, 0.0, 0.30, -0.06, 0.30, 0.06, -0.12, 0.0},
+    }};
+    const double metric_ri[8] = {2.5, 0.0, 0.3, 0.0, 0.3, 0.0, 1.8, 0.0};
+    const double cs[8] = {0.8, 0.15, 0.2, 0.5, 0.2, 0.5, 0.3, 0.7};
+    LibrpaQsgwMatrix vxc_views[2];
+    for (int k = 0; k < 2; ++k) vxc_views[k] = {0, k, 2, 1, vxc_data[k].data()};
+    LibrpaQsgwLriBlock lri_block{0, 0, {0, 0, 0}, 2, 2, 2, cs};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 2;
+    input.vxc = vxc_views;
+    input.vxc_in_ao_basis = 0;
+    input.hartree_n_aux = 2;
+    input.hartree_coulomb_q0_ri = metric_ri;
+    input.n_hartree_lri_blocks = 1;
+    input.hartree_lri_blocks = &lri_block;
+
+    struct CapturedOutputs
+    {
+        std::string eigenvalues;
+        std::string hartree;
+    };
+    auto run_task = [&](LibrpaHandler* handler, int hartree_max_iter, CapturedOutputs& captured)
+    {
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.min_iterations = 1;
+        controls.max_iterations = 1;
+        controls.export_hamiltonian = 0;
+        controls.output_qp = 0;
+        controls.checkpoint_file = "none";
+        controls.update_hartree = 1;
+        controls.hartree_inner = 1;
+        controls.hartree_max_iter = hartree_max_iter;
+        controls.hartree_tol_ev = 1.0e-10;
+        std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+            librpa_create_qsgw_task(handler, &opts, &controls), librpa_delete_qsgw_task);
+        librpa_prepare_qsgw_task(task.get());
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+        librpa_set_qsgw_output_sink(
+            task.get(),
+            [](const LibrpaQsgwOutput* ev, void* ctx) -> int
+            {
+                auto& out = *static_cast<CapturedOutputs*>(ctx);
+                if (ev->kind == LIBRPA_QSGW_EIGENVALUES)
+                {
+                    if (!ev->append) out.eigenvalues.clear();
+                    out.eigenvalues.append(ev->text, ev->text_size);
+                }
+                else if (ev->kind == LIBRPA_QSGW_HARTREE)
+                {
+                    if (!ev->append) out.hartree.clear();
+                    out.hartree.append(ev->text, ev->text_size);
+                }
+                return 0;
+            },
+            &captured);
+        librpa_run_qsgw_task(task.get());
+    };
+
+    // Baseline on an untouched handler.
+    CapturedOutputs reference_out;
+    {
+        auto h_ref = make_handler();
+        run_task(h_ref.get(), 80, reference_out);
+    }
+
+    // Shared handler: first fail at hartree_max_iter = 1, then retry with hartree_max_iter = 80.
+    auto h_shared = make_handler();
+    CapturedOutputs failed_out;
+    int local_failed = 0;
+    try
+    {
+        run_task(h_shared.get(), 1, failed_out);
+    }
+    catch (const std::exception&)
+    {
+        local_failed = 1;
+    }
+    int all_failed = 0;
+    MPI_Allreduce(&local_failed, &all_failed, 1, MPI_INT, MPI_MIN, comm.comm);
+    require(all_failed == 1,
+            "One-evaluation Hartree inner solve should hit the iteration limit on all ranks");
+
+    CapturedOutputs retry_out;
+    run_task(h_shared.get(), 80, retry_out);
+    if (comm.is_root())
+    {
+        require(!reference_out.eigenvalues.empty() && !reference_out.hartree.empty(),
+                "Reference inner Hartree outputs should not be empty");
+        auto parse_eigs = [](const std::string& text)
+        {
+            std::vector<double> vals;
+            std::istringstream ss(text);
+            std::string line;
+            while (std::getline(ss, line))
+            {
+                if (line.empty() || line[0] == '#') continue;
+                std::istringstream ls(line);
+                double tok = 0.0;
+                double last = 0.0;
+                while (ls >> tok) last = tok;
+                vals.push_back(last);
+            }
+            return vals;
+        };
+        const auto ref_eigs = parse_eigs(reference_out.eigenvalues);
+        const auto ret_eigs = parse_eigs(retry_out.eigenvalues);
+        require(ref_eigs.size() == ret_eigs.size() && !ref_eigs.empty(),
+                "Retried task eigenvalue trace size mismatch");
+        for (std::size_t i = 0; i < ref_eigs.size(); ++i)
+            require(std::abs(ref_eigs[i] - ret_eigs[i]) < 1.0e-12,
+                    "Rejected inner Hartree trial leaked into handler MeanField");
+        auto parse_hartree_re = [](const std::string& text)
+        {
+            std::vector<double> vals;
+            std::istringstream ss(text);
+            std::string line;
+            while (std::getline(ss, line))
+            {
+                if (line.empty() || line.rfind("state_index,", 0) == 0) continue;
+                std::istringstream ls(line);
+                std::string cell;
+                int col = 0;
+                while (std::getline(ls, cell, ','))
+                {
+                    if (col == 8 || col == 9) vals.push_back(std::stod(cell));
+                    ++col;
+                }
+            }
+            return vals;
+        };
+        const auto ref_h = parse_hartree_re(reference_out.hartree);
+        const auto ret_h = parse_hartree_re(retry_out.hartree);
+        require(ref_h.size() == ret_h.size() && !ref_h.empty(),
+                "Retried task Hartree CSV size mismatch");
+        double max_h_signal = 0.0;
+        for (std::size_t i = 0; i < ref_h.size(); ++i)
+        {
+            max_h_signal = std::max(max_h_signal, std::abs(ref_h[i]));
+            require(std::abs(ref_h[i] - ret_h[i]) < 1.0e-12,
+                    "Retried task Hartree output differed from clean handler");
+        }
+        require(max_h_signal > 1.0e-4, "Inner Hartree API contract control had zero Hartree shift");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -365,6 +637,7 @@ int main(int argc, char** argv)
     {
         const auto& comm = global::mpi_comm_global_h;
         check_even_mesh(comm);
+        check_qsgw_hartree_inner_api_contracts(comm);
         double error = 0.0;
         for (double shift : {0.0, 1.0 / 6.0})
         {

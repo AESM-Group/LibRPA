@@ -593,6 +593,21 @@ void Task::prepare()
 {
     if (prepared_) return;
     const auto& opts = options_;
+    const std::array<int, 3> local_collective_controls{
+        controls_.qsgw_update_hartree ? 1 : 0,
+        (controls_.qsgw_update_hartree && controls_.qsgw_hartree_inner) ? 1 : 0,
+        controls_.qsgw_cut_mode};
+    auto root_collective_controls = local_collective_controls;
+    dataset_->comm_h.bcast(root_collective_controls.data(),
+                           static_cast<int>(root_collective_controls.size()), 0);
+    collective_all_stage(
+        dataset_->comm_h, "QSGW task control agreement",
+        [&]
+        {
+            if (local_collective_controls != root_collective_controls)
+                throw LIBRPA_INVALID_ARGUMENT(
+                    "QSGW Hartree feedback mode and cut mode must match across MPI ranks");
+        });
     const bool update_head = enabled(opts.replace_w_head) &&
                              (opts.option_dielect_func == 3 || opts.option_dielect_func == 4);
     if (enabled(opts.replace_w_head) && !update_head)
@@ -1448,6 +1463,29 @@ void Task::run()
 
         // Freeze the mixed XC and the entering active window for this solve.
         // Only the SCF mesh contributes to occupations and charge.
+        // Preserve the entering live mean fields until this update is accepted so
+        // an unsuccessful inner solve never leaks a rejected trial into the handler.
+        const MeanField entering_mf = dataset->mf;
+        const std::optional<MeanField> entering_mf_band =
+            compute_band ? std::optional<MeanField>(dataset->mf_band) : std::nullopt;
+        bool update_committed = false;
+        struct UpdateRollback
+        {
+            TaskContext& ctx;
+            const MeanField& saved_mf;
+            const std::optional<MeanField>& saved_mf_band;
+            bool& committed;
+            ~UpdateRollback()
+            {
+                if (!committed)
+                {
+                    ctx.mf = saved_mf;
+                    if (saved_mf_band) ctx.mf_band = *saved_mf_band;
+                    ctx.invalidate_compute_objects();
+                }
+            }
+        } rollback{*dataset, entering_mf, entering_mf_band, update_committed};
+
         const auto fixed = mixed_hamiltonian;
         std::optional<MeanField> frozen;
         if (inner && apply_cut)
@@ -1552,6 +1590,7 @@ void Task::run()
             dataset->mf_band.get_efermi() = occupations.chemical_potential;
             dataset->is_band_calc_done = true;
         }
+        update_committed = true;
         // Publish only the Hamiltonian actually diagonalized at the accepted trial.
         export_hamiltonian(iteration, current_hamiltonian);
         if (controls_.qsgw_output_qp && dataset->comm_h.is_root())

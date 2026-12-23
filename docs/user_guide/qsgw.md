@@ -495,16 +495,22 @@ qsgw_mixer = linear
 qsgw_mixing_beta = 0.2
 ```
 
-For single-k `linear`, `H_next = H_in + beta * (H_out - H_in)` with
-`beta = qsgw_mixing_beta` (default 0.2); beta 1 gives the direct-update result.
-`none` accepts the new Hamiltonian directly. Grid and band path use the same
-effective fraction; band-path presence and its point count do not select the
-mixing route. This is an input convention for single-k supercells, not a
-physical isolation test: a Gamma-only solid also enters the single-k route
-and can select `none`. It does not change geometry, Coulomb, or head/wing.
-The obsolete `qsgw_system_type` key must be removed from inputs; specifying it
-is an input error. The band Hamiltonian cut is applied before and after
-mixing, so excluded states obey the cut exactly.
+For single-k `linear`, the outer mixing step forms
+`B_t = H_in + beta * (H_out - H_in)` with `beta = qsgw_mixing_beta`
+(default 0.2), followed by any selected cut; beta 1 gives the direct-update
+outer candidate. `none` accepts the new outer Hamiltonian directly. When
+`qsgw_update_hartree = true` and `qsgw_hartree_inner = true`, the fixed-XC
+inner solve then adds the active projected Hartree field increment at unit
+weight relative to the reconstructed entering field `v_t`:
+`H(v) = B_t + A_t P(v - v_t)` (see `docs/theory/qsgw/hartree_inner.md`).
+Grid and band path use the same effective outer fraction; band-path presence
+and its point count do not select the mixing route. This is an input
+convention for single-k supercells, not a physical isolation test: a
+Gamma-only solid also enters the single-k route and can select `none`. It does
+not change geometry, Coulomb, or head/wing. The obsolete `qsgw_system_type`
+key must be removed from inputs; specifying it is an input error. The band
+Hamiltonian cut is applied before and after outer mixing, so excluded states
+obey the cut exactly.
 
 `qsgw_iterations.dat` records the iteration number, largest eigenvalue change
 (eV), Hamiltonian residual L2 and maximum norms (Ha), Fermi energy and gap (eV),
@@ -551,15 +557,17 @@ reference and a full, unshifted uniform SCF mesh. Shifted-mesh export
 is rejected before the first GW update; paired IBZ input uses the expansion above; the old
 `qsgw_hr_export_full_mp_rgrid` selector is not needed or supported.
 
-After mixing and the cut actually selected by the task, but **before
-diagonalization**, the driver writes
+A fresh calculation first writes `output_dir/hrsS_nao_qsgw_iter_0000.csr` for
+the entering DFT Hamiltonian (or, on restart, writes the restored state under
+the saved iteration number). For each subsequent update, after grid
+diagonalization, occupation refill, inner Hartree acceptance (when enabled),
+and any band diagonalization have succeeded, the driver writes
 `output_dir/hrsS_nao_qsgw_iter_NNNN.csr`, with a one-based spin index S and
-global iteration N. This is the exact fixed-reference operator passed to
-diagonalization, including all retained and cut-state blocks. Its AO
-embedding uses the immutable initial KS coefficients and S, so it does not
-require the new eigenvectors. A fresh calculation also writes iteration 0000
-for the actual entering PBE Hamiltonian. A restart writes its restored state
-under the saved iteration number and then continues global numbering.
+global iteration N. This is the exact fixed-reference operator diagonalized
+for the accepted state, including all retained and cut-state blocks; its AO
+embedding uses the immutable initial KS coefficients and S. The checkpoint is
+written afterward, so an exported HR file alone does not certify checkpoint
+completion.
 
 The selected export reconstruction preserves the matching native DFT
 Hamiltonian and inverse-transforms only the complete current correction:
@@ -711,13 +719,16 @@ requires the same path metadata, band E/C, and full band Vxc inputs; a
 grid-only checkpoint cannot acquire a band channel by adding those files.
 
 The reader checks dimensions, reference eigenpairs, Vxc, k coordinates/weights,
-cut policy, effective fixed mixing fraction, frequency count and head mode.
+cut policy, effective fixed mixing fraction, frequency count, head mode, and
+Hartree feedback mode.
 The automatically selected route uses the existing effective-beta checkpoint
 check without changing the checkpoint format. Older mixed single-k molecular
-calculations can continue with the same mixer and beta, without a system-type
-setting. Periodic-route checkpoints with effective beta below 1 cannot
-continue under the new policy because the existing beta check rejects the
-change; effective-beta-1 checkpoints remain compatible.
+calculations can continue with the same mixer, beta, and matching Hartree
+feedback mode, without a system-type setting. Periodic-route checkpoints with
+effective beta below 1 cannot continue under the new policy because the
+existing beta check rejects the change; effective-beta-1 checkpoints remain
+compatible when their Hartree feedback mode also matches (existing `+200`
+lagged-Hartree checkpoints require `qsgw_hartree_inner = false`).
 Other producer files and numerical controls must also remain unchanged; the
 checkpoint does not validate every input. MPI size can change because these
 tasks require replicated wavefunctions. This experimental binary format

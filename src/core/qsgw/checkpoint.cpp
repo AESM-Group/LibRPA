@@ -522,7 +522,8 @@ void write_qsgw_checkpoint(const std::string& filename, const CheckpointContext&
     const std::uint32_t version =
         native_velocity ? (shifted_cut ? 11 : 10)
                         : (shifted_cut ? (live_velocity ? 9 : 8) : (live_velocity ? 5 : 3));
-    // A +200 envelope identifies mesh-interpolated Hartree and binds its BvK convention.
+    // A +300 (inner) or +200 (lagged) envelope identifies mesh-interpolated
+    // Hartree feedback and binds its BvK convention and inner-loop mode.
     const bool hartree = hartree_checkpoint(context);
     put(output, version + (hartree ? (context.hartree_inner ? 300u : 200u) : 0u));
     put(output, CHECKPOINT_BYTE_ORDER);

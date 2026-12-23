@@ -144,6 +144,50 @@ def check_feedback(directory):
             "band_spectrum_eV": spectrum, "nonzero_feedback_Ha": signal}
 
 
+def check_hr_operators(directory, expected_by_iter, signal_by_iter=None, matrices=None):
+    """Compare exported Ry CSR files against expected grid KS operators (in Ha).
+
+    Converts exported CSR matrices from Ry to Ha, checks direct mesh projections
+    and the complete native-baseline interpolant on both mesh and off-mesh points.
+    """
+    if matrices is None:
+        matrices = matrix_trace(directory, 0)
+    native = read_csr(directory.parent / "dataset/hrs1_nao.csr")
+    overlap = read_csr(directory.parent / "dataset/srs1_nao.csr")
+
+    def fourier(blocks, q, scale=1):
+        return sum(np.exp(2j*np.pi*q*r[2]) * m * scale for r, m in blocks.items())
+
+    refs, duals = [], []
+    for k in range(3):
+        c = matrices[0, "wfc_spinor0", 0, k].T
+        s = fourier(overlap, k/3)
+        s = np.triu(s) + np.triu(s, 1).conj().T
+        refs.append(c)
+        duals.append(s @ c @ np.linalg.inv(c.conj().T @ s @ c))
+
+    error, mesh_error, signal = 0.0, 0.0, 0.0
+    for iteration, expected_list in expected_by_iter.items():
+        exported = read_csr(directory / f"hrs1_nao_qsgw_iter_{iteration:04d}.csr")
+        corrections, signal_ao = [], []
+        for k, (c, dual, expected) in enumerate(zip(refs, duals, expected_list)):
+            exported_k = fourier(exported, k/3, .5)
+            projected_k = c.conj().T @ exported_k @ c
+            mesh_error = max(mesh_error, float(np.max(abs(projected_k - expected))))
+            corrections.append(dual @ expected @ dual.conj().T - fourier(native, k/3, .5))
+            if signal_by_iter is not None and iteration in signal_by_iter:
+                signal_ao.append(dual @ signal_by_iter[iteration][k] @ dual.conj().T)
+        for q in (0, 1/3, 2/3, *PATH_K):
+            weights = [(1+2*np.cos(2*np.pi*(q-k/3)))/3 for k in range(3)]
+            expected_ao = fourier(native, q, .5) + sum(w*m for w, m in zip(weights, corrections))
+            value = fourier(exported, q, .5)
+            error = max(error, float(np.max(abs(value-expected_ao))))
+            if signal_ao:
+                signal = max(signal, float(np.max(abs(sum(
+                    w*m for w, m in zip(weights, signal_ao))))))
+    return error, mesh_error, signal
+
+
 def check_hr(directory):
     """Check serialized HR against independently assembled grid/path AO operators.
 
@@ -152,23 +196,11 @@ def check_hr(directory):
     than checking only eigenspectra or the exporter's own roundtrip residual.
     """
     matrices = matrix_trace(directory, 0)
-    native = read_csr(directory.parent / "dataset/hrs1_nao.csr")
-    overlap = read_csr(directory.parent / "dataset/srs1_nao.csr")
-
-    def fourier(blocks, q, scale=1):
-        return sum(np.exp(2j*np.pi*q*r[2]) * m * scale for r, m in blocks.items())
-
-    duals = []
-    for k in range(3):
-        c = matrices[0, "wfc_spinor0", 0, k].T
-        s = fourier(overlap, k/3)
-        s = np.triu(s) + np.triu(s, 1).conj().T
-        duals.append(s @ c @ np.linalg.inv(c.conj().T @ s @ c))
-    error, signal, assembly = 0.0, 0.0, 0.0
+    assembly = 0.0
+    expected_by_iter, signal_by_iter = {}, {}
     for iteration in (0, 1, 2):
-        exported = read_csr(directory / f"hrs1_nao_qsgw_iter_{iteration:04d}.csr")
-        corrections, hartree_ao = [], []
-        for k, dual in enumerate(duals):
+        expected_list, delta_list = [], []
+        for k in range(3):
             h0 = matrices[0, "h0", 0, k]
             if iteration == 0:
                 expected, delta = h0, np.zeros((10, 10), complex)
@@ -179,18 +211,15 @@ def check_hr(directory):
                             + matrices[iteration, "vc", 0, k] + delta)
                 assembly = max(assembly, float(np.max(abs(
                     expected - matrices[iteration, "mixed_h", 0, k]))))
-            corrections.append(dual @ expected @ dual.conj().T - fourier(native, k/3, .5))
-            hartree_ao.append(dual @ delta @ dual.conj().T)
-        for q in (0, 1/3, 2/3, *PATH_K):
-            weights = [(1+2*np.cos(2*np.pi*(q-k/3)))/3 for k in range(3)]
-            expected = fourier(native, q, .5) + sum(w*m for w, m in zip(weights, corrections))
-            value = fourier(exported, q, .5)
-            error = max(error, float(np.max(abs(value-expected))))
-            # Omitting Hartree must fail at the second update.
-            signal = max(signal, float(np.max(abs(sum(
-                w*m for w, m in zip(weights, hartree_ao))))))
-    if error > 2e-11 or assembly > 2e-12 or signal < 1e-5:
-        raise AssertionError(f"Hartree/EXX HR: error={error}, assembly={assembly}, signal={signal}")
+            expected_list.append(expected)
+            delta_list.append(delta)
+        expected_by_iter[iteration] = expected_list
+        signal_by_iter[iteration] = delta_list
+    error, mesh_error, signal = check_hr_operators(
+        directory, expected_by_iter, signal_by_iter, matrices=matrices)
+    if error > 2e-11 or mesh_error > 2e-11 or assembly > 2e-12 or signal < 1e-5:
+        raise AssertionError(
+            f"Hartree/EXX HR: error={error}, mesh={mesh_error}, assembly={assembly}, signal={signal}")
     return {"HR_grid_path_Ha": error, "HR_assembly_Ha": assembly,
             "HR_nonzero_Hartree_Ha": signal}
 

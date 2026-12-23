@@ -217,6 +217,21 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Invalid QSGW iteration, mixing or velocity controls");
         });
+    const std::array<int, 3> local_collective_controls{
+        input.qsgw_update_hartree ? 1 : 0,
+        (input.qsgw_update_hartree && input.qsgw_hartree_inner) ? 1 : 0,
+        input.qsgw_cut_mode};
+    auto root_collective_controls = local_collective_controls;
+    ds->comm_h.bcast(root_collective_controls.data(),
+                     static_cast<int>(root_collective_controls.size()), 0);
+    collective_all_stage(
+        ds->comm_h, "QSGW task control agreement",
+        [&]
+        {
+            if (local_collective_controls != root_collective_controls)
+                throw LIBRPA_INVALID_ARGUMENT(
+                    "QSGW Hartree feedback mode and cut mode must match across MPI ranks");
+        });
     const auto normalized = resolve_linear_algebra_options(*options);
     auto result = std::make_unique<LibrpaQsgwTask>();
     result->dataset = ds;
