@@ -353,18 +353,21 @@ blocks:
       band channel alongside the SCF grid and requires matching band E/C and
       full band Vxc inputs. Without that metadata file, only the SCF grid is
       computed, including for periodic inputs. Geometry does not select the
-      channel. `qsgw_cut_mode = 1` selects the shifted-reference cut on both
-      the SCF grid and optional band path. The retained empty-state count
-      defaults to 10, and the shift defaults to 2 eV (explicit
-      `qsgw_cut_shift_ha` values are in Hartree). HR export is enabled by default.
+      channel. `qsgw_cut_mode` defaults to `1` (the shifted-reference cut on both
+      the SCF grid and optional band path); set `qsgw_cut_mode = 0` for uncut
+      updates. The retained empty-state count defaults to 10, and the shift
+      defaults to 2 eV (explicit `qsgw_cut_shift_ha` values are in Hartree). HR
+      export is enabled by default.
       Each band-enabled iteration writes `KS_band_spin_S_N.dat`,
       `EXX_band_spin_S_N.dat`, and `QSGW_band_spin_S_N.dat` for plotting;
       figures are not generated automatically. Keep band-channel presence and
       original path inputs unchanged when restarting a checkpoint.
       These experimental parameters apply to `task = qsgw`.
       `qsgw_update_hartree = true` adds the physical density-difference Hartree
-      potential to each update. It defaults to true and requires separate
-      `prefix_coul_hartree` and unwrapped binary-v1 `prefix_lri_coeff_hartree`
+      potential to each update. It defaults to true and reads separate
+      `prefix_coul_hartree` (default `v1_coulomb_hartree_iq_`) and unwrapped
+      binary-v1 `prefix_lri_coeff_hartree` (default `v1_Cs_hartree_data_`, or
+      `v1_Cs_hartree_shrinked_data_` when `use_shrink_abfs = true` and omitted)
       inputs matched to the selected auxiliary basis. Ordinary GW full/cut
       Coulomb matrices and folded coefficients remain unchanged.
       `qsgw_headwing_velocity = current_hr` rebuilds velocity from the current

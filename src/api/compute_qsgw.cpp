@@ -132,7 +132,7 @@ void librpa_init_qsgw_controls(LibrpaQsgwControls* controls)
     *controls = {1,
                  10,
                  10,
-                 0,
+                 1,
                  0.2,
                  2.0 / 27.211386245988,
                  1.0e-4,

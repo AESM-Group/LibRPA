@@ -848,8 +848,8 @@ typedef struct
     int update_hartree;
 } LibrpaQsgwControls;
 
-/** Defaults: min/max=1/10, unoccupied_keep=10, uncut, mixer=none,
- * beta=0.2 (used only for single-k linear mixing), shift=2 eV,
+/** Defaults: min/max=1/10, unoccupied_keep=10, cut_mode=1 (shifted KS diagonal),
+ * mixer=none, beta=0.2 (used only for single-k linear mixing), shift=2 eV,
  * convergence=1e-4 eV, reference velocity, QP/HR outputs on, matrices off,
  * restart=none and checkpoint=qsgw_checkpoint.bin, Hartree updates on.
  * Indices are zero-based. */

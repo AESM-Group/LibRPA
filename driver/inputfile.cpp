@@ -497,10 +497,16 @@ void parse_inputfile_to_params(const std::string &fn)
     }
     _parse_string(driver_params, prefix_lri_coeff);
     _parse_string(driver_params, prefix_lri_coeff_shrink);
-    _parse_string(driver_params, prefix_lri_coeff_hartree);
+    bool explicit_lri_coeff_hartree = false;
+    if (get_last_assigned_value(parser, "prefix_lri_coeff_hartree", stmp))
+    {
+        driver_params.prefix_lri_coeff_hartree = stmp;
+        explicit_lri_coeff_hartree = true;
+    }
     _parse_string(driver_params, prefix_shrink_sinvS);
     _parse_string(driver_params, prefix_coul_full);
-    _parse_string(driver_params, prefix_coul_hartree);
+    if (get_last_assigned_value(parser, "prefix_coul_hartree", stmp))
+        driver_params.prefix_coul_hartree = stmp;
     _parse_string(driver_params, hartree_fn_reference);
     _parse_double(driver_params, hartree_reference_scale);
     _parse_double(driver_params, hartree_check_tolerance);
@@ -890,6 +896,9 @@ void parse_inputfile_to_params(const std::string &fn)
     // Spectral function
     _parse_double(opts, sf_gf_omega_shift);
     _parse_double(opts, sf_sigc_omega_shift);
+
+    if (!explicit_lri_coeff_hartree && opts.use_shrink_abfs == LIBRPA_SWITCH_ON)
+        driver_params.prefix_lri_coeff_hartree = "v1_Cs_hartree_shrinked_data_";
 
     validate_input_parameters();
 }

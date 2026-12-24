@@ -209,8 +209,8 @@ its explicit `nao` projection includes all four spinor blocks.
 
 ## Hamiltonian cut
 
-`qsgw_cut_mode` accepts `0` (uncut, the default) and `1` (shifted DFT
-reference diagonal, formerly mode 2). The former unshifted cut is removed;
+`qsgw_cut_mode` accepts `1` (shifted DFT reference diagonal, the default;
+formerly mode 2) and `0` (uncut). The former unshifted cut is removed;
 the old numeric value `2` is rejected. For mode 1, the fixed-reference matrix retains the leading block whose size
 is the current occupied-state count plus `qsgw_unoccupied_keep`
 (default 10), bounded by the complete state dimension. Every other diagonal
@@ -221,10 +221,10 @@ reference basis remain complete.
 The selected cut applies when assembling the SCF-grid update and again after
 mixing; an optional band-path update uses the same rule. The HR exporter
 serializes this actual post-cut operator immediately before diagonalization.
-To select the shifted-cut HR requested for topology, use:
+Set `qsgw_cut_mode = 0` explicitly to disable the cut:
 
 ```ini
-qsgw_cut_mode = 1
+qsgw_cut_mode = 0
 ```
 
 HR export is enabled by default. The omitted keep and shift defaults are
