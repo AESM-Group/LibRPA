@@ -1,0 +1,33 @@
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath}
+\definecolor{ink}{HTML}{20384C}
+\definecolor{orbital}{HTML}{005F94}
+\definecolor{auxiliary}{HTML}{A73F0E}
+\begin{document}
+\begin{tikzpicture}[text=ink,font=\large,
+  vertex/.style={circle,draw=ink,fill=white,line width=.9pt,
+                 minimum size=1.12cm,inner sep=1pt},
+  orbital/.style={draw=orbital,line width=1.4pt},
+  auxiliary/.style={draw=auxiliary,line width=1.4pt,dash pattern=on 5pt off 2pt},
+  label/.style={fill=white,inner sep=2.5pt}]
+  \draw[orbital] (-3.05,0) -- (3.05,0);
+  \node[left,orbital!100] at (-3.05,0) {$a$};
+  \node[right,orbital!100] at (3.05,0) {$d$};
+  \draw[auxiliary] (-1.83,0) -- (-1.83,.82) -- (1.83,.82) -- (1.83,0);
+  \node[label,text=auxiliary] at (0,.82) {$V_{\mu\nu}$};
+  \node[label,text=orbital] at (0,0) {$D^{bc}$};
+  \node[vertex] at (-1.83,0) {$C^\mu_{ab}$};
+  \node[vertex] at (1.83,0) {$C^\nu_{cd}$};
+  \begin{scope}[xshift=7.64cm]
+    \draw[auxiliary] (-3.05,0) -- (-1.83,0) (1.83,0) -- (3.05,0);
+    \node[left,text=auxiliary] at (-3.05,0) {$\mu$};
+    \node[right,text=auxiliary] at (3.05,0) {$\nu$};
+    \draw[orbital] (-1.83,-.82) rectangle (1.83,.82);
+    \node[label,text=orbital] at (0,.82) {$G^0_{ac}(\tau)$};
+    \node[label,text=orbital] at (0,-.82) {$G^0_{db}(-\tau)$};
+    \node[vertex] at (-1.83,0) {$C^\mu_{ab}$};
+    \node[vertex] at (1.83,0) {$C^\nu_{cd}$};
+  \end{scope}
+  \draw[ink!20] (current bounding box.north) -- (current bounding box.south);
+\end{tikzpicture}
+\end{document}
