@@ -118,6 +118,7 @@ def main():
     parser.add_argument("--case", choices=("aims-rotate", "native-current"), required=True)
     parser.add_argument("--dataset", type=Path)
     parser.add_argument("--ranks", type=int, default=2)
+    parser.add_argument("--option", choices=("3", "53"), default="3")
     parser.add_argument("--mpiexec", default="mpirun")
     args = parser.parse_args()
     if args.case == "native-current" and args.dataset is None:
@@ -136,7 +137,7 @@ def main():
         dataset = args.dataset.resolve()
         template = source / "manual/Si_k444_live_headwing/librpa.in"
         controls = {"qsgw_headwing_velocity": "current_hr"}
-    controls.update(option_dielect_func="3", replace_w_head="true",
+    controls.update(option_dielect_func=args.option, replace_w_head="true",
                     qsgw_write_iteration_matrices="true",
                     qsgw_convergence_tolerance_ev="1e-15")
     continuous, initial, resumed, repeated = (
@@ -148,7 +149,7 @@ def main():
             settings["qsgw_restart_file"] = str(initial / "librpa.d/qsgw_checkpoint.bin")
         stage_input(template, dataset, directory, settings)
         run(args.binary.resolve(), args.mpiexec, args.ranks, directory)
-    report = {"case": args.case}
+    report = {"case": args.case, "option": args.option}
     # Compare continuations of the identical checkpoint before the independent
     # continuous trajectory, so map variability is not mistaken for data loss.
     comparisons = (

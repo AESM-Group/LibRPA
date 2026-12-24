@@ -1,3 +1,4 @@
+#include "../../utils/gw_options.h"
 #include "task.h"
 
 #include <algorithm>
@@ -454,8 +455,7 @@ void Task::set_input(TaskInput input)
     input_set_ = false;
     input_ = std::move(input);
     const bool current_hr =
-        enabled(options_.replace_w_head) &&
-        (options_.option_dielect_func == 3 || options_.option_dielect_func == 4) &&
+        gw_optics(options_).head &&
         controls_.qsgw_headwing_velocity == "current_hr";
     collective_all_stage(
         dataset_->comm_h, "QSGW native operator requirements",
@@ -592,12 +592,9 @@ void Task::prepare()
 {
     if (prepared_) return;
     const auto& opts = options_;
-    const bool update_head = enabled(opts.replace_w_head) &&
-                             (opts.option_dielect_func == 3 || opts.option_dielect_func == 4);
-    if (enabled(opts.replace_w_head) && !update_head)
-    {
-        throw LIBRPA_RUNTIME_ERROR("QSGW analytic head/wing requires option_dielect_func = 3 or 4");
-    }
+    if (const char* error = qsgw_optics_error(opts, controls_.qsgw_headwing_velocity))
+        throw LIBRPA_RUNTIME_ERROR(error);
+    const bool update_head = gw_optics(opts).head;
     if (enabled(opts.use_kpara_scf_eigvec))
     {
         throw LIBRPA_RUNTIME_ERROR(
@@ -735,9 +732,9 @@ void Task::run()
     const auto& dataset = dataset_;
     const auto& opts = options_;
     const bool compute_band = dataset->mf_band.get_n_kpoints() > 0;
-    const bool update_head = enabled(opts.replace_w_head) &&
-                             (opts.option_dielect_func == 3 || opts.option_dielect_func == 4);
-    const bool update_wing = update_head && opts.option_dielect_func == 3;
+    const auto optical = gw_optics(opts);
+    const bool update_head = optical.head;
+    const bool update_wing = optical.wing;
     const auto emit = [&](OutputKind kind, const std::string& text, int iteration, int spin)
     { output_text(kind, text, iteration, spin); };
     profiler.start("qsgw", "QSGW fixed-basis self-consistent calculation");

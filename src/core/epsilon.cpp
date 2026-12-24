@@ -1,3 +1,4 @@
+#include "../utils/gw_options.h"
 #include "epsilon.h"
 #include <math.h>
 #include <omp.h>
@@ -2370,8 +2371,8 @@ WcFreqQResult compute_Wc_freq_q_impl(
                                                 chi0.pbc);
     const bool distributed_symmetry_chi0 = restore_chi0 && comm_h.nprocs > 1;
     const bool has_head_data = !epsmac_LF_imagfreq.empty();
-    const bool use_full_headwing = has_head_data &&
-        (option_dielect_func == 3 || option_dielect_func == 53);
+    const auto optical = librpa_int::gw_optics(option_dielect_func);
+    const bool use_full_headwing = has_head_data && optical.wing;
     const auto gamma_q = std::find_if(qpts.begin(), qpts.end(),
                                      [](const auto &q) { return is_gamma_point(q); });
     const bool gamma_only = qpts.size() == 1 && gamma_q != qpts.end() &&
@@ -2746,7 +2747,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
         // Extract from V before power_hemat overwrites it with sqrt(V).
         std::vector<double> gamma_s_head;
         if ((!use_real_gamma && gamma_head_only && option_dielect_func == 5) ||
-            (gamma_full_headwing && option_dielect_func == 53))
+            (gamma_full_headwing && optical.s_projection))
             gamma_s_head = compute_gamma_s_head_vector(
                 chi0.atbasis_abf, coul_block, &desc_nabf_nabf_opt);
         if (debug_output) ofs_myid << get_timestamp() << " Start power hemat couleps\n";
@@ -2870,7 +2871,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
             desc_head_direction.set_ddla_handle(desc_nabf_nabf_opt.ddla_handle());
 #endif
             head_direction = init_local_mat<complex<double>>(desc_head_direction, MAJOR::COL);
-            if (option_dielect_func == 53)
+            if (optical.s_projection)
             {
                 if (n_nonsingular == 0)
                     throw LIBRPA_RUNTIME_ERROR("Gamma s-head/wing correction requires retained Coulomb modes");

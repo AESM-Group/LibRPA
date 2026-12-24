@@ -256,21 +256,23 @@ storage-shape checks apply to every live state. Retaining the historical scalar
 route does not establish the numerical accuracy of its symmetry approximation.
 
 
-The native-velocity preset moved from 5 to **6**. Use 6 for native QSGW
-feedback. Value 5 follows upstream's input-dielectric s-subspace head
-correction for G0W0; it is not an alias for native-velocity feedback.
-The preset renumbering does not change the head/wing equations or feedback.
+Set `replace_w_head = true` and choose the numerical prescription independently
+of the velocity source. The retired option 6 preset is rejected. Use
+`option_dielect_func = 3` with `qsgw_headwing_velocity = current_hr` for its former
+behavior. Option 5 uses external dielectric data and cannot update the live state.
 
-The standalone `qsgw` driver accepts `qsgw_headwing_velocity = current_hr`
-to recompute velocity internally from the complete current Hamiltonian and
-then apply the existing analytic head/wing prescription at every iteration.
-It requires `replace_w_head = true`. The native mode remains experimental.
+| Option | Analytic correction | Allowed velocity source |
+| --- | --- | --- |
+| 3 | Head and wings | `current_hr`, `rotate_reference` |
+| 4 | Head only | All three sources below |
+| 53 | Head and wings along the projected s-subspace direction | `current_hr`, `rotate_reference` |
 
-Existing option 3 provides both analytic head and wing, and option 4 provides
-head only, with `replace_w_head = true`. The shared Wc implementation consumes
-analytic wings for option 3 automatically. Option 4 retains its head-only routes.
-These options retain their explicit
-`qsgw_headwing_velocity` selection:
+Option 53 requires three-dimensional screening and the ScaLAPACK Wc path.
+The auxiliary shell metadata must describe the active basis. The s-only bare
+Coulomb block must be real symmetric with a positive leading mode that retains
+a nonzero projection after filtering. Changing the option requires a fresh run.
+The velocity and wing are refreshed once per outer GW update. The native mode
+remains experimental.
 
 | Value | Velocity used by each entering update |
 | --- | --- |

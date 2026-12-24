@@ -800,18 +800,9 @@ void read_headwing_input(const string &dir_path, bool need_wing,
                       << mf.get_n_kpoints() << " k-points" << std::endl;
     }
     if (!restore_mf.active) pds->p_headwing->normalize_ibz_star_weighted_occupations();
-    pds->p_headwing->init(driver::opts.sqrt_coulomb_threshold, pds->vq);
-    pds->p_headwing->cal_head();
+    evaluate_headwing(*pds, *pds->p_headwing, driver::opts, need_wing);
     pds->epsmacs_imagfreq = pds->p_headwing->get_head_vec();
     pds->omegas_imagfreq = freqs;
-    pds->p_headwing->test_head();
-    if (need_wing)
-    {
-        const auto &headwing_cs =
-            driver::get_bool(driver::opts.use_shrink_abfs) ? pds->cs_data_shrink : pds->cs_data;
-        pds->p_headwing->cal_wing(headwing_cs, driver::opts.sqrt_coulomb_threshold, pds->vq);
-        pds->p_headwing->test_wing();
-    }
 }
 
 void read_dielec_func(const string &file_path, std::vector<double> &omegas,
