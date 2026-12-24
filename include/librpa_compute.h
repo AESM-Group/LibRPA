@@ -40,7 +40,8 @@ void librpa_get_imaginary_frequency_grids(LibrpaHandler *h, const LibrpaOptions 
  * inputs must share this orientation. Atom-position phase must be zero.
  * Requires official LibRI Hartree support and complete directed coefficients
  * loaded with LIBRPA_ROUTING_LIBRI, with unique MPI ownership of each Cs block.
- * Strict 2D is not yet supported.
+ * Supported for 3D bulk and strict-2D supercells (use_2d_dielectric=ON) when supplying
+ * the bare 3D periodic supercell q=0 (G=0 omitted) metric matching periodic DFT Hartree.
  *
  * @param h Handler.
  * @param p_opts Options; use_shrink_abfs selects both RI and auxiliary metric basis.

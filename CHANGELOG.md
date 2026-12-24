@@ -28,6 +28,11 @@
 
 ### Added
 
+- Allowed standalone periodic Hartree (`librpa_compute_hartree_ao`) and QSGW
+  Hartree feedback (`qsgw_update_hartree = true`) with `use_2d_dielectric = true`
+  when supplying a bare 3D periodic supercell `q = 0` (`G = 0` omitted) metric
+  matching periodic DFT Hartree (applicable to neutral, zero-dipole symmetric
+  2D slabs).
 - Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
   bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
   basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,

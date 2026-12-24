@@ -6,9 +6,11 @@
 #include <vector>
 
 #include "../api/hartree_input.h"
+#include "../api/instance_manager.h"
 #include "../core/hartree.h"
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
+#include "librpa_compute.h"
 
 using namespace librpa_int;
 
@@ -352,6 +354,97 @@ void check_even_mesh(const MpiCommHandler& comm)
     }
 }
 
+void check_strict_2d_hartree_api(const MpiCommHandler& comm)
+{
+    Fixture fixture(0.0);
+    LibrpaHandler* handler = librpa_create_handler(comm.comm);
+    try
+    {
+        auto ds = api::get_dataset_instance(handler);
+        ds->basis_wfc = fixture.ao;
+        ds->basis_aux = fixture.aux;
+        ds->pbc = fixture.pbc;
+        ds->basis_convention.bloch_ratom = 0;
+        ds->atoms.set(std::vector<int>{0, 1},
+                      std::vector<coord_t>{{0.0, 0.0, 0.0}, {0.25, 0.0, 0.0}});
+        ds->mf.set(1, nk, nao, nao, 1);
+        ds->mf.get_efermi() = 0.0;
+        for (int k = 0; k != nk; ++k)
+        {
+            for (int b = 0; b != nao; ++b)
+            {
+                ds->mf.get_eigenvals()[0](k, b) = b == 0 ? -0.5 : 0.5 + 0.1 * b;
+                ds->mf.get_weight()[0](k, b) = b == 0 ? 2.0 / nk : 0.0;
+            }
+            ComplexMatrix wfc(nao, nao);
+            for (int b = 0; b != nao; ++b)
+                for (int a = 0; a != nao; ++a)
+                    wfc(b, a) = std::polar(1.0 / std::sqrt(double(nao)),
+                                           0.37 * (a + 1) * (b + 1) + 0.21 * k);
+            ds->mf.get_eigenvectors()[0][0][k] = std::move(wfc);
+        }
+        ds->cs_data = fixture.distributed_cs(comm);
+        ds->cs_data.use_libri = true;
+        if (comm.is_root())
+        {
+            for (int i = 0; i != 2; ++i)
+                for (int j = i; j != 2; ++j)
+                {
+                    const int ni = static_cast<int>(fixture.aux.get_atom_nb(i));
+                    const int nj = static_cast<int>(fixture.aux.get_atom_nb(j));
+                    auto block = std::make_shared<ComplexMatrix>(ni, nj);
+                    for (int r = 0; r != ni; ++r)
+                        for (int c = 0; c != nj; ++c)
+                            (*block)(r, c) = fixture.metric(fixture.aux.get_global_index(i, r),
+                                                            fixture.aux.get_global_index(j, c));
+                    ds->vq[i][j][fixture.pbc.klist[0]] = std::move(block);
+                }
+        }
+        LibrpaOptions opts;
+        librpa_init_options(&opts);
+        opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+        opts.use_shrink_abfs = LIBRPA_SWITCH_OFF;
+        opts.use_2d_dielectric = LIBRPA_SWITCH_OFF;
+        const std::vector<int> kpts = {0, 1, 2};
+        std::vector<double> re_3d(nk * nao * nao, 0.0), im_3d(nk * nao * nao, 0.0);
+        std::vector<double> re_2d(nk * nao * nao, 0.0), im_2d(nk * nao * nao, 0.0);
+        librpa_compute_hartree_ao(handler, &opts, nk, kpts.data(), nao, re_3d.data(), im_3d.data());
+        opts.use_2d_dielectric = LIBRPA_SWITCH_ON;
+        librpa_compute_hartree_ao(handler, &opts, nk, kpts.data(), nao, re_2d.data(), im_2d.data());
+        double diff = 0.0, norm = 0.0;
+        for (std::size_t idx = 0; idx != re_3d.size(); ++idx)
+        {
+            const cplxdb v3(re_3d[idx], im_3d[idx]), v2(re_2d[idx], im_2d[idx]);
+            diff = std::max(diff, std::abs(v2 - v3));
+            norm = std::max(norm, std::abs(v3));
+        }
+        require(norm > 1e-6, "2D Hartree API control produced an accidentally zero operator");
+        require(diff < 1e-14, "2D Hartree API differed from 3D bare supercell Hartree");
+
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.update_hartree = 1;
+        opts.replace_w_head = LIBRPA_SWITCH_OFF;
+        LibrpaQsgwTask* task = librpa_create_qsgw_task(handler, &opts, &controls);
+        try
+        {
+            librpa_prepare_qsgw_task(task);
+        }
+        catch (...)
+        {
+            librpa_delete_qsgw_task(task);
+            throw;
+        }
+        librpa_delete_qsgw_task(task);
+    }
+    catch (...)
+    {
+        librpa_destroy_handler(handler);
+        throw;
+    }
+    librpa_destroy_handler(handler);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -365,6 +458,7 @@ int main(int argc, char** argv)
     {
         const auto& comm = global::mpi_comm_global_h;
         check_even_mesh(comm);
+        check_strict_2d_hartree_api(comm);
         double error = 0.0;
         for (double shift : {0.0, 1.0 / 6.0})
         {

@@ -667,9 +667,6 @@ void Task::prepare()
             dataset->comm_h, "QSGW Hartree geometry and Fourier convention",
             [&]
             {
-                if (enabled(opts.use_2d_dielectric))
-                    throw LIBRPA_INVALID_ARGUMENT(
-                        "QSGW Hartree requires a bare three-dimensional Coulomb metric");
                 if (dataset->basis_convention.bloch_ratom != 0)
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree requires the native RI translation convention and "

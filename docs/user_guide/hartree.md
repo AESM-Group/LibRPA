@@ -76,9 +76,13 @@ a generic Coulomb filename does not establish it.
 The ordinary EXX `prefix_coul_full` and `prefix_coul_cut` inputs are not used
 as Hartree fallbacks. A truncated, erfc-screened, optical-head-replaced or
 other modified metric must not be substituted for the required bare metric.
-The first implementation requires a complete Gamma-centered BZ mean-field grid, the supported
-three-dimensional periodic geometry, and no atomic-position Bloch phase
-(`bloch_ratom=0`). The producer's remaining Bloch convention must match the
+The first implementation requires a complete Gamma-centered BZ mean-field grid, a
+periodic geometry (either 3D bulk or a 2D supercell with `use_2d_dielectric = true`),
+and no atomic-position Bloch phase (`bloch_ratom=0`). For `use_2d_dielectric = true`,
+supply the bare 3D periodic supercell `q=0` (`G=0` omitted) metric matching periodic
+DFT Hartree; for neutral, zero-dipole symmetric 2D slabs this agrees with
+open-boundary 2D Hartree up to a constant potential shift (polar slabs with a net
+out-of-plane dipole remain outside this scope). The producer's remaining Bloch convention must match the
 computation API and native comparison; these restrictions are not a claim of
 support for arbitrary basis gauges. Only `parallel_routing=libri` is supported.
 `parallel_routing=auto` selects `libri` before any data input. Explicit `rtau`
@@ -144,7 +148,9 @@ Use `v1_Cs_hartree_data_` for the full, unshrunk auxiliary basis. The raw-C
 prefix must match the auxiliary basis selected by `use_shrink_abfs`;
 the coefficients are folded consistently onto the integration mesh. Band paths
 use the resulting AO operator with the EXX BvK interpolation convention. The supported public
-route uses LibRI, bare 3D Coulomb, a complete unshifted Gamma-containing mesh,
+route uses LibRI, a bare 3D periodic supercell `q=0` (`G=0` omitted) Coulomb
+metric (supported for both 3D bulk and `use_2d_dielectric = true` neutral zero-dipole
+symmetric 2D slabs), a complete unshifted Gamma-containing mesh,
 and `bloch_ratom=0`. Disabled behavior retains its previous requirements.
 
 `qsgw_hartree.csv` reports the entering and post-update density differences,
