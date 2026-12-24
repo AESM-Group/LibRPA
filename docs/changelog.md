@@ -5,4 +5,5 @@ myst:
 ---
 
 ```{include} ../CHANGELOG.md
+:relative-docs: docs/
 ```

@@ -1,0 +1,40 @@
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,helvet,pgfplots}
+\pgfplotsset{compat=1.18}
+\definecolor{ink}{HTML}{263748}
+\definecolor{curve}{HTML}{005F94}
+\definecolor{tangent}{HTML}{B64814}
+\begin{document}
+\begin{tikzpicture}[text=ink,font=\sffamily\large]
+\begin{axis}[
+  width=14.2cm,height=7cm,scale only axis,
+  xmin=-.15,xmax=1.1,ymin=-.1,ymax=1.25,
+  xtick={0,.25,.5,.75,1},ytick={0,.25,.5,.75,1,1.25},
+  tick align=inside,tick pos=both,axis line style={ink},
+  tick label style={font=\small},tick style={ink},
+  xlabel={Energy shift $x=(E-\epsilon)/\Lambda$},
+  ylabel={Energy in units of $\Lambda$},
+  domain=-.15:1.1,samples=151]
+  \pgfmathsetmacro{\rootqp}{(sqrt(5)-1)/2}
+  \draw[ink!28] (axis cs:-.15,0) -- (axis cs:1.1,0);
+  \draw[ink!28] (axis cs:0,-.1) -- (axis cs:0,1.25);
+  \addplot[ink,line width=1.1pt] {x};
+  \addplot[tangent,dashed,line width=1.45pt,domain=-.12:1.05] {1-x};
+  \addplot[curve,line width=1.7pt] {1/(1+x)};
+  \draw[curve,densely dotted,line width=1pt] (axis cs:\rootqp,-.1) -- (axis cs:\rootqp,\rootqp);
+  \draw[tangent,densely dotted,line width=1pt] (axis cs:.5,-.1) -- (axis cs:.5,.5);
+  \node[anchor=south west,curve] at (axis cs:.18,.88) {$\Delta\Sigma(E)/\Lambda$};
+  \node[anchor=south east,ink] at (axis cs:.99,1.00) {$y=x$};
+  \node[anchor=south west,tangent] at (axis cs:.83,.17) {$1-x$};
+  \fill[ink] (axis cs:0,1) circle (2.1pt);
+  \node[anchor=south west,font=\sffamily\small] at (axis cs:.005,1.015) {Mean-field energy};
+  \draw[ink!80,thin] (axis cs:.5,.5) -- (axis cs:.39,.50) -- (axis cs:.35,.55);
+  \node[anchor=east,text=tangent] at (axis cs:.35,.55) {Linearized};
+  \draw[ink!80,thin] (axis cs:\rootqp,\rootqp) -- (axis cs:.735,.70) -- (axis cs:.775,.70);
+  \node[anchor=west,text=curve] at (axis cs:.775,.70) {Nonlinear};
+  \filldraw[tangent,draw=white,line width=.6pt]
+    ([shift={(-3.1pt,-3.1pt)}]axis cs:.5,.5) rectangle ([shift={(3.1pt,3.1pt)}]axis cs:.5,.5);
+  \filldraw[curve,draw=white,line width=.6pt] (axis cs:\rootqp,\rootqp) circle (3.4pt);
+\end{axis}
+\end{tikzpicture}
+\end{document}

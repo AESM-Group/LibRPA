@@ -130,7 +130,7 @@
 - Synchronized dependency versions in the license list with the manifest.
 - Made the managed LibDDLA CPU build portable to macOS: optional BLAS thread
   controls remain optional at link time, and unsupported per-thread resource
-  counters use explicitly labeled process counters. Added a macOS CPU build check.
+  counters use explicitly labeled process counters.
 - Rejected failed Gamma RPA block LU factorizations before reading incomplete
   factors in Release builds, with collective status checks and GPU cleanup.
 - Trimmed and validated backend input names so inline comments and trailing

@@ -40,3 +40,13 @@ This will download the required style sheet and run the toolchain.
 The generated (HTML) documentation is under `_build/html` directory.
 You can preview the documentation by opening `_build/html/index.html` using any
 web browser.
+
+To preview edits to the Sphinx sources with automatic reloading, run
+```shell
+make watch
+```
+This starts [sphinx-autobuild](https://github.com/sphinx-doc/sphinx-autobuild).
+Run `make html` first to generate the API pages. After changing the
+runtime parameter YAML or the option headers, run `make -B runtime_parameters`
+in `docs/` to refresh the parameter page. To refresh the generated API pages,
+stop the watcher, run `make html` and restart `make watch`.
