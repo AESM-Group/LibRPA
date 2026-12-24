@@ -136,7 +136,7 @@ threading layer. `mkl_sequential` disables threading. If you see only
 
 Use compatible LibDDLA headers and libraries, and LibRI headers with the
 public DDLA adapter and staged GPU symmetry callbacks. See
-[third-party maintenance](../develop/thirdparty.md#backend-dependency-compatibility)
+{ref}`third-party maintenance <backend-dependency-compatibility>`
 for dependency compatibility, exact revisions and managed patch status.
 GPU communication defaults to CCL in the managed build; host-staged MPI is
 available through LibDDLA's runtime communication policy, without a build option.

@@ -5,7 +5,7 @@ constructs self-energies in the immutable initial KS basis and updates the
 eigenvalues and wavefunctions each iteration.
 Its selected Mode B staticization evaluates the fixed-reference diagonal
 entries at the current state energies and the off-diagonal entries at the
-current Fermi energy; see the source-only note `docs/theory/qsgw/staticization.md`.
+current Fermi energy. See [the static correlation potential](../theory/qsgw/staticization.md).
 This fixed-reference prescription is retained throughout iteration and restart.
 It is distinct from applying Mode B in the current eigenbasis and rotating the
 result back, even with exact analytic continuation.

@@ -622,7 +622,7 @@ The installation must provide a compatible LibDDLA CMake package in
 Missing or incompatible package metadata causes an error. Installed libraries
 are not checked against the manifest's source-tree hash. The installation
 must match the selected backend, compiler and MPI environment.
-See [dependency compatibility](../develop/thirdparty.md#backend-dependency-compatibility)
+See {ref}`dependency compatibility <backend-dependency-compatibility>`
 for the required public APIs and platform fixes; a version string alone is
 insufficient.
 
