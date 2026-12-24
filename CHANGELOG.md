@@ -112,6 +112,14 @@
   reference (for example, zeroing the 2.01986815 Ha initial residual on the 24-band
   `qsgw_aims_mole_H2O_libri` reference at `qsgw_unoccupied_keep = 2147483647`).
 
+- Fixed Wc cleanup in spinor GW. After both time signs and all spinor
+  channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
+  received Wc.
+
+- GW now rejects duplicate or nonfinite time and frequency nodes before
+  building the response. This prevents invalid buffer reuse and lets a
+  caller retry with corrected options on the same handler.
+
 - Fixed Gamma screening of Hermitian complex Coulomb matrices and complex
   macroscopic head values in the internal Wc interface. Before this fix,
   the Gamma square roots dropped imaginary Coulomb entries, and Cholesky
@@ -130,7 +138,7 @@
 - Synchronized dependency versions in the license list with the manifest.
 - Made the managed LibDDLA CPU build portable to macOS: optional BLAS thread
   controls remain optional at link time, and unsupported per-thread resource
-  counters use explicitly labeled process counters. Added a macOS CPU build check.
+  counters use explicitly labeled process counters.
 - Rejected failed Gamma RPA block LU factorizations before reading incomplete
   factors in Release builds, with collective status checks and GPU cleanup.
 - Trimmed and validated backend input names so inline comments and trailing

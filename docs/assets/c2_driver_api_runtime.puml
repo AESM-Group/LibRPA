@@ -1,5 +1,5 @@
 @startuml
-!ENABLE_ALL_PLANT_ELEMENTS = 1
+!$ENABLE_ALL_PLANT_ELEMENTS = 1
 !theme C4_blue_new from <C4/themes>
 !include <C4/C4_Container>
 

@@ -1,0 +1,12 @@
+{% include "!sections/sidebar-primary.html" %}
+{# Restore the theme's saved position before deferred scripts finish loading. #}
+<script>
+  try {
+    const saved = sessionStorage.getItem("sidebar-scroll-top");
+    if (saved !== null) {
+      document.getElementById("pst-primary-sidebar").scrollTop = Number(saved);
+    }
+  } catch (error) {
+    // Access to session storage may be disabled.
+  }
+</script>

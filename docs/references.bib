@@ -1,7 +1,9 @@
 % References used by the LibRPA project and documentation.
+% Keys use the first author's surname, given-name initials and two-digit year
+% (BlumV09). Append the journal abbreviation (JCTC, PRL, etc.) only for duplicates.
 
-% start: ShiR2024PRB
-@article{ShiR2024PRB,
+% start: ShiR24
+@article{ShiR24,
   title = {Subquadratic-scaling real-space random phase approximation correlation energy calculations for periodic systems with numerical atomic orbitals},
   author = {Shi, Rong and Lin, Peize and Zhang, Min-Ye and He, Lixin and Ren, Xinguo},
   date = {2024-01-02},
@@ -12,10 +14,10 @@
   pages = {035103},
   doi = {10.1103/PhysRevB.109.035103},
 }
-% end: ShiR2024PRB
+% end: ShiR24
 
-% start: ShiR2025CPC
-@article{ShiR2025CPC,
+% start: ShiR25
+@article{ShiR25,
   title = {{{LibRPA}}: {{A}} software package for low-scaling first-principles calculations of random phase approximation electron correlation energy based on numerical atomic orbitals},
   author = {Shi, Rong and Zhang, Min-Ye and Lin, Peize and He, Lixin and Ren, Xinguo},
   date = {2025-04-01},
@@ -25,10 +27,10 @@
   pages = {109496},
   doi = {10.1016/j.cpc.2024.109496},
 }
-% end: ShiR2025CPC
+% end: ShiR25
 
-% start: ZhangMY26LibRPA
-@article{ZhangMY26LibRPA,
+% start: ZhangMY26
+@article{ZhangMY26,
   title = {Low-scaling {{GW}} calculations of quasi-particle energies for extended systems within the numerical atomic orbital framework},
   author = {Zhang, Min-Ye and Lin, Peize and Shi, Rong and Ren, Xinguo},
   date = {2026-05-20},
@@ -39,7 +41,7 @@
   pages = {5770--5788},
   doi = {10.1021/acs.jctc.6c00618},
 }
-% end: ZhangMY26LibRPA
+% end: ZhangMY26
 
 % start: JiaB26
 @article{JiaB26,
@@ -68,3 +70,430 @@
   doi = {10.1103/47j8-8kll},
 }
 % end: GongH26
+
+% Theory and numerical methods
+
+@book{SzaboA96,
+  author = {Szabo, Attila and Ostlund, Neil S.},
+  title = {Modern Quantum Chemistry: Introduction to Advanced Electronic Structure Theory},
+  publisher = {Dover Publications},
+  address = {Mineola, NY},
+  year = 1996,
+  isbn = {978-0-486-69186-2},
+}
+
+@article{BlumV09,
+  author = {Blum, Volker and Gehrke, Ralf and Hanke, Felix and Havu, Paula and Havu, Ville and Ren, Xinguo and Reuter, Karsten and Scheffler, Matthias},
+  title = {Ab initio molecular simulations with numeric atom-centered orbitals},
+  journal = {Comput. Phys. Commun.},
+  year = 2009,
+  volume = {180},
+  pages = {2175--2196},
+  doi = {10.1016/j.cpc.2009.06.022},
+}
+
+@article{ChenM10,
+  author = {Chen, Mohan and Guo, G.-C. and He, Lixin},
+  title = {Systematically improvable optimized atomic basis sets for ab initio calculations},
+  journal = {J. Phys.: Condens. Matter},
+  year = 2010,
+  volume = {22},
+  number = {44},
+  pages = {445501},
+  doi = {10.1088/0953-8984/22/44/445501},
+}
+
+@article{RenX12,
+  author = {Ren, Xinguo and Rinke, Patrick and Blum, Volker and Wieferink, Jürgen and Tkatchenko, Alexandre and Sanfilippo, Andrea and Reuter, Karsten and Scheffler, Matthias},
+  title = {Resolution-of-identity approach to {Hartree--Fock}, hybrid density functionals, {RPA}, {MP2} and {GW} with numeric atom-centered orbital basis functions},
+  journal = {New J. Phys.},
+  year = 2012,
+  volume = {14},
+  pages = {053020},
+  doi = {10.1088/1367-2630/14/5/053020},
+}
+
+@article{RenX12JMS,
+  author = {Ren, Xinguo and Rinke, Patrick and Joas, Christian and Scheffler, Matthias},
+  title = {Random-phase approximation and its applications in computational chemistry and materials science},
+  journal = {J. Mater. Sci.},
+  year = {2012},
+  volume = {47},
+  pages = {7447--7471},
+  doi = {10.1007/s10853-012-6570-4},
+}
+
+@article{IhrigAC15,
+  author = {Ihrig, Arvid Conrad and Wieferink, Jürgen and Zhang, Igor Ying and Ropo, Matti and Ren, Xinguo and Rinke, Patrick and Scheffler, Matthias and Blum, Volker},
+  title = {Accurate localized resolution of identity approach for linear-scaling hybrid density functionals and for many-body perturbation theory},
+  journal = {New J. Phys.},
+  year = 2015,
+  volume = {17},
+  pages = {093020},
+  doi = {10.1088/1367-2630/17/9/093020},
+}
+
+@article{RenX21,
+  author = {Ren, Xinguo and Merz, Florian and Jiang, Hong and Yao, Yi and Rampp, Markus and Lederer, Hermann and Blum, Volker and Scheffler, Matthias},
+  title = {All-electron periodic {$G_0W_0$} implementation with numerical atomic orbital basis functions: Algorithm and benchmarks},
+  journal = {Phys. Rev. Mater.},
+  year = 2021,
+  volume = {5},
+  number = {1},
+  pages = {013807},
+  doi = {10.1103/PhysRevMaterials.5.013807},
+}
+
+@article{LevchenkoSV15,
+  author = {Levchenko, Sergey V. and Ren, Xinguo and Wieferink, Jürgen and Johanni, Rainer and Rinke, Patrick and Blum, Volker and Scheffler, Matthias},
+  title = {Hybrid functionals for large periodic systems in an all-electron, numeric atom-centered basis framework},
+  journal = {Comput. Phys. Commun.},
+  year = 2015,
+  volume = {192},
+  pages = {60--69},
+  doi = {10.1016/j.cpc.2015.02.021},
+}
+
+@article{LinP21,
+  author = {Lin, Peize and Ren, Xinguo and He, Lixin},
+  title = {Efficient hybrid density functional calculations for large periodic systems using numerical atomic orbitals},
+  journal = {J. Chem. Theory Comput.},
+  year = 2021,
+  volume = {17},
+  pages = {222--239},
+  doi = {10.1021/acs.jctc.0c00960},
+}
+
+@article{KokottS24,
+  author = {Kokott, Sebastian and Merz, Florian and Yao, Yi and Carbogno, Christian and Rossi, Mariana and Havu, Ville and Rampp, Markus and Scheffler, Matthias and Blum, Volker},
+  title = {Efficient all-electron hybrid density functionals for atomistic simulations beyond 10 000 atoms},
+  journal = {J. Chem. Phys.},
+  year = 2024,
+  volume = {161},
+  number = {2},
+  pages = {024112},
+  doi = {10.1063/5.0208103},
+}
+
+@book{DresselhausMS08,
+  author = {Dresselhaus, M. S. and Dresselhaus, G. and Jorio, A.},
+  title = {Group Theory: Application to the Physics of Condensed Matter},
+  publisher = {Springer},
+  address = {Berlin, Heidelberg},
+  year = 2008,
+  isbn = {978-3-540-32897-1},
+  doi = {10.1007/978-3-540-32899-5},
+}
+
+@book{RoseME57,
+  author = {Rose, Morris Edgar},
+  title = {Elementary Theory of Angular Momentum},
+  publisher = {Wiley},
+  address = {New York},
+  year = 1957,
+}
+
+@article{BlancoMA97,
+  author = {Blanco, Miguel A. and Flórez, M. and Bermejo, M.},
+  title = {Evaluation of the rotation matrices in the basis of real spherical harmonics},
+  journal = {J. Mol. Struct. THEOCHEM},
+  year = 1997,
+  volume = {419},
+  number = {1--3},
+  pages = {19--27},
+  doi = {10.1016/S0166-1280(97)00185-1},
+}
+
+@article{LitvinDB74,
+  author = {Litvin, D. B. and Opechowski, W.},
+  title = {Spin groups},
+  journal = {Physica},
+  year = 1974,
+  volume = {76},
+  number = {3},
+  pages = {538--554},
+  doi = {10.1016/0031-8914(74)90157-8},
+}
+
+@article{CaoY25,
+  author = {Cao, Yu and Zhang, Min-Ye and Lin, Peize and Chen, Mohan and Ren, Xinguo},
+  title = {Applying space-group symmetry to speed up hybrid-functional calculations within the framework of numerical atomic orbitals},
+  journal = {J. Chem. Theory Comput.},
+  year = 2025,
+  volume = {21},
+  pages = {8086--8105},
+  doi = {10.1021/acs.jctc.5c00537},
+}
+
+@article{RojasHN95,
+  author = {Rojas, H. N. and Godby, R. W. and Needs, R. J.},
+  title = {Space-time method for ab initio calculations of self-energies and dielectric response functions of solids},
+  journal = {Phys. Rev. Lett.},
+  year = 1995,
+  volume = {74},
+  pages = {1827--1830},
+  doi = {10.1103/PhysRevLett.74.1827},
+}
+
+@article{KaltakM14,
+  author = {Kaltak, Merzuk and Klimeš, Jiří and Kresse, Georg},
+  title = {Low scaling algorithms for the random phase approximation: Imaginary time and {Laplace} transformations},
+  journal = {J. Chem. Theory Comput.},
+  year = 2014,
+  volume = {10},
+  pages = {2498--2507},
+  doi = {10.1021/ct5001268},
+}
+
+@article{LiuP16,
+  author = {Liu, Peitao and Kaltak, Merzuk and Klimeš, Jiří and Kresse, Georg},
+  title = {Cubic scaling {GW}: Towards fast quasiparticle calculations},
+  journal = {Phys. Rev. B},
+  year = {2016},
+  volume = {94},
+  number = {16},
+  pages = {165109},
+  doi = {10.1103/PhysRevB.94.165109},
+}
+
+@article{NakatsukasaY18,
+  author = {Nakatsukasa, Yuji and Sète, Olivier and Trefethen, Lloyd N.},
+  title = {The {AAA} algorithm for rational approximation},
+  journal = {SIAM J. Sci. Comput.},
+  year = 2018,
+  volume = {40},
+  pages = {A1494--A1522},
+  doi = {10.1137/16M1106122},
+}
+
+@article{HedinL65,
+  author = {Hedin, Lars},
+  title = {New Method for Calculating the One-Particle {Green}'s Function with Application to the Electron-Gas Problem},
+  journal = {Phys. Rev.},
+  year = 1965,
+  volume = {139},
+  number = {3A},
+  pages = {A796--A823},
+  doi = {10.1103/PhysRev.139.A796},
+}
+
+@article{GunnarssonO76,
+  author = {Gunnarsson, O. and Lundqvist, B. I.},
+  title = {Exchange and correlation in atoms, molecules, and solids by the spin-density-functional formalism},
+  journal = {Phys. Rev. B},
+  year = 1976,
+  volume = {13},
+  number = {10},
+  pages = {4274--4298},
+  doi = {10.1103/PhysRevB.13.4274},
+}
+
+@article{AryasetiawanF98,
+  author = {Aryasetiawan, F. and Gunnarsson, O.},
+  title = {The {GW} method},
+  journal = {Rep. Prog. Phys.},
+  year = 1998,
+  volume = {61},
+  number = {3},
+  pages = {237--312},
+  doi = {10.1088/0034-4885/61/3/002},
+}
+
+@article{AryasetiawanF04,
+  author = {Aryasetiawan, F. and Imada, M. and Georges, A. and Kotliar, G. and Biermann, S. and Lichtenstein, A. I.},
+  title = {Frequency-dependent local interactions and low-energy effective models from electronic structure calculations},
+  journal = {Phys. Rev. B},
+  year = 2004,
+  volume = {70},
+  number = {19},
+  pages = {195104},
+  doi = {10.1103/PhysRevB.70.195104},
+}
+
+@article{KotaniS07,
+  author = {Kotani, Takao and van Schilfgaarde, Mark and Faleev, Sergey V.},
+  title = {Quasiparticle self-consistent {GW} method: A basis for the independent-particle approximation},
+  journal = {Phys. Rev. B},
+  year = 2007,
+  volume = {76},
+  number = {16},
+  pages = {165106},
+  doi = {10.1103/PhysRevB.76.165106},
+}
+
+@article{GoerlingA08,
+  author = {Görling, Andreas and Hesselmann, Andreas and Jones, Martin and Levy, Mel},
+  title = {Relation between exchange-only optimized potential and {Kohn--Sham} methods with finite basis sets, and effect of linearly dependent products of orbital basis functions},
+  journal = {J. Chem. Phys.},
+  year = 2008,
+  volume = {128},
+  number = {10},
+  pages = {104104},
+  doi = {10.1063/1.2826366},
+}
+
+@article{PinesD52,
+  author = {Pines, David and Bohm, David},
+  title = {A Collective Description of Electron Interactions:
+           {II}. Collective vs Individual Particle Aspects
+           of the Interactions},
+  journal = {Phys. Rev.},
+  year = 1952,
+  volume = {85},
+  number = {2},
+  pages = {338--353},
+  doi = {10.1103/PhysRev.85.338},
+}
+
+@article{BohmD53,
+  author = {Bohm, David and Pines, David},
+  title = {A Collective Description of Electron Interactions:
+           {III}. {Coulomb} Interactions in a Degenerate Electron Gas},
+  journal = {Phys. Rev.},
+  year = 1953,
+  volume = {92},
+  number = {3},
+  pages = {609--625},
+  doi = {10.1103/PhysRev.92.609},
+}
+
+@article{AdlerSL62,
+  author = {Adler, Stephen L.},
+  title = {Quantum Theory of the Dielectric Constant in Real Solids},
+  journal = {Phys. Rev.},
+  year = 1962,
+  volume = {126},
+  pages = {413--420},
+  doi = {10.1103/PhysRev.126.413},
+}
+
+@article{WiserN63,
+  author = {Wiser, Nathan},
+  title = {Dielectric Constant with Local Field Effects Included},
+  journal = {Phys. Rev.},
+  year = 1963,
+  volume = {129},
+  pages = {62--69},
+  doi = {10.1103/PhysRev.129.62},
+}
+
+@book{FetterA03,
+  author = {Fetter, Alexander L. and Walecka, John Dirk},
+  title = {Quantum Theory of Many-Particle Systems},
+  publisher = {Dover Publications},
+  address = {Mineola, NY},
+  year = 2003,
+  isbn = {978-0-486-42827-7},
+}
+
+@article{SchindlmayrA00,
+  author = {Schindlmayr, Arno},
+  title = {Decay properties of the one-particle {Green} function
+           in real space and imaginary time},
+  journal = {Phys. Rev. B},
+  year = 2000,
+  volume = {62},
+  pages = {12573--12576},
+  doi = {10.1103/PhysRevB.62.12573},
+}
+
+@article{KaltakM20,
+  author = {Kaltak, Merzuk and Kresse, Georg},
+  title = {Minimax isometry method: A compressive sensing approach
+           for {Matsubara} summation in many-body perturbation theory},
+  journal = {Phys. Rev. B},
+  year = 2020,
+  volume = {101},
+  pages = {205145},
+  doi = {10.1103/PhysRevB.101.205145},
+}
+
+@article{AziziM23,
+  author = {Azizi, Maryam and Wilhelm, Jan and Golze, Dorothea and Giantomassi, Matteo and Panadés-Barrueta, Ramón L. and Delesma, Francisco A. and Buccheri, Alexander and Gulans, Andris and Rinke, Patrick and Draxl, Claudia and Gonze, Xavier},
+  title = {Time-frequency component of the {GreenX} library: minimax grids for efficient {RPA} and {GW} calculations},
+  journal = {J. Open Source Softw.},
+  year = 2023,
+  volume = {8},
+  number = {90},
+  pages = {5570},
+  doi = {10.21105/joss.05570},
+}
+
+@article{ShishkinM06,
+  author = {Shishkin, M. and Kresse, G.},
+  title = {Implementation and performance of the frequency-dependent {GW} method within the {PAW} framework},
+  journal = {Phys. Rev. B},
+  year = 2006,
+  volume = {74},
+  number = {3},
+  pages = {035101},
+  doi = {10.1103/PhysRevB.74.035101},
+}
+
+@article{JiangH13,
+  author = {Jiang, Hong and Gómez-Abal, Ricardo I. and Li, Xin-Zheng and Meisenbichler, Christian and Ambrosch-Draxl, Claudia and Scheffler, Matthias},
+  title = {The {FHI-gap} code for {GW} calculations based on the all-electron, full-potential augmented plane wave method},
+  journal = {Comput. Phys. Commun.},
+  year = 2013,
+  volume = {184},
+  number = {2},
+  pages = {348--366},
+  url = {https://www.sciencedirect.com/science/article/pii/S0010465512003049},
+}
+
+@article{WilhelmJ17,
+  author = {Wilhelm, Jan and Hutter, Jürg},
+  title = {Periodic {GW} calculations in the {Gaussian} and plane-waves scheme},
+  journal = {Phys. Rev. B},
+  year = 2017,
+  volume = {95},
+  number = {23},
+  pages = {235123},
+  doi = {10.1103/PhysRevB.95.235123},
+}
+
+@article{LebegueS03,
+  title = {Implementation of an all-electron {{GW}} approximation based on the projector augmented wave method without plasmon pole approximation: {{Application}} to {{Si}}, {{SiC}}, {{AlAs}}, {{InAs}}, {{NaH}}, and {{KH}}},
+  author = {Leb{\`e}gue, S. and Arnaud, B. and Alouani, M. and Bloechl, P. E.},
+  journal = {Phys. Rev. B},
+  year = 2003,
+  volume = {67},
+  number = {15},
+  pages = {155208},
+  doi = {10.1103/PhysRevB.67.155208},
+}
+
+@article{VidbergH77,
+  title = {Solving the {{Eliashberg}} equations by means of {{N}}-point {{Pad\'e}} approximants},
+  author = {Vidberg, H. J. and Serene, J. W.},
+  year = 1977,
+  journal = {J. of Low Temp. Phys.},
+  volume = {29},
+  number = {3},
+  pages = {179--192},
+  issn = {1573-7357},
+  doi = {10.1007/BF00655090},
+}
+
+@article{HoerlAE70,
+  author = {Hoerl, Arthur E. and Kennard, Robert W.},
+  title = {Ridge regression: {{B}}iased estimation for nonorthogonal problems},
+  journal = {Technometrics},
+  year = 1970,
+  volume = {12},
+  number = {1},
+  pages = {55--67},
+  doi = {10.1080/00401706.1970.10488634},
+}
+
+@article{ZhangZ22,
+  title = {{{MagneticTB}}: {{A}} package for tight-binding model of magnetic and non-magnetic materials},
+  author = {Zhang, Zeying and Yu, Zhi-Ming and Liu, Gui-Bin and Yao, Yugui},
+  year = 2022,
+  month = jan,
+  journal = {Comput. Phys. Commun.},
+  volume = {270},
+  pages = {108153},
+  issn = {00104655},
+  doi = {10.1016/j.cpc.2021.108153},
+}

@@ -16,6 +16,8 @@ class FFTTestLog
 public:
     ~FFTTestLog() { log.rdbuf(previous); }
 
+    std::string str() const { return buffer.str(); }
+
     void require(const std::string &marker) const
     {
         if (buffer.str().find(marker) == std::string::npos)
