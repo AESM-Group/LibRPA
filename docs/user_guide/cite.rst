@@ -12,8 +12,8 @@ The software paper:
 
   .. literalinclude:: ../references.bib
      :language: bibtex
-     :start-after: % start: ShiR2025CPC
-     :end-before: % end: ShiR2025CPC
+     :start-after: % start: ShiR25
+     :end-before: % end: ShiR25
 
 For RPA correlation-energy calculations:
 
@@ -23,8 +23,8 @@ For RPA correlation-energy calculations:
 
   .. literalinclude:: ../references.bib
      :language: bibtex
-     :start-after: % start: ShiR2024PRB
-     :end-before: % end: ShiR2024PRB
+     :start-after: % start: ShiR24
+     :end-before: % end: ShiR24
 
 For GW calculations:
 
@@ -34,8 +34,8 @@ For GW calculations:
 
   .. literalinclude:: ../references.bib
      :language: bibtex
-     :start-after: % start: ZhangMY26LibRPA
-     :end-before: % end: ZhangMY26LibRPA
+     :start-after: % start: ZhangMY26
+     :end-before: % end: ZhangMY26
 
 - H. Gong, M.-Y. Zhang, P. Lin, B. Jia, Z. Guan, L. He, and X. Ren,
   :math:`G^0W^0` Implementation Based on the Pseudopotential and Numerical-atomic-orbital Basis-set Framework: Algorithms and Benchmarks,
