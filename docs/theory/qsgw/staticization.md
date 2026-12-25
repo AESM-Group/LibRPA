@@ -93,3 +93,32 @@ This Hamiltonian describes the mixing of quasiparticle states through
 the off-diagonal elements of the potential. Satellite peaks in the
 spectral function arise from the frequency dependence of the
 self-energy and are absent from this static description.
+
+### High-energy subspace truncation
+
+In localized atomic-orbital calculations, high-lying virtual states are
+discretized continuum-like combinations whose static correlation
+matrix elements can suffer from basis incompleteness and analytic-continuation
+sensitivity. To decouple those states from the low-energy active window
+without reducing the complete fixed basis dimension $N$, the shifted-reference
+truncation replaces each spin and wave-vector block of a candidate
+Hamiltonian $H$ by
+
+$$
+\mathcal{C}(H) = P H P + Q(H_{\rm DFT} + \Delta I)Q,
+$$
+
+where $P$ projects onto the leading
+
+$$
+d = N_{\rm occ} + \min(N - N_{\rm occ},\, k_{\rm keep})
+$$
+
+initial Kohn–Sham states, $N_{\rm occ}$ counts the current eigenvalues
+strictly below $E_F^{(t)}$, $k_{\rm keep} \ge 0$ is the number of retained
+unoccupied states (`10` by default), $Q = I - P$, and $\Delta$ is a constant
+energy shift (`2 eV` by default). Applying $\mathcal{C}$ when assembling
+each update and again after Hamiltonian mixing keeps the excluded block
+diagonal at $H_{\rm DFT} + \Delta I$ with zero coupling to the active
+subspace throughout the cycle while retaining all $N$ states for subsequent
+response and self-energy sums.

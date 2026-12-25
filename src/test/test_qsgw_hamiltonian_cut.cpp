@@ -138,13 +138,16 @@ void test_keep_covering_all_bands_is_uncut()
     raw[0][0] = make_matrix(5, 10.0);
     reference[0][0] = make_matrix(5, -3.0);
 
-    HamiltonianCutOptions options;
-    options.mode = HamiltonianCutMode::ShiftedReferenceDiagonal;
-    options.unoccupied_keep = 5;
-    const auto result = apply_hamiltonian_cut(raw, reference, live, options);
-    for (int row = 0; row < 5; ++row)
-        for (int column = 0; column < 5; ++column)
-            assert_close(result.at(0).at(0)(row, column), raw.at(0).at(0)(row, column));
+    for (const int keep : {5, std::numeric_limits<int>::max()})
+    {
+        HamiltonianCutOptions options;
+        options.mode = HamiltonianCutMode::ShiftedReferenceDiagonal;
+        options.unoccupied_keep = keep;
+        const auto result = apply_hamiltonian_cut(raw, reference, live, options);
+        for (int row = 0; row < 5; ++row)
+            for (int column = 0; column < 5; ++column)
+                assert_close(result.at(0).at(0)(row, column), raw.at(0).at(0)(row, column));
+    }
 }
 
 }  // namespace

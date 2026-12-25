@@ -942,8 +942,11 @@ HartreeCoulombQ0 read_hartree_coulomb_q0(ReaderContext &ctx, const std::string &
     if (reader_version < 0) reader_version = detect_coulomb_reader_version(dir_path, prefix);
     const auto &basis = target_coulomb_basis(ctx, use_shrink_basis);
     if (basis.nb_total == 0 ||
-        basis.nb_total > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        throw std::invalid_argument("Invalid Hartree auxiliary dimension");
+        basis.nb_total > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        basis.nb_total >
+            static_cast<std::size_t>(std::numeric_limits<int>::max()) / basis.nb_total)
+        throw std::invalid_argument(
+            "Hartree auxiliary dimension is empty or exceeds dense MPI limits");
     int nspins, nkpoints, nstates, naos, nspinor;
     librpa_get_meanfield_dimensions(ctx.h.get_c_handler(), 0, &nspins, &nkpoints, &nstates,
                                      &naos, &nspinor);

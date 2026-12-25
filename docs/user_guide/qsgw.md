@@ -57,10 +57,12 @@ coefficients. Hartree path matrices are interpolated from the mesh operator
 using the same `option_bvk_remap` convention as EXX; no auxiliary-potential
 extension to LibRI is required.
 The raw coefficients and dedicated metric must match the auxiliary basis
-selected by `use_shrink_abfs`. For a full-basis run, use the producer's full
-`v1_Cs_hartree_data` family instead of the shrunk family shown above. Both
-dedicated prefixes are required whenever feedback is enabled; neither has a
-fallback to the ordinary GW input.
+selected by `use_shrink_abfs`. Both dedicated file families are required
+whenever feedback is enabled; neither has a fallback to the ordinary GW input.
+`prefix_coul_hartree` defaults to `v1_coulomb_hartree_iq_` and
+`prefix_lri_coeff_hartree` defaults to `v1_Cs_hartree_data_` (or
+`v1_Cs_hartree_shrinked_data_` when `use_shrink_abfs = true` and omitted); set
+these keywords explicitly only when overriding non-default producer prefixes.
 
 This first periodic feedback route requires LibRI, a complete regular Gamma-containing
 three-dimensional SCF grid, and `bloch_ratom=0`; the library task checks these
@@ -219,14 +221,18 @@ is restored to its initial DFT energy plus `qsgw_cut_shift_ha`
 reference basis remain complete.
 
 The selected cut applies when assembling the SCF-grid update and again after
-mixing; an optional band-path update uses the same rule. The HR exporter
-serializes this actual post-cut operator immediately before diagonalization.
-Set `qsgw_cut_mode = 0` explicitly to disable the cut:
+mixing; an optional band-path update uses the same rule (see
+[high-energy subspace truncation](../theory/qsgw/staticization.md#high-energy-subspace-truncation)).
+The HR exporter serializes this actual post-cut operator immediately before
+diagonalization.
+Set `qsgw_cut_mode = 0` to disable the cut. In this mode, each update
+file contains the uncut mixed Hamiltonian:
 
 ```ini
 qsgw_cut_mode = 0
 ```
 
+The following export description assumes the default `qsgw_cut_mode = 1`.
 HR export is enabled by default. The omitted keep and shift defaults are
 10 empty states and exactly 2 eV under the selected constants. Explicit
 `qsgw_cut_shift_ha` values remain in Hartree; its suffix states the input unit.
@@ -707,7 +713,8 @@ band-enabled routes. Older cut checkpoints, including
 the former unshifted mode 1 and the previous mode-2 versions 6/7, cannot be
 silently reinterpreted under this numbering. Saved keep/shift settings must
 still match explicitly when a default
-has changed.
+has changed; in particular, continuing an older implicitly uncut checkpoint
+requires setting `qsgw_cut_mode = 0` explicitly.
 This implementation supports `qsgw_mixer = none` and `linear`; adaptive
 automatic-mixing history requires the separate mixer-aware extension.
 

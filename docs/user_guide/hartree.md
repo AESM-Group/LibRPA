@@ -29,7 +29,10 @@ but its unwrapped translations are not used to define a separate path operator.
 ## Input
 
 Use the ordinary structure, full-BZ mean-field, wave-function/auxiliary-basis,
-and RI-coefficient inputs, with an explicitly supplied Hartree metric prefix:
+and RI-coefficient inputs, together with the required dedicated bare `q=0`
+Hartree metric files (`prefix_coul_hartree` defaults to
+`v1_coulomb_hartree_iq_` and can be overridden when the producer uses another
+prefix):
 
 ```text
 task = hartree
@@ -64,16 +67,15 @@ come from the same full/shrunk producer setup. The native CSR is in Ry;
 the metric is already in Ha. This compares LibRPA's first build from the
 exported DFT state to ABACUS's post-SCF Hartree operator for that state.
 
-`prefix_coul_hartree` defaults to `v1_coulomb_hartree_iq_`, and
-`prefix_lri_coeff_hartree` defaults to `v1_Cs_hartree_data_` (or
-`v1_Cs_hartree_shrinked_data_` when `use_shrink_abfs = true` and omitted).
-Its files must contain the **bare three-dimensional Coulomb auxiliary matrix at
-zero lattice momentum transfer**, with the reciprocal-space `G=0` term set to
-zero. That choice fixes the background/potential convention. A single q=0 v1
-file is sufficient; the task does not require Coulomb files at every nonzero q.
-The metric must match the selected full/shrunk auxiliary basis and the RI
-coefficients. Missing dedicated files fail explicitly without falling back to
-generic EXX Coulomb filenames.
+`task = hartree` uses the ordinary RI coefficients selected by
+`prefix_lri_coeff` and, for a shrunk basis, `prefix_lri_coeff_shrink`.
+Only QSGW feedback reads `prefix_lri_coeff_hartree`.
+
+`prefix_coul_hartree` defaults to `v1_coulomb_hartree_iq_`. Its files must
+contain the bare three-dimensional Coulomb auxiliary matrix at q=0, with
+`G=0` set to zero to fix the electrostatic background. A single q=0 v1
+file suffices. The metric must match the selected auxiliary basis and RI
+coefficients. The driver reports an error if it finds no matching files.
 
 The ordinary EXX `prefix_coul_full` and `prefix_coul_cut` inputs are not used
 as Hartree fallbacks. A truncated, erfc-screened, optical-head-replaced or

@@ -24,6 +24,7 @@
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/io/stl_io_helper.h"
+#include "../../src/mpi/collective_stage.h"
 #include "../../src/mpi/global_mpi.h"
 #include "../../src/utils/error.h"
 #include "../../src/utils/profiler.h"
@@ -1813,11 +1814,16 @@ std::vector<size_t> read_aux_basis_from_Cs(ReaderContext &ctx, const string &dir
     std::vector<size_t> nbs_aux;
     int n_atoms = 0;
 
-    if (ctx.comm.myid == 0)
-    {
-        collect_basis_from_Cs_prefix(ctx, dir_path, keyword, nbs_wfc, nbs_aux);
-        n_atoms = static_cast<int>(nbs_aux.size());
-    }
+    collective_all_stage(
+        ctx.comm, "Auxiliary basis inference from Cs",
+        [&]
+        {
+            if (ctx.comm.myid == 0)
+            {
+                collect_basis_from_Cs_prefix(ctx, dir_path, keyword, nbs_wfc, nbs_aux);
+                n_atoms = static_cast<int>(nbs_aux.size());
+            }
+        });
 
     ctx.comm.bcast(&n_atoms, 1, 0);
     if (ctx.comm.myid != 0)
@@ -1838,17 +1844,22 @@ void read_basis_from_Cs(ReaderContext &ctx, const string &dir_path)
 
     global::lib_printf_root("Fallback reading basis information from Cs files under: %s\n", dir_path.c_str());
 
-    int n_atoms;
+    int n_atoms = 0;
     std::vector<size_t> nbs_wfc;
     std::vector<size_t> nbs_aux;
 
     // Let the master process reads and then broadcasts to others
-    if (ctx.comm.myid == 0)
-    {
-        collect_basis_from_Cs_prefix(ctx, dir_path, ctx.params.prefix_lri_coeff,
-                                     nbs_wfc, nbs_aux);
-        n_atoms = static_cast<int>(nbs_wfc.size());
-    }
+    collective_all_stage(
+        ctx.comm, "Basis inference from Cs",
+        [&]
+        {
+            if (ctx.comm.myid == 0)
+            {
+                collect_basis_from_Cs_prefix(ctx, dir_path, ctx.params.prefix_lri_coeff,
+                                             nbs_wfc, nbs_aux);
+                n_atoms = static_cast<int>(nbs_wfc.size());
+            }
+        });
 
     // Broadcast
     ctx.comm.bcast(&n_atoms, 1, 0);
