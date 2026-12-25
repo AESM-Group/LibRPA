@@ -58,59 +58,13 @@ explicit request from a maintainer.
 
 ## Continuous integration
 
-`scheduler.yml` runs on each pull request and each push to `master`.
-For pull requests, it calls `risk-tier.yml` first. After Risk tier passes,
-it calls `checks.yml` and determines whether the changed files need a build.
-CI build jobs start only after Checks passes and the path filter selects a build.
-Checks, Risk tier, and the build workflows are reusable and have no independent
-event triggers.
+On a pull request, CI checks the [risk tier](#risk-tiers) before running
+the other checks. If the tier is missing or too low, correct the pull
+request description. CI runs again when you edit it.
 
-| Workflow | What it does |
-| :------- | :----------- |
-| `scheduler.yml` | Controls event triggers, concurrency, path filtering, and job dependencies |
-| `checks.yml` | Checks the runtime option definitions, the Fortran stub module, and the Python scripts |
-| `risk-tier.yml` | Gives the minimum risk tier and checks the PR description. See "Risk tiers" |
-| `ci-oneapi.yml` | Builds LibRPA with oneAPI and runs the unit tests and the regression tests |
-| `ci-gpu.yml` | Builds and installs CPU+CUDA and CPU+HIP in toolkit containers; compiles tests and links an installed consumer without GPU execution |
-| `deploy-ghpages-doc.yml` | Builds the documentation independently |
-
-If Risk tier fails, Checks and CI build jobs are skipped. If Checks fails,
-CI build jobs are skipped. A push to `master` skips Risk tier because it has no
-PR description. Editing a PR description
-runs the checks again and can start the build after the tier is corrected.
-For a description edit, Build selection reuses a successful run only when
-oneAPI and both GPU build/install jobs passed for the same PR head and
-merge commit. A changed base therefore needs a new build.
-Skipped, failed, and cancelled jobs do not count as successful builds. If the
-Actions API cannot verify an earlier success, the build runs again.
-
-The GPU checks use the NVIDIA HPC SDK CUDA 12.6 and ROCm 5.7 containers,
-with explicit `sm_70` and `gfx90a` compilation targets so configuration does
-not need a visible GPU. Both enable LibRI GPU contractions, managed LibDDLA,
-the driver, C++ tests and Fortran bindings. They build shared libraries,
-install them, link a consumer against installed headers/libraries, and check
-installed dynamic dependencies. They do not run CTest, the driver, or the
-consumer. Numerical GPU validation still requires a GPU-equipped environment.
-
-CI build jobs are skipped when a change has only these files:
-
-- Files in `docs/` and `.md` files.
-- The scripts in `utilities/` used only for CI checks and scheduling:
-  `check_*.py`, `test_*.py`, and `convert_fortran_module_to_stub.py`.
-
-`utilities/check_ci_changes.py` defines these exclusions. It compares a PR head
-with its merge base, or the commits before and after a push. If an excluded
-script becomes part of a build test, update these rules.
-
-Checks, Risk tier, and dependent build jobs share one workflow run.
-The `CI result` job ends each run. It fails if a job fails, and it accepts a
-skipped build only when the changes need none. Branch rules require only
-`CI result`, because a skipped build reports no check under its own name.
-
-When you push a new commit to a pull request, the runs for the earlier commit
-stop. On `master`, a run that started does not stop, and a new run waits in a
-queue until it ends. If more commits arrive during this time, only the latest
-one stays in the queue.
+Wait for `CI result` to pass before merging. Documentation-only changes
+can skip the library builds. See [Continuous integration](ci.md) for
+the build selection rules and the tests each job runs.
 
 ## Risk tiers
 
@@ -164,11 +118,6 @@ the script with the target branch as `--base`.
 ```bash
 python utilities/check_risk_tier.py --base upstream/master
 ```
-
-The `Risk tier` workflow runs the script on each pull request and writes the
-result to the job summary. The workflow fails if the description has no tier, or
-gives a tier lower than the minimum tier. Correct the `Tier:` line, and the
-workflow runs again. Do not merge a pull request while this check fails.
 
 The reviewer examines the change for the second group. If the change meets a
 condition in this group, the author changes the tier to H.
