@@ -20,9 +20,6 @@ void librpa_compute_hartree_ao(LibrpaHandler* handler, const LibrpaOptions* opti
                 (n_kpoints && (!kpoints || !values_re || !values_im)) || n_aos <= 0 ||
                 n_aos != static_cast<int>(dataset->basis_wfc.nb_total))
                 throw std::invalid_argument("Invalid Hartree AO output dimensions or buffers");
-            if (options->use_2d_dielectric == LIBRPA_SWITCH_ON)
-                throw std::invalid_argument(
-                    "Periodic Hartree currently requires a bare three-dimensional Coulomb metric");
             if (dataset->basis_convention.bloch_ratom != 0)
                 throw std::invalid_argument(
                     "Periodic Hartree requires the native RI translation convention and "

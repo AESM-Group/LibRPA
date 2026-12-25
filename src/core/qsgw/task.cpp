@@ -52,9 +52,9 @@ void configure_coulomb_head(TaskContext& ds, const LibrpaOptions& opts, const Ta
     {
         const auto normalization =
             strict_2d_coulomb_head_normalization(ds.pbc, input.auxiliary_monopole_norm_squared);
-        const double scale = std::max(normalization.inplane_area_bohr2, input.inplane_area_bohr2);
-        if (!(input.inplane_area_bohr2 > 0.0) ||
-            std::abs(normalization.inplane_area_bohr2 - input.inplane_area_bohr2) > 1.0e-10 * scale)
+        if (!std::isfinite(input.inplane_area_bohr2) || !(input.inplane_area_bohr2 > 0.0) ||
+            std::abs(normalization.inplane_area_bohr2 - input.inplane_area_bohr2) >
+                1.0e-10 * std::max(normalization.inplane_area_bohr2, input.inplane_area_bohr2))
             throw LIBRPA_RUNTIME_ERROR(
                 "Strict 2D Coulomb metadata area is inconsistent with the input lattice");
         global::lib_printf_root(
@@ -507,10 +507,17 @@ void Task::set_input(TaskInput input)
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree requires a dedicated G0=0 q0 metric and unwrapped Cs on "
                         "root");
+                if (aux.nb_total == 0 ||
+                    aux.nb_total >
+                        static_cast<std::size_t>(std::numeric_limits<int>::max()) / aux.nb_total)
+                    throw LIBRPA_INVALID_ARGUMENT(
+                        "QSGW Hartree auxiliary basis is empty or exceeds dense MPI limits");
                 const auto& v = *input_.hartree_coulomb_q0;
                 if (v.nr() != static_cast<int>(aux.nb_total) || v.nc() != v.nr())
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree metric does not match the selected auxiliary basis");
+                const auto max_mpi_count =
+                    static_cast<std::size_t>(std::numeric_limits<int>::max());
                 for (const auto& row : input_.hartree_cs_raw->data_libri)
                     for (const auto& entry : row.second)
                     {
@@ -522,6 +529,7 @@ void Task::set_input(TaskInput input)
                             t.shape[0] != aux.get_atom_nb(row.first) ||
                             t.shape[1] != dataset_->basis_wfc.get_atom_nb(row.first) ||
                             t.shape[2] != dataset_->basis_wfc.get_atom_nb(entry.first.first) ||
+                            t.data->size() > max_mpi_count ||
                             t.data->size() != t.shape[0] * t.shape[1] * t.shape[2])
                             throw LIBRPA_INVALID_ARGUMENT(
                                 "QSGW Hartree raw Cs has an incompatible tensor");
@@ -667,9 +675,6 @@ void Task::prepare()
             dataset->comm_h, "QSGW Hartree geometry and Fourier convention",
             [&]
             {
-                if (enabled(opts.use_2d_dielectric))
-                    throw LIBRPA_INVALID_ARGUMENT(
-                        "QSGW Hartree requires a bare three-dimensional Coulomb metric");
                 if (dataset->basis_convention.bloch_ratom != 0)
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree requires the native RI translation convention and "
@@ -717,8 +722,9 @@ void Task::prepare()
                 }
             });
     }
-    if (opts.parallel_routing != LIBRPA_ROUTING_LIBRI &&
-        opts.parallel_routing != LIBRPA_ROUTING_AUTO)
+    if (options_.parallel_routing == LIBRPA_ROUTING_AUTO)
+        options_.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    if (opts.parallel_routing != LIBRPA_ROUTING_LIBRI)
     {
         throw LIBRPA_RUNTIME_ERROR("QSGW requires parallel_routing=libri or auto");
     }

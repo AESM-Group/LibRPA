@@ -231,6 +231,9 @@ void driver::task_qsgw()
                                                              driver_params.prefix_lri_coeff_hartree,
                                                              get_bool(opts.use_shrink_abfs));
                    });
+    read_Vq_row(driver_params.input_dir, driver_params.prefix_coul_cut, opts.vq_threshold,
+                local_atpair, true, driver_params.version_coul_reader,
+                get_bool(opts.use_shrink_abfs));
     auto task = h.create_qsgw_task(opts, controls);
     librpa_prepare_qsgw_task(task.get());
     librpa_get_meanfield_dimensions(handler, 0, &ns, &nk, &nstates, &naos, &nspinor);
@@ -256,9 +259,6 @@ void driver::task_qsgw()
                              [&] { read_band_meanfield_data(driver_params.input_dir); });
         mpi_comm_global_h.barrier();
     }
-    read_Vq_row(driver_params.input_dir, driver_params.prefix_coul_cut, opts.vq_threshold,
-                local_atpair, true, driver_params.version_coul_reader,
-                get_bool(opts.use_shrink_abfs));
     const bool update_head = get_bool(opts.replace_w_head) &&
                              (opts.option_dielect_func == 3 || opts.option_dielect_func == 4);
     if (update_head && driver_params.qsgw_headwing_velocity != "current_hr")

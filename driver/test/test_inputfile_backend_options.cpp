@@ -16,14 +16,15 @@ void require(bool condition, const char *message)
     if (!condition) throw std::runtime_error(message);
 }
 
-void parse(const std::string &path, const std::string &settings)
+void parse(const std::string &path, const std::string &settings,
+           const char *task = "print_minimax")
 {
     driver::driver_params = driver::DriverParams{};
     librpa_init_options(&driver::opts);
     librpa_int::global::dev_opts.use_mixed_type_ddla = false;
     {
         std::ofstream input(path);
-        input << "task = print_minimax\nuse_gpu_replace_scalapack = false\n" << settings;
+        input << "task = " << task << "\nuse_gpu_replace_scalapack = false\n" << settings;
         require(bool(input), "failed to write backend input fixture");
     }
     parse_inputfile_to_params(path);
@@ -86,6 +87,17 @@ int main(int argc, char **argv)
         try { parse(path, "linear_algorithm = elpa\n"); }
         catch (const std::runtime_error &) { rejected = true; }
         require(rejected, "ELPA is an eigensolver, not a dense linear backend");
+        parse(path,
+              "use_2d_dielectric = true\n"
+              "prefix_coul_hartree = v1_coulomb_hartree_iq_\n"
+              "prefix_lri_coeff_hartree = v1_Cs_hartree_data_\n",
+              "qsgw");
+        require(driver::driver_params.task == "qsgw" &&
+                    driver::driver_params.qsgw_update_hartree &&
+                    driver::get_bool(driver::opts.use_2d_dielectric) &&
+                    driver::driver_params.prefix_coul_hartree == "v1_coulomb_hartree_iq_" &&
+                    driver::driver_params.prefix_lri_coeff_hartree == "v1_Cs_hartree_data_",
+                "default-on QSGW Hartree with use_2d_dielectric=true did not parse cleanly");
         std::cout << "BACKEND_INPUT_TEST_PASS\n";
         return 0;
     }

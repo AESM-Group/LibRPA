@@ -77,7 +77,8 @@ PeriodicBoundaryData::PeriodicBoundaryData():
     kfrac_list_full({{0, 0, 0}}),
     k_to_kfull({0}),
     kfull_to_k({0}),
-    kfull_to_k_relation({KFullToKRelation::DIRECT})
+    kfull_to_k_relation({KFullToKRelation::DIRECT}),
+    klist_coul_input({{0, 0, 0}})
 {
     this->latvec_array[0] = {this->latvec.e11,this->latvec.e12,this->latvec.e13};
     this->latvec_array[1] = {this->latvec.e21,this->latvec.e22,this->latvec.e23};
@@ -100,6 +101,7 @@ void PeriodicBoundaryData::reset_k_info()
     kfull_to_k_relation.clear();
     kgrid_uses_time_reversal = false;
     klist_coul.clear();
+    klist_coul_input.clear();
     weight_q.clear();
     map_q_weight.clear();
     irk_point_id_mapping.clear();
@@ -348,6 +350,7 @@ void PeriodicBoundaryData::set_kgrids_kvec(int nk1, int nk2, int nk3,
     }
 
     // Initialize the irreducible k points: same as the full ones
+    klist_coul_input = klist;
     std::vector<int> irk_point_id_mapping_in(n_k_points);
     std::iota(irk_point_id_mapping_in.begin(), irk_point_id_mapping_in.end(), 0);
     this->set_kq_mapping(irk_point_id_mapping_in);
@@ -356,7 +359,8 @@ void PeriodicBoundaryData::set_kgrids_kvec(int nk1, int nk2, int nk3,
 void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
     int nk1, int nk2, int nk3,
     const std::vector<double> &kvecs_ibz,
-    const std::vector<std::vector<Vector3_Order<double>>> &full_kstars)
+    const std::vector<std::vector<Vector3_Order<double>>> &full_kstars,
+    const std::vector<Vector3_Order<double>> &explicit_full_klist)
 {
     this->period = {nk1, nk2, nk3};
     this->period_array = {nk1, nk2, nk3};
@@ -378,6 +382,7 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
     klist_full.clear();
     kfrac_list_full.clear();
     klist_coul.clear();
+    klist_coul_input.clear();
     weight_q.clear();
     map_q_weight.clear();
     map_irk_ks.clear();
@@ -409,6 +414,7 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
     }
 
     klist_coul = klist;
+    klist_coul_input = klist;
     const double full_count = static_cast<double>(this->get_n_cells_bvk());
     int n_full_members = 0;
     for (int ik_ibz = 0; ik_ibz != n_ibz; ++ik_ibz)
@@ -422,13 +428,19 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
                 continue;
             }
             members.emplace_back(k_member);
-            append_k(k_member, klist_full, kfrac_list_full);
+            if (explicit_full_klist.empty())
+            {
+                append_k(k_member, klist_full, kfrac_list_full);
+            }
             ++n_full_members;
         }
         if (members.empty())
         {
             members.emplace_back(k_ibz);
-            append_k(k_ibz, klist_full, kfrac_list_full);
+            if (explicit_full_klist.empty())
+            {
+                append_k(k_ibz, klist_full, kfrac_list_full);
+            }
             ++n_full_members;
         }
 
@@ -437,6 +449,19 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
         map_q_weight[k_ibz] = weight;
         weight_q.emplace_back(weight);
         irk_point_id_mapping.emplace_back(ik_ibz);
+    }
+
+    if (!explicit_full_klist.empty())
+    {
+        if (static_cast<int>(explicit_full_klist.size()) != n_full_members)
+        {
+            throw LIBRPA_RUNTIME_ERROR(
+                "Explicit full k-point list size does not match star member count");
+        }
+        for (const auto &k_member : explicit_full_klist)
+        {
+            append_k(k_member, klist_full, kfrac_list_full);
+        }
     }
 
     if (n_full_members != this->get_n_cells_bvk())
@@ -456,10 +481,22 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
             k_to_kfull[ik] = ifull;
             kfull_to_k[static_cast<std::size_t>(ifull)] = static_cast<int>(ik);
             kfull_to_k_relation[static_cast<std::size_t>(ifull)] = KFullToKRelation::DIRECT;
+            kfrac_list_full[static_cast<std::size_t>(ifull)] = kfrac_list[ik];
+            klist_full[static_cast<std::size_t>(ifull)] = klist[ik];
         }
     }
 
     kgrid_no_symmetry_ = klist_coul.size() == klist_full.size();
+}
+
+const Vector3_Order<double> &PeriodicBoundaryData::get_coulomb_input_kpoint(int ik) const
+{
+    const auto &table = klist_coul_input.empty() ? klist : klist_coul_input;
+    if (ik < 0 || static_cast<std::size_t>(ik) >= table.size())
+    {
+        throw LIBRPA_INVALID_ARGUMENT("Coulomb k-point index out of producer grid range");
+    }
+    return table[static_cast<std::size_t>(ik)];
 }
 
 void PeriodicBoundaryData::set_kq_mapping(const std::vector<int> &map_q_ks,

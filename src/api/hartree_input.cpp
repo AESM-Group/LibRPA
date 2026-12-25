@@ -1,3 +1,4 @@
+#include "dataset_helper.h"
 #include "hartree_input.h"
 
 #include <algorithm>
@@ -139,9 +140,22 @@ std::vector<Matz> build_hartree_density_k(Dataset& dataset)
 
 Matz collect_hartree_coulomb_q0(Dataset& dataset, const bool use_shrink)
 {
-    dataset.redistribute_coulomb_blacs2ap();
+    if (dataset.atpairs_unique_all.empty())
+        initialize_ds_atpairs_local(dataset, LIBRPA_ROUTING_LIBRI);
+    dataset.redistribute_coulomb_blacs2ap(false);
     const auto& basis = use_shrink ? dataset.basis_aux_shrink : dataset.basis_aux;
     const auto& comm = dataset.comm_h;
+    constexpr auto max_mpi_count = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    collective_all_stage(
+        comm, "Hartree q=0 metric dimensions",
+        [&]()
+        {
+            if (basis.n_atoms == 0 || basis.nb_total == 0 ||
+                basis.n_atoms > max_mpi_count / basis.n_atoms ||
+                basis.nb_total > max_mpi_count / basis.nb_total)
+                throw std::invalid_argument(
+                    "Hartree auxiliary basis is empty or exceeds dense MPI limits");
+        });
     const int nat = static_cast<int>(basis.n_atoms);
     const int naux = static_cast<int>(basis.nb_total);
     std::vector<int> owners(static_cast<std::size_t>(nat) * nat, 0);
@@ -150,10 +164,6 @@ Matz collect_hartree_coulomb_q0(Dataset& dataset, const bool use_shrink)
         comm, "Hartree q=0 metric input",
         [&]()
         {
-            if (nat <= 0 || naux <= 0 ||
-                static_cast<std::size_t>(naux) * naux > std::numeric_limits<int>::max())
-                throw std::invalid_argument(
-                    "Hartree auxiliary basis is empty or exceeds dense MPI limits");
             for (const auto& row : dataset.vq)
                 for (const auto& column : row.second)
                     for (const auto& qblock : column.second)

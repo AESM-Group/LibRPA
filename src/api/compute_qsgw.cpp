@@ -25,9 +25,16 @@ namespace
 using namespace librpa_int;
 using namespace librpa_int::qsgw;
 std::string copied(const char* text, const char* fallback) { return text ? text : fallback; }
+bool exceeds_dense_mpi_limit(const int dimension)
+{
+    return dimension <= 0 ||
+           static_cast<std::size_t>(dimension) >
+               static_cast<std::size_t>(std::numeric_limits<int>::max()) /
+                   static_cast<std::size_t>(dimension);
+}
 Matz decode_matrix(const LibrpaQsgwMatrix& source)
 {
-    if (source.dimension <= 0 || !source.values_ri ||
+    if (exceeds_dense_mpi_limit(source.dimension) || !source.values_ri ||
         (source.row_major != 0 && source.row_major != 1))
         throw LIBRPA_INVALID_ARGUMENT("QSGW matrix dimensions/storage are invalid");
     Matz matrix(source.dimension, source.dimension, source.row_major ? MAJOR::ROW : MAJOR::COL);
@@ -91,6 +98,10 @@ Cs_LRI decode_hartree_lri(const LibrpaQsgwInput& source, const AtomicBasis& basi
         const auto ni = static_cast<std::size_t>(block.n_aos_i);
         const auto nj = static_cast<std::size_t>(block.n_aos_j);
         const auto nmu = static_cast<std::size_t>(block.n_aux_i);
+        const auto max_mpi_count = static_cast<std::size_t>(std::numeric_limits<int>::max());
+        if (ni > max_mpi_count / nj || nmu > max_mpi_count / (ni * nj))
+            throw LIBRPA_INVALID_ARGUMENT(
+                "QSGW unwrapped Hartree LRI block exceeds MPI count limits");
         RI::Tensor<double> tensor({nmu, ni, nj});
         for (std::size_t i = 0; i < ni; ++i)
             for (std::size_t j = 0; j < nj; ++j)
@@ -207,7 +218,9 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Invalid QSGW iteration, mixing or velocity controls");
         });
-    const auto normalized = resolve_linear_algebra_options(*options);
+    auto normalized = resolve_linear_algebra_options(*options);
+    if (normalized.parallel_routing == LIBRPA_ROUTING_AUTO)
+        normalized.parallel_routing = LIBRPA_ROUTING_LIBRI;
     auto result = std::make_unique<LibrpaQsgwTask>();
     result->dataset = ds;
     auto context = std::make_shared<TaskContext>(TaskContext{

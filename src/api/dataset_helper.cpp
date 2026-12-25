@@ -218,6 +218,7 @@ void initialize_ds_atpairs_local(Dataset &ds, LibrpaParallelRouting routing)
     global::profiler.start(__FUNCTION__);
 
     ds.atpairs_local.clear();
+    ds.atpairs_unique_all.clear();
     const int n_atoms_basis_wfc = ds.basis_wfc.n_atoms;
     const int n_atoms_basis_aux = ds.basis_aux.n_atoms;
     const int n_atoms_struc = ds.atoms.size();
