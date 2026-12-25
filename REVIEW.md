@@ -69,13 +69,15 @@ to decide which issues to report and how to rank them.
 - Tests that do not protect the claim: a test of a separate reference
   implementation, a check of column count without values, a parser that drops
   part of a number.
-- Changes to existing references, tolerances, or comparators without a physical
-  reason.
+- Unexplained reference updates. For changes to numerical values, check
+  the physical reason. For changes to the file format or layout alone,
+  check that the decoded values are unchanged.
+- Changes to tolerances or comparators without a physical reason.
 - A change to an existing computed result that does not give the equation that
   the code implements. Compare the code with this equation, not with the old
   code.
-- A refactor that changes existing references, or a method change whose only
-  evidence is agreement with the old results.
+- A refactor that changes existing reference values, or a method change
+  whose only evidence is agreement with the old results.
 - Code in `src/` that depends on `driver/`, and other breaks of the rules in
   `docs/develop/develop_tips.md`.
 - New inputs, file formats, units, switches, or changed defaults without
