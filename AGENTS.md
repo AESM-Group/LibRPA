@@ -12,6 +12,9 @@ serious failure is a plausible but incorrect result.
   files or hunks relevant to the task.
 - Keep [library code](docs/develop/develop_tips.md#library-and-driver)
   independent of the driver and host-specific conventions.
+- When adding cached data, identify which inputs invalidate it. After
+  changing those inputs, check that the same handler gives the same
+  result as a fresh handler with the new inputs.
 - Follow the relevant checklist in
   [Common development tasks](docs/develop/develop_tips.md#common-development-tasks).
 - After changing `binding/fortran/librpa_f03.f90`,
@@ -19,7 +22,7 @@ serious failure is a plausible but incorrect result.
 
 ## MPI
 
-- Check [which ranks own the data](docs/develop/develop_tips.md#mpi-data-ownership).
+- Check [which ranks own the data](docs/develop/develop_tips.md#mpi-data-ownership-and-collective-operations).
   Every rank in a communicator must join its collectives, even with no local data.
 - Use `lib_printf_root` for shared output and `lib_printf_coll` for per-rank
   output. Interleaved output can break the tables parsed by regression tests.
