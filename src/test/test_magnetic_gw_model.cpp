@@ -472,6 +472,66 @@ void check_public_anacon_failures(librpa::Handler &handler, librpa_int::Dataset 
     diagonal = std::move(saved);
 }
 
+// Only the root requests a k-point. The other ranks must still take part in the
+// collective steps, and the values must not depend on who requests them.
+void check_spectral_without_local_kpoints(librpa::Handler &handler, const librpa::Options &options)
+{
+    const bool root = global::mpi_comm_global_h.is_root();
+    const std::vector<double> omegas{-0.3, 0.1, 0.5};
+    for (const bool band : {true, false})
+    {
+        const auto evaluate = [&](const std::vector<int> &points)
+        {
+            const std::vector<double> zero(2 * points.size(), 0.0);
+            return band ? handler.get_g0w0_spectral_function_with_sigc_band_k(
+                              options, 1, points, 2, 4, omegas, zero, zero)
+                        : handler.get_g0w0_spectral_function_with_sigc_kgrid(
+                              options, 1, points, 2, 4, omegas, zero, zero);
+        };
+        const auto expected = evaluate({1});
+        const auto actual = evaluate(root ? std::vector<int>{1} : std::vector<int>{});
+        assert(expected.spectral_function.size() == 6);
+        assert(actual.spectral_function.size() == (root ? 6 : 0));
+        for (std::size_t i = 0; i != actual.spectral_function.size(); ++i)
+        {
+            assert(std::abs(expected.sigc[i]) > 1e-8);
+            assert(std::abs(actual.sigc[i] - expected.sigc[i]) < 1e-12);
+            assert(std::abs(actual.spectral_function[i] - expected.spectral_function[i]) < 1e-12);
+        }
+    }
+}
+
+// LibRI kernels skip blocks stored in the other layout. GW must reject them on all
+// ranks before it builds the response, also when exchange is already available.
+void check_mixed_coefficient_layout(librpa::Handler &handler, Dataset &ds, librpa::Options options)
+{
+    assert(ds.p_exx);
+    const bool root = global::mpi_comm_global_h.is_root();
+    const int origin[3]{0, 0, 0};
+    const double coefficient = 0.5;
+    if (root) handler.set_lri_coeff(LIBRPA_ROUTING_AUTO, 0, 0, 1, 1, 1, origin, &coefficient);
+    for (const bool shrink : {false, true})
+    {
+        if (shrink)
+        {
+            std::swap(ds.cs_data.data_IJR, ds.cs_data_shrink.data_IJR);
+            options.use_shrink_abfs = LIBRPA_SWITCH_ON;
+        }
+        std::string failure;
+        try
+        {
+            handler.build_g0w0_sigma(options);
+        }
+        catch (const std::runtime_error &error)
+        {
+            failure = error.what();
+        }
+        assert(failure.find(root ? "LIBRPA_ROUTING_LIBRI" : "failed on another rank") !=
+               std::string::npos);
+        assert(!ds.p_chi0);
+    }
+}
+
 Observables calculate(const Model &model, const bool symmetry, const bool irreducible_input = false,
                       const bool band_projection = false, const int switch_pattern = -1,
                       const int mesh_order = 3, const int mesh_z = 1, const int spin_source = 2)
@@ -718,6 +778,8 @@ Observables calculate(const Model &model, const bool symmetry, const bool irredu
     if (model.dispersive && !model.rotated_spin_basis && mesh_order == 3 && mesh_z == 3 &&
         !irreducible_input && switch_pattern < 0)
         output.response = capture_response_operators(*ds, options);
+    // The runs with symmetry use the automatic route. They must match the explicit one.
+    if (symmetry) options.parallel_routing = LIBRPA_ROUTING_AUTO;
     handler.build_exx(options);
     if (model.dispersive && mesh_z > 1)
     {
@@ -892,6 +954,8 @@ Observables calculate(const Model &model, const bool symmetry, const bool irredu
     if (!checked_continuation && band_projection && !symmetry)
     {
         check_public_anacon_failures(handler, *ds, options);
+        check_spectral_without_local_kpoints(handler, options);
+        check_mixed_coefficient_layout(handler, *ds, options);
         checked_continuation = true;
     }
     return output;

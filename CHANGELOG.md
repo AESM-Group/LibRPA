@@ -110,6 +110,11 @@
   `task = exx_band`, and `task = g0w0` with `read_sigc_mat_rf = t`. Exchange,
   GW and QSGW now use `libri` for `auto`, and reject `rtau`, `atompair` and
   coefficients set with another routing. The choice for RPA is unchanged.
+  GW makes these checks, and the check for a build with LibRI, before it
+  builds or exports the response.
+
+- Fixed a hang in GW spectral functions with `use_kpara_scf_eigvec = t` when
+  some MPI processes have no k-point. These processes skipped collective steps.
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that

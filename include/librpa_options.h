@@ -60,6 +60,9 @@ typedef struct
      *
      * @par Details
      * Exchange, GW, QSGW and Hartree calculations need `libri`, and `auto` selects it.
+     * For these calculations, pass `LIBRPA_ROUTING_LIBRI` to `librpa_set_lri_coeff`. The
+     * setter does not know the task and stores `LIBRPA_ROUTING_AUTO` in the other layout,
+     * which stays in the handler when the same block is set again.
      * For RPA, `auto` selects `rtau` or `atompair` from the system size.
      *
      * @par Default

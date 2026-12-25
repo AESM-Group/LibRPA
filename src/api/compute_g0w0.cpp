@@ -30,6 +30,7 @@
 #include "../io/global_io.h"
 #include "../math/complexmatrix.h"
 #include "../math/utils_matrix_m_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "../utils/constants.h"
 #include "../utils/error.h"
 // #include "../utils/libri_utils.h"
@@ -345,6 +346,7 @@ void evaluate_spectral_function_diagonal(
     const double *vexx, const double sigc_omega_imag_shift, const double gf_omega_imag_shift,
     double *spectral_function, double *sigc)
 {
+    if (n_kpts_this == 0) return;
     const auto ik_pos = make_ik_pos_map(iks_collect);
     const int nk_collect = static_cast<int>(iks_collect.size());
     const int nfreq = static_cast<int>(freq_nodes.size());
@@ -757,6 +759,22 @@ void librpa_int::api::build_gw_sigma_for_task(
     if (routing == LIBRPA_ROUTING_AUTO) routing = LIBRPA_ROUTING_LIBRI;
     if (on_response && routing != LIBRPA_ROUTING_LIBRI)
         throw LIBRPA_INVALID_ARGUMENT("shared GW/cRPA requires LIBRI response routing");
+    if (opts.read_sigc_mat_rf != LIBRPA_SWITCH_ON)
+    {
+#ifndef LIBRPA_USE_LIBRI
+        throw LIBRPA_RUNTIME_ERROR("GW requires a build with LIBRPA_USE_LIBRI=ON");
+#endif
+        // The response is built and exported before the exchange build checks its
+        // coefficients, and that check is skipped when exchange is already available.
+        collective_all_stage(pds->comm_h, "GW coefficient layout", [&]() {
+            if (routing != LIBRPA_ROUTING_LIBRI || !pds->cs_data.data_IJR.empty() ||
+                (opts.use_shrink_abfs == LIBRPA_SWITCH_ON &&
+                 !pds->cs_data_shrink.data_IJR.empty()))
+                throw LIBRPA_RUNTIME_ERROR(
+                    "GW requires parallel_routing = libri or auto, and coefficients set with "
+                    "LIBRPA_ROUTING_LIBRI");
+        });
+    }
 
     if (opts.use_kpara_scf_eigvec == LIBRPA_SWITCH_ON)
     {
@@ -1183,9 +1201,11 @@ void librpa_get_g0w0_spectral_function_kgrid(
                          << pds->mf.get_n_spins() << std::endl;
         throw LIBRPA_RUNTIME_ERROR("parsed nspins is not consitent with the SCF starting poing");
     }
-    if (n_omegas == 0 || n_kpts_this == 0 || i_state_high <= i_state_low) return;
+    // A process without k-points still takes part in the collective steps below.
+    if (n_omegas == 0 || i_state_high <= i_state_low) return;
     const int n_states_calc = i_state_high - i_state_low;
-    validate_spectral_function_inputs(n_omegas, omegas, vxc, vexx, spectral_function);
+    if (n_kpts_this > 0)
+        validate_spectral_function_inputs(n_omegas, omegas, vxc, vexx, spectral_function);
 
     if (!pds->p_g0w0) librpa_build_g0w0_sigma(h, p_opts);
 
@@ -1416,10 +1436,12 @@ void librpa_get_g0w0_spectral_function_band_k(
                          << n_spins_band << std::endl;
         throw LIBRPA_RUNTIME_ERROR("parsed n_spins is not consitent with the band input data");
     }
-    if (n_omegas == 0 || n_kpts_band_this == 0 || i_state_high <= i_state_low) return;
+    // A process without k-points still takes part in the collective steps below.
+    if (n_omegas == 0 || i_state_high <= i_state_low) return;
     const int n_states_calc = i_state_high - i_state_low;
-    validate_spectral_function_inputs(n_omegas, omegas, vxc_band, vexx_band,
-                                      spectral_function_band);
+    if (n_kpts_band_this > 0)
+        validate_spectral_function_inputs(n_omegas, omegas, vxc_band, vexx_band,
+                                          spectral_function_band);
 
     if (!pds->p_g0w0) librpa_build_g0w0_sigma(h, p_opts);
 

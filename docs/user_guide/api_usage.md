@@ -302,6 +302,8 @@ int main()
     // Loop over k-points to set Coulomb matrices
     for (int ik = 0; ik < nkpts; ++ik) {
         h.set_aux_bare_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_real.data(), Vq_imag.data(), vq_threshold);
+        // Truncated Coulomb matrices, which exchange and GW use by default
+        h.set_aux_cut_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_cut_real.data(), Vq_cut_imag.data(), vq_threshold);
         // For std::complex<double> input, use
         // h.set_aux_bare_coulomb_k_atom_pair_packed(..., Vq.data(), vq_threshold);
     }

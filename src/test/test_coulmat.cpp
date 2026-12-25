@@ -499,6 +499,34 @@ void test_exx_routing()
     assert(failure.find(comm.is_root() ? "LIBRPA_ROUTING_LIBRI" : "failed on another rank")
            != std::string::npos);
 }
+#else
+// GW on part of the processes must report the missing backend without waiting for the others.
+void test_gw_without_libri()
+{
+    const auto &world = global::mpi_comm_global_h;
+    MPI_Comm part;
+    MPI_Comm_split(world.comm, world.is_root() ? 0 : MPI_UNDEFINED, 0, &part);
+    if (!world.is_root()) return;
+    {
+        const MpiCommHandler comm(part, true);
+        auto handler = make_exx_handler(comm);
+        LibrpaOptions opts;
+        librpa_init_options(&opts);
+        opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+        opts.nfreq = 6;
+        std::string failure;
+        try
+        {
+            librpa_build_g0w0_sigma(handler.get(), &opts);
+        }
+        catch (const std::runtime_error &error)
+        {
+            failure = error.what();
+        }
+        assert(failure.find("LIBRPA_USE_LIBRI=ON") != std::string::npos);
+    }
+    MPI_Comm_free(&part);
+}
 #endif
 
 }  // namespace
@@ -518,6 +546,8 @@ int main(int argc, char* argv[])
     test_malformed_block_fails_collectively(true);
 #ifdef LIBRPA_USE_LIBRI
     test_exx_routing();
+#else
+    test_gw_without_libri();
 #endif
 
     global::finalize_global_io();
