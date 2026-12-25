@@ -27,6 +27,11 @@ class Exx
         bool is_rspace_redist_blacs_;
 
         void write_rspace_matrices_binary() const;
+        void build_impl(const LibrpaParallelRouting routing,
+                        const AtomicBasis &atbasis_abf, const Cs_LRI &Cs,
+                        const atpair_R_mat_t &coul_mat,
+                        atpair_R_mat_t *mutable_coul_mat,
+                        bool coul_mat_is_replicated);
 
         void build_KS(const std::map<int, std::map<int, std::map<int, ComplexMatrix>>> &wfc_target,
                       const std::vector<Vector3_Order<double>> &kfrac_target,
@@ -87,6 +92,11 @@ class Exx
         void build(const LibrpaParallelRouting routing,
                    const AtomicBasis &atbasis_abf, const Cs_LRI &Cs,
                    const atpair_R_mat_t& coul_mat,
+                   bool coul_mat_is_replicated = false);
+        //! Build and store the real-space exchange matrix, releasing coul_mat blocks as they are consumed
+        void build(const LibrpaParallelRouting routing,
+                   const AtomicBasis &atbasis_abf, const Cs_LRI &Cs,
+                   atpair_R_mat_t&& coul_mat,
                    bool coul_mat_is_replicated = false);
 
         void build_KS_kgrid();
