@@ -11,6 +11,7 @@
 #include <memory>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,8 @@
 #include "../math/utils_matrix_mpi.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
+#include "../utils/profiler.h"
+#include "fft_test_log.h"
 #include "librpa.hpp"
 
 using namespace librpa_int;
@@ -363,6 +366,52 @@ struct Observables
     std::vector<Complex> exx_rspace;
     ResponseOperators response;
 };
+
+// A non-null G0W0 object makes the public QP getter skip the self-energy build.
+void check_grid_retry(librpa::Handler &handler, Dataset &ds, const librpa::Options &options)
+{
+    assert(!ds.p_g0w0 && !ds.p_chi0);
+    librpa::G0W0QpeResult first;
+    for (bool repeat_time : {true, false})
+    {
+        auto bad = options;
+        bad.tfgrids_type = LIBRPA_TFGRID_EVEN_SPACED_TF;
+        bad.nfreq = 2;
+        bad.tfgrids_freq_interval = repeat_time ? 0.5 : 0.;
+        bad.tfgrids_time_interval = repeat_time ? 0. : 0.5;
+        {
+            FFTTestLog log;
+            bool rejected = false;
+            try
+            {
+                global::ScopedTimer caller("grid_retry_caller");
+                handler.build_g0w0_sigma(bad);
+            }
+            catch (const std::runtime_error &error)
+            {
+                const auto expected = repeat_time ? "distinct finite time nodes"
+                                                  : "distinct finite frequency nodes";
+                rejected = std::string(error.what()).find(expected) != std::string::npos;
+            }
+            assert(rejected);
+            assert(!ds.p_g0w0 && !ds.p_chi0);
+            assert(log.str().find("Attempting to stop timer") == std::string::npos);
+        }
+
+        // Request a state on every rank. No explicit rebuild or handler reset.
+        const auto qp = handler.get_g0w0_qpe_kgrid(options, 1, {0}, 0, 1, {0.}, {0.});
+        assert(ds.p_g0w0 && ds.p_g0w0->is_rspace_built());
+        assert(qp.eqp.size() == 1 && std::isfinite(qp.eqp[0]));
+        assert(qp.sigc.size() == 1 && std::isfinite(std::abs(qp.sigc[0])) && std::abs(qp.sigc[0]) > 1e-8);
+        if (repeat_time)
+            first = qp;
+        else
+        {
+            assert(std::abs(qp.eqp[0] - first.eqp[0]) < 1e-10);
+            assert(std::abs(qp.sigc[0] - first.sigc[0]) < 1e-10);
+        }
+    }
+}
 
 // Hold the computed G/W fixed and supply an analytic diagonal Sigma to the
 // actual public band APIs. This isolates continuation failures from GW building.
@@ -805,7 +854,10 @@ Observables calculate(const Model &model, const bool symmetry, const bool irredu
     }
     else
         output.exx = handler.get_exx_pot_kgrid(options, 1, points, 0, 6);
-    handler.build_g0w0_sigma(options);
+    if (!symmetry && !model.rotated_spin_basis && mesh_order == 3 && mesh_z == 3)
+        check_grid_retry(handler, *ds, options);
+    else
+        handler.build_g0w0_sigma(options);
     // Retain the matrices already used for projection, without writing files.
     ds->p_g0w0->output_sigc_ks_mat_kf = true;
     const auto vxc = std::vector<double>(output.exx.size(), 0.0);

@@ -6,32 +6,38 @@ LibRPA is designed to provide efficient and scalable implementations of various 
 
 ![Framework of RPA calculation](../assets/librpa_flowchart.png)
 
+## RPA interface to FHI-aims
+
+![RPA interface to FHI-aims](../assets/aims_interface.png)
+
+## RPA interface to ABACUS
+
+![RPA interface to ABACUS](../assets/abacus_interface.png)
+
 ## Spatial Fourier transforms
 
-LibRPA uses its built-in double-precision CPU FFT in all builds. No external
-FFT library, CMake option or input keyword is needed. Each rank transforms
-its local matrix blocks with OpenMP. The local FFT kernel uses no MPI
-communication. Standalone EXX and G₀W₀ collectively check for Coulomb
+LibRPA evaluates [lattice Fourier transforms on uniform meshes](../theory/symmetry.md#lattice-fourier-transforms-on-uniform-meshes)
+with its built-in double-precision CPU FFT in all builds.
+Each rank transforms its local matrix blocks with OpenMP and uses no MPI
+communication. Standalone EXX and one-shot GW collectively check for Coulomb
 preparation errors, including packing errors before the symmetry matrix sum.
 The minimax time and frequency transforms still use their original quadrature
 weights and sine or cosine matrices.
 
-- Space-time χ₀ uses the positive phase from R to q. The spin factor
-  is applied once. Real matrix elements are transformed independently.
-- Wc and the Coulomb matrix V use the negative phase and the full-grid
-  normalization 1/N from q to R. Dense Wc reuses its packed buffer.
+- The space-time χ₀ calculation transforms real matrix elements
+  independently from R to q and applies the spin factor once.
+  It releases R blocks after their last use and stores the complex q
+  output separately.
+- In the inverse transform from q to R, dense Wc reuses its packed buffer.
   Atom-pair Wc reuses exclusively owned full-grid matrices. Shared inputs
   and expanded symmetry partners use separate output storage.
-- χ₀ releases R blocks after their last use. Its complex q output has
-  separate storage. The Coulomb transform preserves V(q) for screening.
+  The Coulomb transform preserves V(q) for screening.
 - With k-distributed eigenvectors, the k-local EXX and GW self-energy
-  projections use the positive phase at each remapped lattice image.
-  For both SCF and band targets, they use the FFT when the targets form
+  projections use the FFT when the SCF or band targets form
   a complete Cartesian mesh with more than one point and the local atom
   pair has more than one R block. Otherwise they sum the phases directly.
-- Density matrices and Green functions already include k-point weights.
-  Their local inverse transforms reuse output storage without applying a
-  second factor of 1/N. Distributed k sums retain their existing reductions.
+- The local inverse transforms of the density matrix and Green's function
+  reuse output storage. Distributed k sums retain their existing reductions.
   Each rank uses the FFT for large local sums and a phase matrix product
   for small subsets where zero-filling the full mesh can cost more.
   The serial LibRI builders only batch full AO matrices up to 64 MiB.
@@ -40,22 +46,13 @@ weights and sine or cosine matrices.
   CPU FFT. Single-point queries and independent validation sums remain direct.
 
 Missing R or q inputs contribute zero on the full Born–von Karman grid.
-Each rank reads out only its requested points. For a shifted mesh, the FFT
-applies the shift as a phase on the actual R coordinates. Different shifts
-require separate FFTs. Crystal symmetry rotations and time reversal restore
+Each rank reads out only its requested points. LibRPA performs a separate
+FFT for each mesh shift. Crystal symmetry rotations and time reversal restore
 q-star members before the inverse FFT. A length-one FFT kernel leaves its
 input unchanged. The shift phase and the scale set by the caller still apply.
 
 The FFT uses mixed radices and Bluestein’s algorithm for axes with prime
 factors above 31. Floating-point summation order can change roundoff.
-
-## RPA interface to FHI-aims
-
-![RPA interface to FHI-aims](../assets/aims_interface.png)
-
-## RPA interface to ABACUS
-
-![RPA interface to ABACUS](../assets/abacus_interface.png)
 
 ## QSGW task boundary
 
@@ -80,7 +77,7 @@ output conventions.
 Checkpoint state, serialization and input comparison live in
 `src/core/qsgw/checkpoint`. For filenames, switches and continuation examples,
 see the [QSGW user guide](../user_guide/qsgw.md#checkpoint-continuation).
-The source-only note `docs/theory/qsgw/staticization.md` describes the self-energy map.
+See [the static correlation potential](../theory/qsgw/staticization.md) for the self-energy map.
 
 ### Reference state and saved payload
 
