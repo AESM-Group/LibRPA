@@ -49,11 +49,13 @@ ctest --test-dir build --output-on-failure
 - Give each bug fix a test that fails without it. Choose a
   [regression test or verification script](docs/develop/develop_tips.md#regression-tests-and-verification-scripts)
   according to where the expected result comes from.
-- For refactors, keep existing references and quantify any differences from
-  reordering floating-point operations. For method changes, give
+- For refactors, keep existing reference values and quantify any differences
+  from reordering floating-point operations. For method changes, give
   [independent evidence](docs/develop/develop_tips.md#numerical-evidence).
 - Generate references from actual runs. Never edit numerical values by hand.
-  Give the physical reason for each reference change.
+  Explain each reference update. Give the physical reason for changes to
+  numerical values. If only the file format or layout changes, show that
+  the decoded values are unchanged.
 - Never change references, tolerances, comparators or extraction patterns to
   make a test pass.
 

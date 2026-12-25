@@ -148,9 +148,8 @@ Give evidence that supports the claim. Each type of evidence has limits.
 
 The standard depends on the type of change:
 
-- A refactor keeps the behavior, so existing references do not change. If it
-  changes the order of operations, give the floating-point difference that it
-  allows.
+- A refactor preserves behavior. Keep the existing reference values and
+  quantify any differences due to the order of floating-point operations.
 - A method change needs independent evidence. Agreement with the old results
   does not show that the new method is correct.
 
@@ -193,8 +192,11 @@ Generate reference outputs from actual runs. Record the generating commit
 in the case's `refhash` label in `testsuite.xml`. If you extract or convert
 values, document the input files, commands and units in the case's `README.md`
 so another developer can reproduce them. Never edit numerical values by hand.
-Keep existing references when the results agree within tolerance. Give the
-physical reason for each reference change. See `regression_tests/README.md`
+
+Keep the existing reference values when the results agree within tolerance.
+Explain each reference update. If numerical values change, give the physical
+reason. If only the file format or layout changes, show that the decoded
+values are unchanged. See the [reference update guidelines](https://github.com/AESM-Group/LibRPA/blob/master/regression_tests/README.md#reference-update-guidelines)
 for the procedure.
 
 ### Running tests
@@ -208,27 +210,9 @@ python -m unittest discover -s regression_tests/backend/comparisons -p 'test_cmp
 PYTHONPATH="$PWD/regression_tests:$PWD" python -m unittest discover -s regression_tests/backend -p 'test_*.py'
 ```
 
-CMake prepares the dependencies during configuration. For an offline build,
-[download the archives in advance](../user_guide/install.md#offline-installation).
-After [building with tests enabled](../user_guide/install.md#run-tests),
-run `ctest --test-dir build --output-on-failure` for the unit tests.
-Add `-R '^test_meanfield_mpi$'` to select the four-rank mean-field test.
-
-For driver regressions, run the following commands in `regression_tests/`.
-The first command lists the cases selected for a LibRI build on four ranks.
-The second runs them and compares the outputs with the stored references.
-
-```bash
-./run_regression.py list --use-libri -n 4
-./run_regression.py full ../build/chi0_main.exe --use-libri -n 4 -d workspace_np4 -o np4.log
-```
-
-Choose a fresh workspace and log file for each run. The `-f` option reuses
-a workspace and can overwrite previous results. Omit `--use-libri` for a
-build without LibRI. To select a single case, append
-`--only g0w0_aims_Si_sym_libri` to both commands. Build and runtime filters
-still apply. Check the names and number of cases that ran, since the runner
-can return success even when it selected no tests.
+See the [installation guide](../user_guide/install.md#run-tests) for unit
+tests and the [regression test guide](https://github.com/AESM-Group/LibRPA/blob/master/regression_tests/README.md#run-automatic-regression-test-and-analysis)
+for driver regressions.
 
 ## Numerical errors
 
