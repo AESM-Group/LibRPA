@@ -18,6 +18,7 @@
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
 #include "fft_projection_test.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
 
@@ -94,6 +95,37 @@ static atpair_R_mat_t make_single_atom_vr(const std::vector<std::pair<Vector3_Or
         vr[0][0][r] = std::move(mat);
     }
     return vr;
+}
+
+// Build from moved Coulomb blocks. Each block logs its release. All of them must be gone before
+// LibRI registers V, so that the source matrices never overlap with the contraction.
+static void build_consuming(Exx &exx, const AtomicBasis &basis, const Cs_LRI &cs,
+                            atpair_R_mat_t vr, const bool replicated)
+{
+    static const std::string release_marker = "Release source V block";
+    std::size_t n_blocks = 0;
+    for (auto &I : vr)
+        for (auto &J : I.second)
+            for (auto &R : J.second)
+            {
+                R.second = std::shared_ptr<matrix>(new matrix(*R.second), [](matrix *m) {
+                    global::ofs_myid << release_marker << '\n';
+                    delete m;
+                });
+                ++n_blocks;
+            }
+    FFTTestLog log;
+    exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, std::move(vr), replicated);
+    const std::string text = log.str();
+    const auto registration = text.find("Number of V keys");
+    if (registration == std::string::npos)
+        throw std::runtime_error("Missing LibRI Coulomb registration diagnostic");
+    std::size_t n_released = 0;
+    for (auto pos = text.find(release_marker); pos < registration;
+         pos = text.find(release_marker, pos + 1))
+        ++n_released;
+    if (n_released != n_blocks)
+        throw std::runtime_error("Moved EXX Coulomb blocks outlive the LibRI registration of V");
 }
 
 // The (isp = 0, bra, ket) channel of an EXX block container, or nullptr on a rank without it.
@@ -205,23 +237,16 @@ static void check_replicated_coulomb_semantics(const int n_spinor)
                    const bool replicated, const double threshold_v, long long &global_sends)
     {
         atpair_R_mat_t vr;
-        std::weak_ptr<matrix> weak_origin;
-        if (replicated || comm.myid == 0)
-        {
-            vr = make_single_atom_vr(blocks);
-            weak_origin = vr.at(0).at(0).at({0, 0, 0});
-        }
+        if (replicated || comm.myid == 0) vr = make_single_atom_vr(blocks);
         Exx exx(mf, basis, pbc, ctx, kctx, kctx, desc, desc, false, true);
         exx.libri_threshold_V = threshold_v;
         exx.output_exx_mat_r = false;
         long long local_sends = 0;
         {
             PeerIsendProbeScope probe(comm.myid);
-            exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, std::move(vr), replicated);
+            build_consuming(exx, basis, cs, std::move(vr), replicated);
             local_sends = probe.local_count();
         }
-        if (!weak_origin.expired())
-            throw std::runtime_error("Moved EXX Coulomb block was not released during build");
         global_sends = sum_peer_isends(comm, local_sends);
         return gather_exx_r(comm, pbc, exx, n_spinor);
     };
@@ -343,9 +368,6 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
     atpair_R_mat_t vr = FT_Vq(comm, basis, ctx, vq, pbc, true, qstar, &replicated);
     if (replicated != qstar)
         throw std::runtime_error("Unexpected Fourier output ownership receipt");
-    std::weak_ptr<matrix> weak_vr;
-    if (!vr.empty() && !vr.begin()->second.empty() && !vr.begin()->second.begin()->second.empty())
-        weak_vr = vr.begin()->second.begin()->second.begin()->second;
     // Use square BLACS groups: two ranks form two 1x1 groups, while four
     // ranks exercise the production 2x2 BLACS layout.
     const KPointBlacsProcessShape shape =
@@ -378,9 +400,7 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
     if (comm.is_root()) std::filesystem::create_directories(exx.output_dir);
     comm.barrier();
     exx.output_exx_mat_r = true;
-    exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, std::move(vr), replicated);
-    if (!weak_vr.expired())
-        throw std::runtime_error("Moved EXX Coulomb block was not released during build");
+    build_consuming(exx, basis, cs, std::move(vr), replicated);
 
     // Decode the file of one (bra, ket) channel, compare it with the in-memory blocks, and
     // return the sum over ranks of the R = 0 element, with the sign of the file.
@@ -450,6 +470,9 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         double magnitude = 0.0;
         for (std::size_t r = 0; r != actual.size(); ++r)
         {
+            // A NaN passes the tolerance checks. The returned total is the R = 0 entry of expected.
+            if (!std::isfinite(std::abs(actual[r])) || !std::isfinite(std::abs(expected[r])))
+                throw std::runtime_error("Nonfinite EXX output block");
             if (owners[r] > 1 || std::abs(actual[r] - expected[r]) > 1e-12)
                 throw std::runtime_error("EXX output block ownership or value mismatch");
             magnitude = std::max(magnitude, std::abs(actual[r]));
