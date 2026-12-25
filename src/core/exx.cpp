@@ -862,9 +862,9 @@ void Exx::build_impl(const LibrpaParallelRouting routing,
         routing != LIBRPA_ROUTING_RTAU && use_input_exx_coulomb_restore
         && !coul_mat_is_replicated && comm_h.nprocs > 1;
     if (skip_coulomb_comm)
-        global::lib_printf_root("Using replicated EXX Coulomb blocks locally without LibRI redistribution\n");
+        printf_comm_root(comm_h, "Using replicated EXX Coulomb blocks locally without LibRI redistribution\n");
     else if (partition_replicated_exx_coulomb)
-        global::lib_printf_root("Partitioning replicated EXX Coulomb blocks before additive LibRI communication\n");
+        printf_comm_root(comm_h, "Partitioning replicated EXX Coulomb blocks before additive LibRI communication\n");
 
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<double>>> V_libri;
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<cplxdb>>> V_libri_cplx;
