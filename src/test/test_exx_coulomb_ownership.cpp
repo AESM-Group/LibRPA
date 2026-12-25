@@ -135,6 +135,9 @@ static std::vector<cplxdb> gather_exx_r(const MpiCommHandler &comm,
         }
     MPI_Allreduce(MPI_IN_PLACE, values.data(), static_cast<int>(values.size() * 2),
                   MPI_DOUBLE, MPI_SUM, comm.comm);
+    for (const auto &v : values)
+        if (!std::isfinite(v.real()) || !std::isfinite(v.imag()))
+            throw std::runtime_error("Nonfinite real-space EXX block");
     return values;
 }
 
