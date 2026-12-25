@@ -35,6 +35,27 @@ The `Risk tier` workflow counts the added lines of production code and gives a
 warning above these limits. It does not count `thirdparty/`, `regression_tests/`,
 documentation, tests, and the generated Fortran stub module.
 
+### Agent review
+
+The author runs an agent review before requesting a human review, for example
+with `/code-review high <pull request number>` in Claude Code. Agent reviews
+are advisory and do not count as CI checks.
+
+Record the status of each agent review in the pull request template as
+`completed`, `failed`, or `not run`. A failed review with no findings does
+not show that the change is correct. If the agent review did not complete,
+the human reviewer examines the full change.
+
+Limit automatic agent reviews to three rounds per pull request, including the
+initial review. Human reviews do not count toward this limit. Reaching the
+limit does not imply approval.
+
+After the third round, the author and a maintainer examine the approach and
+any unresolved findings. The maintainer may request another round, for
+example if the implementation has changed substantially or a question about
+numerical correctness remains open. Each additional round requires an
+explicit request from a maintainer.
+
 ## Continuous integration
 
 `scheduler.yml` runs on each pull request and each push to `master`.
@@ -135,9 +156,10 @@ equation that the code implements: an equation in a paper, or a derivation in
 `docs/theory/`. If no paper gives the derivation, write it in `docs/theory/`.
 The reviewer compares the code with this equation, not with the old code.
 
-`utilities/check_risk_tier.py` applies the first group and gives the minimum
-tier. If you change the first group, change the script and this list together.
-Run the script before you open a pull request, with the base branch as `--base`:
+`utilities/check_risk_tier.py` checks the first group and reports the
+minimum tier for committed changes. If you change the first group, update
+the script and this list together. Before opening a pull request, run
+the script with the target branch as `--base`.
 
 ```bash
 python utilities/check_risk_tier.py --base upstream/master
@@ -156,7 +178,8 @@ conditions are true:
 
 - No reviewer responded in 24 hours.
 - The pull request has no more than 300 changed lines of production code.
-- The pull request has no open Important finding.
+- The pull request has no unresolved finding that requires a change before
+  merging.
 
 A reviewer then examines the merged change in the next 7 days.
 
@@ -181,6 +204,20 @@ The standard depends on the type of change:
   allows.
 - A method change needs independent evidence. Agreement with the old results
   does not show that the new method is correct.
+
+When using a model to demonstrate a numerical error, check that the
+calculation can produce the inputs to the model. For example, consider the
+momentum transfer $q=k-k'$ in a GW calculation. Along one reciprocal
+lattice direction, let a uniform mesh have $N$ points and a shift $s$
+in units of the mesh spacing. The points with indices $n$ and $n'$ have
+fractional coordinates $k=(n+s)/N$ and $k'=(n'+s)/N$. The common shift
+cancels, so $q=(n-n')/N$ modulo one.
+
+The shifted mesh with points $1/4$ and $3/4$ therefore gives a Γ-centered
+transfer mesh with points $0$ and $1/2$. A test that supplies $1/4$ and
+$3/4$ directly as transfers can check a Fourier transform at those points.
+To establish a phase error in the GW calculation, show how the error
+arises for the transfers that the calculation actually uses.
 
 ### Regression tests and verification scripts
 
@@ -243,28 +280,6 @@ build without LibRI. To select a single case, append
 `--only g0w0_aims_Si_sym_libri` to both commands. Build and runtime filters
 still apply. Check the names and number of cases that ran, since the runner
 can return success even when it selected no tests.
-
-## Agent review
-
-The author runs an agent review before requesting a human review, for example
-with `/code-review high <pull request number>` in Claude Code. `AGENTS.md` tells
-the agent to use `REVIEW.md`, and `CLAUDE.md` imports `AGENTS.md`. Agent reviews
-are advisory and do not count as CI checks.
-
-Record the status of each agent review in the pull request template as
-`completed`, `failed`, or `not run`. A failed review with no findings does
-not show that the change is correct. If the agent review did not complete,
-the human reviewer examines the full change.
-
-Limit automatic agent reviews to three rounds per pull request, including the
-initial review. Human reviews do not count toward this limit. Reaching the
-limit does not imply approval.
-
-After the third round, the author and a maintainer examine the approach and
-any unresolved findings. The maintainer may request another round, for
-example if the implementation has changed substantially or a question about
-numerical correctness remains open. Each additional round requires an
-explicit request from a maintainer.
 
 ## Numerical errors
 
