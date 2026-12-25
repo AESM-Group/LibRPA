@@ -40,8 +40,12 @@ void librpa_get_imaginary_frequency_grids(LibrpaHandler *h, const LibrpaOptions 
  * inputs must share this orientation. Atom-position phase must be zero.
  * Requires official LibRI Hartree support and complete directed coefficients
  * loaded with LIBRPA_ROUTING_LIBRI, with unique MPI ownership of each Cs block.
- * Supported for 3D bulk and strict-2D supercells (use_2d_dielectric=ON) when supplying
- * the bare 3D periodic supercell q=0 (G=0 omitted) metric matching periodic DFT Hartree.
+ * Only the q=0 Coulomb metric block is required on multi-k grids (via atom-pair
+ * or 2D-block setters, including subset or root-only MPI ownership).
+ * For bulk and slab calculations, supply the bare 3D periodic q=0 metric
+ * (G=0 omitted) matching periodic DFT Hartree. With use_2d_dielectric=ON,
+ * Hartree remains periodic. The host must verify that the slab is neutral
+ * and symmetric with zero out-of-plane dipole.
  *
  * @param h Handler.
  * @param p_opts Options; use_shrink_abfs selects both RI and auxiliary metric basis.
@@ -378,7 +382,13 @@ typedef int (*LibrpaQsgwOutputSink)(const LibrpaQsgwOutput *, void *user_data);
  * run. Do not modify or reenter the handler during run or its callbacks. Call prepare and
  * set_input collectively before the single run call. Creating the task also
  * drops any native head/wing full-grid frame that an earlier G0W0/cRPA task of
- * the same handler left behind: that frame belongs to the task that armed it. */
+ * the same handler left behind: that frame belongs to the task that armed it.
+ * Options must select parallel_routing = LIBRPA_ROUTING_LIBRI or
+ * LIBRPA_ROUTING_AUTO (resolved to LIBRPA_ROUTING_LIBRI), and RI coefficients
+ * must be loaded via librpa_set_lri_coeff with LIBRPA_ROUTING_LIBRI. With
+ * use_2d_dielectric = LIBRPA_SWITCH_ON and update_hartree != 0, Hartree
+ * feedback remains periodic; the host must verify that the slab is neutral
+ * and symmetric with zero out-of-plane dipole. */
 LibrpaQsgwTask *librpa_create_qsgw_task(LibrpaHandler *, const LibrpaOptions *,
                                         const LibrpaQsgwControls *);
 /** Collective preparation. If IBZ expansion is triggered, the handler's SCF

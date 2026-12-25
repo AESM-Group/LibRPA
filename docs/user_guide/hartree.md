@@ -80,9 +80,10 @@ The first implementation requires a complete Gamma-centered BZ mean-field grid, 
 periodic geometry (either 3D bulk or a 2D supercell with `use_2d_dielectric = true`),
 and no atomic-position Bloch phase (`bloch_ratom=0`). For `use_2d_dielectric = true`,
 supply the bare 3D periodic supercell `q=0` (`G=0` omitted) metric matching periodic
-DFT Hartree; for neutral, zero-dipole symmetric 2D slabs this agrees with
-open-boundary 2D Hartree up to a constant potential shift (polar slabs with a net
-out-of-plane dipole remain outside this scope). The producer's remaining Bloch convention must match the
+DFT Hartree. This use is limited to neutral, symmetric slabs with zero
+out-of-plane dipole. Periodic images can still affect the potential at
+finite vacuum spacing. For isolated slabs, check convergence with respect
+to vacuum spacing. The producer's remaining Bloch convention must match the
 computation API and native comparison; these restrictions are not a claim of
 support for arbitrary basis gauges. Only `parallel_routing=libri` is supported.
 `parallel_routing=auto` selects `libri` before any data input. Explicit `rtau`
@@ -149,8 +150,10 @@ prefix must match the auxiliary basis selected by `use_shrink_abfs`;
 the coefficients are folded consistently onto the integration mesh. Band paths
 use the resulting AO operator with the EXX BvK interpolation convention. The supported public
 route uses LibRI, a bare 3D periodic supercell `q=0` (`G=0` omitted) Coulomb
-metric (supported for both 3D bulk and `use_2d_dielectric = true` neutral zero-dipole
-symmetric 2D slabs), a complete unshifted Gamma-containing mesh,
+metric (supported for 3D bulk and for `use_2d_dielectric = true` neutral,
+symmetric slabs with zero out-of-plane dipole, where periodic images can still
+affect the potential at finite vacuum spacing and vacuum convergence should be
+checked), a complete unshifted Gamma-containing mesh,
 and `bloch_ratom=0`. Disabled behavior retains its previous requirements.
 
 `qsgw_hartree.csv` reports the entering and post-update density differences,

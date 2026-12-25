@@ -92,7 +92,8 @@ int main(int argc, char **argv)
               "prefix_coul_hartree = v1_coulomb_hartree_iq_\n"
               "prefix_lri_coeff_hartree = v1_Cs_hartree_data_\n",
               "qsgw");
-        require(driver::driver_params.qsgw_update_hartree &&
+        require(driver::driver_params.task == "qsgw" &&
+                    driver::driver_params.qsgw_update_hartree &&
                     driver::get_bool(driver::opts.use_2d_dielectric) &&
                     driver::driver_params.prefix_coul_hartree == "v1_coulomb_hartree_iq_" &&
                     driver::driver_params.prefix_lri_coeff_hartree == "v1_Cs_hartree_data_",

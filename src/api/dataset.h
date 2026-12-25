@@ -34,6 +34,8 @@ private:
     bool input_blacs_matloc_row_major_;
     bool comm_blacs_coul_initialized_;
     bool coul_blacs2ap_redistributed_;
+    std::size_t redistributed_vq_q_count_ = 0;
+    std::size_t redistributed_vq_cut_q_count_ = 0;
     bool eigvecs_kpara_redistributed_;
     bool eigvecs_kpara_2d_redistributed_;
     bool band_eigvecs_kpara_2d_redistributed_;
@@ -167,7 +169,7 @@ public:
     void free();
 
     void initialize_comm_blacs_coul();
-    void redistribute_coulomb_blacs2ap();
+    void redistribute_coulomb_blacs2ap(bool require_all_q = true);
     void finalize_comm_blacs_coul();
 
     void redistribute_eigvecs_kpara();

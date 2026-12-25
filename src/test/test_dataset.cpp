@@ -234,6 +234,62 @@ static void test_redistribute_blacs2ap_np4(const std::vector<size_t> &nbs)
     assert(n_pairs == ds.atpairs_local.size());
     ds.finalize_comm_blacs_coul();
     ds.vq_block_loc.clear();
+    ds.vq.clear();
+
+    // Root-only 2D block layout (non-root ranks have MPI_COMM_NULL Coulomb subgroups),
+    // exercising both full-q and Gamma-only redistribution across all 4 ranks.
+    for (const bool gamma_only : {false, true})
+    {
+        if (ds.comm_h.myid == 0)
+        {
+            ds.vq_lbrow = 0;
+            ds.vq_ubrow = m;
+            ds.vq_lbcol = 0;
+            ds.vq_ubcol = n;
+            const int nq_supply = gamma_only ? 1 : nkpts;
+            for (int ik = 0; ik < nq_supply; ++ik)
+            {
+                Matz block(m, n, MAJOR::COL);
+                for (int r = 0; r < m; ++r)
+                    for (int c = 0; c < n; ++c)
+                        block(r, c) = std::complex<double>(1.0 + ik + 0.1 * r, 0.05 * (c - r));
+                ds.vq_block_loc[ds.pbc.klist[ik]] = std::move(block);
+            }
+        }
+        ds.redistribute_coulomb_blacs2ap(!gamma_only);
+        size_t root_only_pairs = 0;
+        const size_t expected_qs = gamma_only ? 1 : as_size(nkpts);
+        for (const auto &[I, Jqmap] : ds.vq)
+        {
+            root_only_pairs += Jqmap.size();
+            for (const auto &[J, qmap] : Jqmap)
+            {
+                assert(qmap.size() == expected_qs);
+                const auto &gmat = *qmap.at(ds.pbc.klist[0]);
+                assert(std::abs(gmat(0, 0) - std::complex<double>(1.0 + 0.1 * ds.basis_aux.get_part_range()[I],
+                                                                  0.05 * (int(ds.basis_aux.get_part_range()[J]) -
+                                                                          int(ds.basis_aux.get_part_range()[I])))) <
+                       1.0e-14);
+            }
+        }
+        assert(root_only_pairs == ds.atpairs_local.size());
+        if (gamma_only && nkpts > 1)
+        {
+            bool rejected_full_q = false;
+            try
+            {
+                ds.redistribute_coulomb_blacs2ap(true);
+            }
+            catch (const std::exception &)
+            {
+                rejected_full_q = true;
+            }
+            assert(rejected_full_q);
+        }
+        ds.finalize_comm_blacs_coul();
+        ds.vq_block_loc.clear();
+        ds.vq.clear();
+    }
 
     ds.free();
 }

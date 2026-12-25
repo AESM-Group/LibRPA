@@ -17,21 +17,25 @@
 
 namespace librpa_int {
 
-static bool are_equivalent_symmetry_qpoints(const Vector3_Order<double>& lhs,
+static bool are_equivalent_symmetry_qpoints(const Matrix3& latvec,
+                                            const Vector3_Order<double>& lhs,
                                             const Vector3_Order<double>& rhs,
                                             const double tol = 1e-5)
 {
+    const auto lhs_frac = latvec * lhs;
+    const auto rhs_frac = latvec * rhs;
     const auto same_component = [tol](const double lhs_component, const double rhs_component) {
         return std::abs((lhs_component - rhs_component) - std::round(lhs_component - rhs_component))
                < tol;
     };
-    return same_component(lhs.x, rhs.x) && same_component(lhs.y, rhs.y)
-           && same_component(lhs.z, rhs.z);
+    return same_component(lhs_frac.x, rhs_frac.x) && same_component(lhs_frac.y, rhs_frac.y)
+           && same_component(lhs_frac.z, rhs_frac.z);
 }
 
 template <typename QMap>
 static typename QMap::const_iterator find_matching_symmetry_qpoint(
     const QMap& q_map,
+    const Matrix3& latvec,
     const Vector3_Order<double>& q_target)
 {
     const auto exact_iter = q_map.find(q_target);
@@ -40,9 +44,52 @@ static typename QMap::const_iterator find_matching_symmetry_qpoint(
         return exact_iter;
     }
 
-    return std::find_if(q_map.begin(), q_map.end(), [&q_target](const auto& entry) {
-        return are_equivalent_symmetry_qpoints(entry.first, q_target);
+    return std::find_if(q_map.begin(), q_map.end(), [&latvec, &q_target](const auto& entry) {
+        return are_equivalent_symmetry_qpoints(latvec, entry.first, q_target);
     });
+}
+
+static std::vector<const SymmetryKStarGridMappingEntry*>
+select_symmetry_qstar_vq_star_entries(const SymmetryContext& ctx, const PeriodicBoundaryData& pbc)
+{
+    std::vector<const SymmetryKStarGridMappingEntry*> star_entries;
+    if (!ctx.available || ctx.kstars.empty() ||
+        ctx.kstar_grid_mapping.size() != pbc.kfrac_list.size())
+    {
+        return star_entries;
+    }
+    if (ctx.kstars.size() == pbc.kfrac_list.size())
+    {
+        star_entries.reserve(ctx.kstar_grid_mapping.size());
+        for (const auto& entry : ctx.kstar_grid_mapping)
+        {
+            star_entries.push_back(&entry);
+        }
+        return star_entries;
+    }
+
+    const auto representative_indices =
+        build_symmetry_full_grid_kstar_representative_indices(ctx, pbc.kfrac_list);
+    if (representative_indices.size() != ctx.kstars.size())
+    {
+        return {};
+    }
+    star_entries.reserve(ctx.kstars.size());
+    for (std::size_t istar = 0; istar != ctx.kstars.size(); ++istar)
+    {
+        const int iq_rep = representative_indices[istar];
+        const auto entry_iter = std::find_if(
+            ctx.kstar_grid_mapping.cbegin(), ctx.kstar_grid_mapping.cend(),
+            [istar, iq_rep](const SymmetryKStarGridMappingEntry& entry) {
+                return entry.star_list_index == static_cast<int>(istar) && entry.iq_ibz == iq_rep;
+            });
+        if (entry_iter == ctx.kstar_grid_mapping.cend())
+        {
+            return {};
+        }
+        star_entries.push_back(&(*entry_iter));
+    }
+    return star_entries;
 }
 
 static std::map<atom_t, size_t> build_atom_nabf_map(const AtomicBasis& basis_abf)
@@ -58,7 +105,8 @@ static std::map<atom_t, size_t> build_atom_nabf_map(const AtomicBasis& basis_abf
 static bool has_complete_symmetry_abf_ibz_coverage(
     const atpair_k_cplx_mat_t& blocks_by_q_ibz,
     const std::map<atom_t, size_t>& atom_nabf,
-    const PeriodicBoundaryData& pbc)
+    const PeriodicBoundaryData& pbc,
+    const std::vector<const SymmetryKStarGridMappingEntry*>& star_entries)
 {
     for (std::size_t atom_i = 0; atom_i < atom_nabf.size(); ++atom_i)
     {
@@ -82,9 +130,10 @@ static bool has_complete_symmetry_abf_ibz_coverage(
             const auto& q_blocks =
                 has_upper ? upper_iter->second.at(static_cast<atom_t>(atom_j))
                           : lower_iter->second.at(static_cast<atom_t>(atom_i));
-            for (const auto& q_ibz : pbc.klist)
+            for (const auto* entry : star_entries)
             {
-                if (find_matching_symmetry_qpoint(q_blocks, q_ibz) == q_blocks.end())
+                const auto& q_ibz = pbc.klist.at(static_cast<std::size_t>(entry->iq_ibz));
+                if (find_matching_symmetry_qpoint(q_blocks, pbc.latvec, q_ibz) == q_blocks.end())
                 {
                     return false;
                 }
@@ -96,6 +145,7 @@ static bool has_complete_symmetry_abf_ibz_coverage(
 
 static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blocks_for_q(
     const atpair_k_cplx_mat_t& blocks_by_q,
+    const Matrix3& latvec,
     const Vector3_Order<double>& q_ibz_internal)
 {
     librpa_int::symmetry_atom_block_matrix_map_t blocks_ibz;
@@ -105,7 +155,8 @@ static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blo
         for (const auto& atom_j_pair : atom_i_pair.second)
         {
             const auto atom_j = atom_j_pair.first;
-            const auto q_iter = find_matching_symmetry_qpoint(atom_j_pair.second, q_ibz_internal);
+            const auto q_iter =
+                find_matching_symmetry_qpoint(atom_j_pair.second, latvec, q_ibz_internal);
             if (q_iter != atom_j_pair.second.end())
             {
                 if (!q_iter->second) throw std::runtime_error("Null symmetry V(q) block");
@@ -200,18 +251,20 @@ static librpa_int::symmetry_atom_block_matrix_map_t build_symmetry_blocks_from_d
 static librpa_int::symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_collective(
     const MpiCommHandler& comm_h,
     const atpair_k_cplx_mat_t& blocks_by_q_ibz,
+    const Matrix3& latvec,
     const Vector3_Order<double>& q_ibz_internal,
     const std::map<atom_t, size_t>& atom_nabf)
 {
     if (comm_h.nprocs <= 1)
     {
-        return collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        return collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, latvec, q_ibz_internal);
     }
 
     // No rank may enter the matrix sum until all owners have packed their blocks.
     ComplexMatrix dense_local, dense_global;
     collective_all_stage(comm_h, "EXX symmetry Coulomb packing", [&]() {
-        const auto local = collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        const auto local =
+            collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, latvec, q_ibz_internal);
         dense_local = build_dense_symmetry_hermitian_matrix_from_local_blocks(local, atom_nabf);
         dense_global.create(dense_local.nr, dense_local.nc);
     });
@@ -253,13 +306,17 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     const auto target_atom_pairs =
         build_symmetry_full_target_atom_pairs(atom_nabf, return_ordered_atom_pair);
     SymmetryFFT restored(ctx, pbc, abf_layouts, atom_nabf, target_atom_pairs);
+    const auto star_entries = select_symmetry_qstar_vq_star_entries(ctx, pbc);
+    if (star_entries.size() != ctx.kstars.size())
+        throw std::runtime_error("Full-grid k-point input has no usable Coulomb k-star representatives");
 
-    for (const auto& star_mapping : ctx.kstar_grid_mapping)
+    for (const auto* star_entry : star_entries)
     {
+        const auto& star_mapping = *star_entry;
         const auto q_ibz_internal = pbc.klist.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         auto blocks_ibz = gather_symmetry_ibz_blocks_collective(
-            comm_h, blocks_by_q_ibz, q_ibz_internal, atom_nabf);
+            comm_h, blocks_by_q_ibz, pbc.latvec, q_ibz_internal, atom_nabf);
         if (blocks_ibz.empty())
         {
             continue;
@@ -288,17 +345,31 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
     {
         return false;
     }
+    const auto star_entries = select_symmetry_qstar_vq_star_entries(ctx, pbc);
+    if (star_entries.size() != ctx.kstars.size())
+    {
+        return false;
+    }
+    const auto& coul_reps = pbc.klist_coul.empty() ? pbc.klist : pbc.klist_coul;
+    const bool reps_in_coul = std::all_of(
+        star_entries.begin(), star_entries.end(), [&](const auto* entry) {
+            const auto& q = pbc.klist.at(static_cast<std::size_t>(entry->iq_ibz));
+            return std::any_of(coul_reps.begin(), coul_reps.end(), [&](const auto& qc) {
+                return are_equivalent_symmetry_qpoints(pbc.latvec, qc, q);
+            });
+        });
     const bool has_complete_or_distributed_coverage =
         comm_h.nprocs > 1
-        || has_complete_symmetry_abf_ibz_coverage(coulmat_k, atom_nabf, pbc);
+        || has_complete_symmetry_abf_ibz_coverage(coulmat_k, atom_nabf, pbc, star_entries);
     return ctx.available
            && !ctx.kstars.empty()
-           && ctx.kstars.size() == pbc.kfrac_list.size()
-           && ctx.kstar_grid_mapping.size() == ctx.kstars.size()
+           && ctx.kstar_grid_mapping.size() == pbc.kfrac_list.size()
            && ctx.count_kstar_members() == static_cast<std::size_t>(pbc.get_n_cells_bvk())
            && atom_nabf.size() == ctx.atom_to_type.size()
            && ctx.input_coord_frac.size() == atom_nabf.size()
-           && pbc.klist.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
+           && coul_reps.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
+           && ctx.kstars.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
+           && reps_in_coul
            && has_complete_or_distributed_coverage
            && !ctx.rspace_operations.empty();
 }
