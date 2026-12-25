@@ -201,6 +201,9 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         double magnitude = 0.0;
         for (std::size_t r = 0; r != actual.size(); ++r)
         {
+            // A NaN passes the tolerance checks. The returned total is the R = 0 entry of expected.
+            if (!std::isfinite(std::abs(actual[r])) || !std::isfinite(std::abs(expected[r])))
+                throw std::runtime_error("Nonfinite EXX output block");
             if (owners[r] > 1 || std::abs(actual[r] - expected[r]) > 1e-12)
                 throw std::runtime_error("EXX output block ownership or value mismatch");
             magnitude = std::max(magnitude, std::abs(actual[r]));
@@ -401,15 +404,13 @@ static std::vector<double> exchange_mirror(const int nk, const bool use_symmetry
                   comm.comm);
     for (const double x : h)
         if (!std::isfinite(x)) throw std::runtime_error("Nonfinite exchange of the mirror fixture");
-    // With on-site C = 0.5 on both sides, H_IJ is proportional to c_I c_J V_IJ.
-    const double scale = h[0] / (coeff[0] * coeff[0] * coulomb[0][0]);
+    // The four on-site RI terms give 4 * 0.5 * 0.5 = 1. The internal matrix stores -Sigma_x.
     if (!use_symmetry)
         for (int i = 0; i != n_atoms; ++i)
             for (int j = 0; j != n_atoms; ++j)
             {
-                const double expected = scale * coeff[i] * coeff[j] * coulomb[i][j];
-                const double actual = h[i * n_atoms + j];
-                if (std::abs(actual) < 1e-8 || std::abs(actual - expected) > 1e-12)
+                const double expected = coeff[i] * coeff[j] * coulomb[i][j];
+                if (std::abs(h[i * n_atoms + j] - expected) > 1e-12)
                     throw std::runtime_error("Unexpected reference exchange of the mirror fixture");
             }
     return h;
@@ -417,7 +418,10 @@ static std::vector<double> exchange_mirror(const int nk, const bool use_symmetry
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
+    int provided;
+    MPI_Init_thread(&argc, &argv, LIBRPA_MPI_THREAD_LEVEL, &provided);
+    if (provided < LIBRPA_MPI_THREAD_LEVEL)
+        throw std::runtime_error("Insufficient MPI thread support");
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io(false, "stdout", false);
     int failure = 0;
