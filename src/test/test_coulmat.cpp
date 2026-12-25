@@ -355,6 +355,79 @@ void test_symmetry_message_on_reordered_communicator()
     MPI_Comm_free(&split);
 }
 
+void test_screened_blocks_are_zero_in_qstar_restore()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    // Without full_kmap the mesh lists only the representatives of the q-stars.
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(3, 1, 1, {0.0, 0.0, 0.0, TWO_PI / 3.0, 0.0, 0.0}, {1.0 / 3.0, 2.0 / 3.0});
+    pbc.set_kq_mapping({0, 1}, {});
+    const auto symmetry = make_two_atom_inversion_context(pbc);
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+
+    // The off-diagonal pair is screened out at all q-points, then only at Gamma.
+    for (const double v01 : {0.0, 0.6})
+    {
+        atpair_k_cplx_mat_t vq;
+        for (const auto &q : pbc.klist)
+        {
+            add_scalar_vq_block(vq, 0, 0, q, 2.0);
+            add_scalar_vq_block(vq, 1, 1, q, 2.0);
+        }
+        if (v01 != 0.0) add_scalar_vq_block(vq, 0, 1, pbc.klist.at(1), v01);
+        scale_replicated_collective_input(vq);
+
+        bool replicated = false;
+        const auto vr = FT_Vq(comm, basis, symmetry, vq, pbc, true, true, &replicated);
+        for (const auto &r : pbc.Rlist)
+        {
+            const double diagonal = r == Vector3_Order<int>{0, 0, 0} ? 2.0 : 0.0;
+            const double off_diagonal = 2.0 * v01 * std::cos(TWO_PI * r.x / 3.0) / 3.0;
+            for (const atom_t i : {0, 1})
+                for (const atom_t j : {0, 1})
+                {
+                    const double expected = i == j ? diagonal : off_diagonal;
+                    const double actual = (*vr.at(i).at(j).at(r))(0, 0);
+                    if (std::abs(actual - expected) >= 1e-12)
+                        std::cerr << "Screened V(R): v01=" << v01 << " pair=(" << i << "," << j
+                                  << ") R=" << r.x << " actual=" << actual
+                                  << " expected=" << expected << std::endl;
+                    assert(std::abs(actual - expected) < 1e-12);
+                }
+        }
+        assert(replicated);
+    }
+}
+
+void test_input_threshold_uses_complex_modulus()
+{
+    std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> handler(
+        librpa_create_handler(global::mpi_comm_global_h.comm), librpa_destroy_handler);
+    const auto ds = api::get_dataset_instance(handler.get());
+    ds->pbc = make_full_pbc();
+    const auto stored = [&](const std::complex<double> value, const double threshold) {
+        const double re = value.real(), im = value.imag();
+        const double packed[] = {re, im};
+        ds->vq.clear();
+        ds->vq_cut.clear();
+        const auto h = handler.get();
+        librpa_set_aux_bare_coulomb_k_atom_pair(h, 1, 0, 0, 1, 1, &re, &im, threshold);
+        librpa_set_aux_bare_coulomb_k_atom_pair_packed(h, 1, 0, 1, 1, 1, packed, threshold);
+        librpa_set_aux_cut_coulomb_k_atom_pair(h, 1, 0, 0, 1, 1, &re, &im, threshold);
+        librpa_set_aux_cut_coulomb_k_atom_pair_packed(h, 1, 0, 1, 1, 1, packed, threshold);
+        return std::array<std::size_t, 2>{ds->vq[0].size(), ds->vq_cut[0].size()};
+    };
+    const std::array<std::size_t, 2> none{0, 0}, all{2, 2};
+    assert(stored({0.0, 0.5}, 0.1) == all);
+    assert(stored({0.5, 0.0}, 0.1) == all);
+    assert(stored({0.05, -0.05}, 0.1) == none);
+    // A zero threshold keeps every block, also one with nonfinite input.
+    assert(stored({0.0, 0.0}, 0.0) == all);
+    assert(stored({std::nan(""), 0.0}, 0.0) == all);
+}
+
 void test_malformed_symmetry_block_fails_collectively()
 {
     const auto &comm = global::mpi_comm_global_h;
@@ -496,6 +569,8 @@ int main(int argc, char* argv[])
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
     test_symmetry_message_on_reordered_communicator();
+    test_screened_blocks_are_zero_in_qstar_restore();
+    test_input_threshold_uses_complex_modulus();
     test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);
     test_malformed_block_fails_collectively(true);
