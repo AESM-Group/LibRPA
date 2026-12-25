@@ -10,14 +10,12 @@ serious failure is a plausible but incorrect result.
   problems outside the scope of the task separately.
 - Leave changes unstaged unless asked to stage or commit them. Stage only the
   files or hunks relevant to the task.
-- Keep [library code](docs/develop/develop_tips.md#a-few-c-guidelines)
+- Keep [library code](docs/develop/develop_tips.md#library-and-driver)
   independent of the driver and host-specific conventions.
-- Follow the checklist for [runtime options](docs/develop/develop_tips.md#adding-new-runtime-options),
-  [public APIs and wrappers](docs/develop/develop_tips.md#extending-the-public-api),
-  [driver tasks](docs/develop/develop_tips.md#adding-a-driver-task) or
-  [dependencies](docs/develop/develop_tips.md#adding-a-dependency).
+- Follow the relevant checklist in
+  [Common development tasks](docs/develop/develop_tips.md#common-development-tasks).
 - After changing `binding/fortran/librpa_f03.f90`,
-  [regenerate the stub and test the binding](docs/develop/develop_tips.md#fortran-binding).
+  [regenerate the stub and test the binding](docs/develop/develop_tips.md#updating-the-fortran-binding).
 
 ## MPI
 
