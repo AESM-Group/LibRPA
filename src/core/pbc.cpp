@@ -575,6 +575,13 @@ bool is_gamma_point(const Vector3_Order<double> &kpt, double thres)
         && -thres < kpt.z && kpt.z < thres;
 }
 
+bool is_gamma_point(const Vector3_Order<double> &kpt, const PeriodicBoundaryData &pbc,
+                    double thres)
+{
+    if (!pbc.is_latt_set()) return is_gamma_point(kpt, thres);
+    return nearly_integer_vector(pbc.latvec * kpt, thres);
+}
+
 bool is_gamma_point(const Vector3_Order<int> &kpt_int)
 {
     return kpt_int.x == 0 && kpt_int.y == 0 && kpt_int.z == 0;

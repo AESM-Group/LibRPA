@@ -162,8 +162,9 @@ does not infer a path from molecular or periodic geometry.
 
 `qsgw` is the only QSGW task name. Older inputs containing
 `task = qsgw_band` must change that value to `task = qsgw`; the former task has
-been removed. Band-path selection still follows the input metadata. Option 6
-uses the unchanged current-HR prescription described below.
+been removed. Band-path selection still follows the input metadata. Live
+current-HR analytic head/wing feedback uses `option_dielect_func = 3, 4, or 53`
+with `qsgw_headwing_velocity = current_hr` as described below.
 
 `qsgw_unoccupied_keep`, `qsgw_cut_mode`, and `qsgw_cut_shift_ha` select the cut.
 The former `qsgw_band0_*` names are removed and rejected. An explicitly selected cut
@@ -267,12 +268,13 @@ behavior. Option 5 uses external dielectric data and cannot update the live stat
 | 4 | Head only | All three sources below |
 | 53 | Head and wings along the projected s-subspace direction | `current_hr`, `rotate_reference` |
 
-Option 53 requires three-dimensional screening and the ScaLAPACK Wc path.
-The auxiliary shell metadata must describe the active basis. The s-only bare
-Coulomb block must be real symmetric with a positive leading mode that retains
-a nonzero projection after filtering. Changing the option requires a fresh run.
-The velocity and wing are refreshed once per outer GW update. The native mode
-remains experimental.
+Option 53 requires three-dimensional screening. The distributed Wc path also
+supports DDLA. The auxiliary shell metadata must describe the active basis.
+The s-only block of the screening Coulomb matrix (full by default, cut when
+`use_fullcoul_eps = false`) must be real symmetric with a positive leading mode
+that retains a nonzero projection after filtering. Changing the option requires
+a fresh run. The velocity and wing are refreshed once per outer GW update. The
+native mode remains experimental.
 
 | Value | Velocity used by each entering update |
 | --- | --- |
@@ -300,13 +302,6 @@ use_kpara_scf_eigvec = false
 use_symmetry_rpa = false
 use_symmetry_gw = false
 use_symmetry_exx = false
-```
-
-The previous equivalent selection remains supported with the same inputs:
-
-```ini
-option_dielect_func = 3
-qsgw_headwing_velocity = current_hr
 ```
 
 `qsgw_fn_sr` defaults to `srs1_nao.csr` and `qsgw_fn_rr` to `rr.csr`; ordinary
@@ -429,7 +424,8 @@ the cut reference used for residuals does not replace those entering eigenpairs.
 
 ### Strict two-dimensional screening
 
-Option 6 can use the strict-2D complete Gamma-cell Wc route. In addition to
+Option 3 with `qsgw_headwing_velocity = current_hr` (or `rotate_reference`) can
+use the strict-2D complete Gamma-cell Wc route. In addition to
 the native H/S/r inputs above, supply the matching producer-generated
 [`librpa_2d_coulomb_head.txt`](../develop/dataset_format.md#librpa_2d_coulomb_headtxt)
 and select:

@@ -32,11 +32,18 @@ inline GWOptics gw_optics(const LibrpaOptions& opts)
                                                    : GWOptics{};
 }
 
-inline const char* gw_optics_error(const LibrpaOptions& opts)
+inline const char* gw_optics_error(int option, LibrpaSwitch use_2d_dielectric)
 {
-    if (gw_optics(opts).s_projection && opts.use_2d_dielectric == LIBRPA_SWITCH_ON)
+    if (gw_optics(option).s_projection && use_2d_dielectric == LIBRPA_SWITCH_ON)
         return "option_dielect_func=53 requires use_2d_dielectric=false";
     return nullptr;
+}
+
+inline const char* gw_optics_error(const LibrpaOptions& opts)
+{
+    return opts.replace_w_head == LIBRPA_SWITCH_ON
+               ? gw_optics_error(opts.option_dielect_func, opts.use_2d_dielectric)
+               : nullptr;
 }
 
 inline const char* qsgw_optics_error(const LibrpaOptions& opts, std::string_view velocity)

@@ -107,6 +107,8 @@ int main(int argc, char **argv)
             o.use_2d_dielectric = LIBRPA_SWITCH_ON;
             require(!librpa_int::gw_optics(o).head && !librpa_int::gw_optics_error(o),
                     "replace_w_head=OFF must disable optical error checks");
+            require(librpa_int::gw_optics_error(53, true) != nullptr,
+                    "direct option 53 + 2D check must fail independent of replace_w_head");
             o.replace_w_head = LIBRPA_SWITCH_ON;
             require(librpa_int::gw_optics_error(o) != nullptr,
                     "option 53 with use_2d_dielectric=ON must fail");
@@ -147,6 +149,10 @@ int main(int argc, char **argv)
         reject_optics("qsgw", "qsgw_update_hartree = false\nreplace_w_head = true\n"
                               "option_dielect_func = 5\nqsgw_headwing_velocity = current_hr\n",
                       "QSGW requires an analytic head");
+        reject_optics("qsgw", "qsgw_update_hartree = false\nread_sigc_mat_rf = true\n",
+                      "read_sigc_mat_rf is unsupported");
+        reject_optics("qsgw", "qsgw_update_hartree = false\nread_sigc = true\n",
+                      "read_sigc_mat_rf is unsupported");
         reject_optics("g0w0", "replace_w_head = true\noption_dielect_func = 53\n"
                               "use_2d_dielectric = true\n",
                       "requires use_2d_dielectric=false");

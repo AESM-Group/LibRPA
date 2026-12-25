@@ -749,6 +749,7 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     pds->p_headwing->ibz_occupations_star_weighted =
         !restore_mf.active && (driver::driver_params.input_preset == "abacus" ||
                                driver::driver_params.input_preset == "abacus-legacy");
+    pds->p_headwing->has_reference_wfc = restore_mf.active;
     pds->p_headwing->debug = librpa_int::global::should_output(LIBRPA_VERBOSE_DEBUG);
     // Symmetry-aware head/wing uses the same active k-list as the main LibRPA
     // path: full BZ without symmetry, IBZ with input k-star metadata.

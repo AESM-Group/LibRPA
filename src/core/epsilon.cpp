@@ -1197,7 +1197,7 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
         // lib_printf("coul_block\n%s", str(coul_block).c_str());
         const bool replace_gamma_headwing =
             headwing_settings.enabled && headwing_settings.option_dielect_func == 3 &&
-            is_gamma_point(q);
+            is_gamma_point(q, chi0.pbc);
         matrix_m<std::complex<double>> sqrtveig_blacs;
         int n_nonsingular_headwing = 0;
         if (replace_gamma_headwing)
@@ -2514,7 +2514,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
     };
     for (const auto &q : qpts)
     {
-        const bool gamma_point = is_gamma_point(q);
+        const bool gamma_point = is_gamma_point(q, chi0.pbc);
         const bool strict_2d_complete_wc_gamma = use_strict_2d_complete_wc_gamma_route(
             replace_w_head, option_dielect_func, df_headwing && df_headwing->use_2d_dielectric,
             gamma_point, has_head_data);

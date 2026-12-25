@@ -110,6 +110,8 @@ jobs:
             --work-dir workspace_qsgw_restart --ranks 4 --case h2o-band
           python verification/verify_qsgw_headwing.py --binary ../build_libri/chi0_main.exe \
             --work-dir workspace_qsgw_headwing --ranks 4 --case aims-rotate
+          python verification/verify_qsgw_headwing.py --binary ../build_libri/chi0_main.exe \
+            --work-dir workspace_qsgw_headwing_opt53 --ranks 4 --case aims-rotate --option 53
       - name: Bare chi0 export with crystal symmetry and shrink
         run: |
           source /opt/intel/oneapi/setvars.sh
@@ -189,8 +191,8 @@ jobs:
             regression_tests/workspace_qsgw_restart/**/librpa.in
             regression_tests/workspace_qsgw_restart/**/librpa.d/qsgw_*.dat
             regression_tests/workspace_qsgw_restart/**/librpa.d/qsgw_qp.csv
-            regression_tests/workspace_qsgw_headwing/**/run.log
-            regression_tests/workspace_qsgw_headwing/comparison.json
-            regression_tests/workspace_qsgw_headwing/**/librpa.in
-            regression_tests/workspace_qsgw_headwing/**/librpa.d/qsgw_*.dat
-            regression_tests/workspace_qsgw_headwing/**/librpa.d/qsgw_qp.csv
+            regression_tests/workspace_qsgw_headwing*/**/run.log
+            regression_tests/workspace_qsgw_headwing*/comparison.json
+            regression_tests/workspace_qsgw_headwing*/**/librpa.in
+            regression_tests/workspace_qsgw_headwing*/**/librpa.d/qsgw_*.dat
+            regression_tests/workspace_qsgw_headwing*/**/librpa.d/qsgw_qp.csv

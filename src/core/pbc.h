@@ -117,6 +117,8 @@ std::vector<Vector3_Order<double>> build_uniform_kmesh_frac(const Vector3_Order<
 int get_R_index(const std::vector<Vector3_Order<int>> &Rlist, const Vector3_Order<int> &R);
 
 bool is_gamma_point(const Vector3_Order<double> &kpt, double thres = 1.0e-5);
+bool is_gamma_point(const Vector3_Order<double> &kpt, const PeriodicBoundaryData &pbc,
+                    double thres = 1.0e-5);
 bool is_gamma_point(const Vector3_Order<int> &kpt);
 
 Vector3_Order<int> find_nearest_bvk_cell(const Vector3<double> &coord_frac_I,

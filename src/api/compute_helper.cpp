@@ -216,7 +216,8 @@ void librpa_prepare_native_velocity(LibrpaHandler *h, const LibrpaOptions *p_opt
             if (prepare_optical && p_opts->replace_w_head != LIBRPA_SWITCH_ON)
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Native optical preparation requires replace_w_head enabled");
-            if (const char *error = librpa_int::gw_optics_error(*p_opts))
+            if (const char *error = librpa_int::gw_optics_error(p_opts->option_dielect_func,
+                                                                p_opts->use_2d_dielectric))
                 throw LIBRPA_INVALID_ARGUMENT(error);
         });
     const auto &opts = *p_opts;

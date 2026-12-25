@@ -398,6 +398,10 @@ static void validate_input_parameters()
         if (driver::opts.use_kpara_scf_eigvec == LIBRPA_SWITCH_ON)
             throw std::runtime_error(
                 "QSGW fixed-basis iteration requires replicated SCF wavefunctions; set use_kpara_scf_eigvec = false");
+        if (driver::opts.read_sigc_mat_rf == LIBRPA_SWITCH_ON)
+            throw std::runtime_error(
+                "QSGW requires live self-energy updates; read_sigc_mat_rf is unsupported "
+                "(use qsgw_restart_file to continue a QSGW checkpoint)");
         if (params.qsgw_vxc_basis != "state" && params.qsgw_vxc_basis != "nao")
             throw std::runtime_error("qsgw_vxc_basis must be state or nao");
         if (params.qsgw_mixer != "none" && params.qsgw_mixer != "linear")

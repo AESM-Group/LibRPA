@@ -592,15 +592,25 @@ void Task::prepare()
 {
     if (prepared_) return;
     const auto& opts = options_;
-    if (const char* error = qsgw_optics_error(opts, controls_.qsgw_headwing_velocity))
-        throw LIBRPA_RUNTIME_ERROR(error);
+    collective_all_stage(
+        dataset_->comm_h, "QSGW task options",
+        [&]
+        {
+            if (const char* error = qsgw_optics_error(opts, controls_.qsgw_headwing_velocity))
+                throw LIBRPA_RUNTIME_ERROR(error);
+            if (enabled(opts.read_sigc_mat_rf))
+                throw LIBRPA_RUNTIME_ERROR(
+                    "QSGW requires live self-energy updates; read_sigc_mat_rf is unsupported "
+                    "(use qsgw_restart_file to continue a QSGW checkpoint)");
+            if (enabled(opts.use_kpara_scf_eigvec))
+                throw LIBRPA_RUNTIME_ERROR(
+                    "QSGW fixed-basis iteration requires replicated SCF wavefunctions; set "
+                    "use_kpara_scf_eigvec = false");
+            if (opts.parallel_routing != LIBRPA_ROUTING_LIBRI &&
+                opts.parallel_routing != LIBRPA_ROUTING_AUTO)
+                throw LIBRPA_RUNTIME_ERROR("QSGW requires parallel_routing=libri or auto");
+        });
     const bool update_head = gw_optics(opts).head;
-    if (enabled(opts.use_kpara_scf_eigvec))
-    {
-        throw LIBRPA_RUNTIME_ERROR(
-            "QSGW fixed-basis iteration requires replicated SCF wavefunctions; set "
-            "use_kpara_scf_eigvec = false");
-    }
 
     const auto& dataset = dataset_;
     auto& ibz_reference = ibz_reference_;
@@ -714,11 +724,6 @@ void Task::prepare()
                 }
             });
     }
-    if (opts.parallel_routing != LIBRPA_ROUTING_LIBRI &&
-        opts.parallel_routing != LIBRPA_ROUTING_AUTO)
-    {
-        throw LIBRPA_RUNTIME_ERROR("QSGW requires parallel_routing=libri or auto");
-    }
     prepared_ = true;
 }
 
@@ -775,6 +780,15 @@ void Task::run()
         if (controls_.interband_velocity)
         {
             prepare_interband_velocity(reference_velocity, reference);
+        }
+        if (dataset->p_headwing && dataset->p_headwing->has_reference_wfc)
+        {
+            align_distributed_velocity_to_reference_wfc(dataset->p_headwing->get_meanfield_df(),
+                                                        reference, reference_velocity,
+                                                        dataset->comm_h);
+        }
+        else if (controls_.interband_velocity)
+        {
             if (!dataset->p_headwing)
                 throw LIBRPA_RUNTIME_ERROR("QSGW reference velocity frame is unavailable");
             align_distributed_velocity_to_reference_wfc(dataset->p_headwing->get_meanfield_df(),

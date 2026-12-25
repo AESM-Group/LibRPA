@@ -375,9 +375,10 @@ blocks:
       `hrs1_nao.csr` in Ry (and `hrs2_nao.csr` for two physical collinear
       channels). The native DFT baseline and complete current correction use the
       same reconstruction as formal HR export; no velocity file is needed.
-      The convention requires `replace_w_head = true`. Option 3 with `current_hr` and
-      option 4 (head only) are both supported; option 3/4 with `reference` or
-      `rotate_reference` keeps its existing behavior.
+      The convention requires `replace_w_head = true`. Options 3 and 53 support
+      `current_hr` and `rotate_reference` (`option_dielect_func = 53` requires
+      `use_2d_dielectric = false`), and option 4 (head only) supports
+      `reference`, `rotate_reference`, and `current_hr`.
       This is an experimental full, unshifted mesh path with complete square
       AO-spinor/state frames and replicated wavefunctions. SOC uses one physical
       channel and two components with full-dimension S/r. Explicit magnetic

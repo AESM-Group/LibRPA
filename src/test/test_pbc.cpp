@@ -17,6 +17,20 @@ static void test_is_gamma_point()
     assert(is_gamma_point(Vector3_Order<double>{0.0, 0.0, 0.0}));
     assert(!is_gamma_point(Vector3_Order<double>{0.3, 0.2, 0.1}));
     assert(is_gamma_point(Vector3_Order<int>{0, 0, 0}));
+
+    PeriodicBoundaryData unset_pbc;
+    assert(is_gamma_point(Vector3_Order<double>{0.0, 0.0, 0.0}, unset_pbc));
+    assert(!is_gamma_point(Vector3_Order<double>{1.0, 0.0, 0.0}, unset_pbc));
+
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({2.0, 0.4, 0.0, 0.0, 3.0, 0.5, 0.0, 0.0, 4.0});
+    assert(is_gamma_point(Vector3_Order<double>{0.0, 0.0, 0.0}, pbc));
+    const Vector3<double> shifted_g = pbc.G.Transpose() * Vector3<double>{1.0, -2.0, 3.0};
+    const Vector3_Order<double> q_shifted{shifted_g.x, shifted_g.y, shifted_g.z};
+    assert(!is_gamma_point(q_shifted));
+    assert(is_gamma_point(q_shifted, pbc));
+    const Vector3<double> half_g = pbc.G.Transpose() * Vector3<double>{1.0, -1.5, 3.0};
+    assert(!is_gamma_point(Vector3_Order<double>{half_g.x, half_g.y, half_g.z}, pbc));
 }
 
 static void test_get_R_index()
