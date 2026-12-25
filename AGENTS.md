@@ -60,9 +60,9 @@ ctest --test-dir build --output-on-failure
 ## Reviews and pull requests
 
 - Use [REVIEW.md](REVIEW.md) for every review, including local `/code-review`.
-- Write clear commit messages in your preferred style.
-- We strongly recommend one topic per pull request. You may include minor
-  unrelated fixes if you identify them clearly, preferably in separate commits.
-- Complete the [PR template](.github/pull_request_template.md). Run
-  `python utilities/check_risk_tier.py --base <base branch>` for the minimum
-  tier and check the [remaining H conditions](docs/develop/develop_tips.md#risk-tiers).
+- Follow the [pull request guidelines](docs/develop/develop_tips.md#pull-requests)
+  for commit messages, scope and size.
+- Complete the [PR template](.github/pull_request_template.md).
+  `python utilities/check_risk_tier.py --base <base branch>` gives the
+  minimum tier for committed changes. Check uncommitted changes and the
+  [remaining H conditions](docs/develop/develop_tips.md#risk-tiers) separately.

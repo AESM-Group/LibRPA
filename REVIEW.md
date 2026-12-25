@@ -8,11 +8,12 @@ how authors should handle agent reviews.
 ## Severity of findings
 
 The most serious failure in LibRPA is a plausible but incorrect result.
-Rank findings by the consequences of merging the pull request as it stands.
+Assess the consequences of the problem, then decide whether the current
+pull request needs to address it.
 
 ### Important
 
-Mark a finding as Important if the author should address it before merging.
+Use Important for a consequential problem that requires a change before merging.
 Explain what could go wrong and why the fix cannot wait. Citing a development
 rule alone is insufficient.
 
@@ -23,16 +24,32 @@ An Important finding usually falls into one of three categories.
 - The change compromises the separation of components. For example, building
   the library now requires headers from the standalone driver.
 - The evidence leaves a central claim of the pull request unverified.
-  Identify an error that the available checks would miss. For example,
-  tests with only real matrices cannot distinguish a transpose from a
-  conjugate transpose.
+  For example, tests with only real matrices cannot distinguish a transpose
+  from a conjugate transpose.
+
+When requesting another test, explain which claim remains unverified and
+what consequential error the existing checks would miss. Showing that a
+particular change to the code leaves all tests passing does not by itself
+justify an Important finding.
+
+### Important (separate PR)
+
+Use this label for a verified, consequential problem that can be fixed
+independently. It does not block the current pull request.
+
+For example, suppose a routine reads the first element of a local array
+even when the array is empty. If the bug already affects a supported MPI
+layout and the pull request leaves that path unchanged, the fix can go in
+a separate pull request. If a new caller can pass an empty array, the
+author must address that case before merging.
 
 ### Nit
 
-A Nit is a suggestion that can wait until after the merge. Minor deviations
-from development conventions usually warrant at most a Nit. Examples include
-an opportunity to reuse a helper, a minor omission in the documentation, or
-a minor unrelated fix that is hard to distinguish from the main change.
+A Nit suggests a minor improvement that can wait until after the merge.
+Small deviations from development conventions usually warrant at most a Nit.
+Examples include an opportunity to reuse a helper, a minor omission in the
+documentation, or a minor unrelated fix that is hard to distinguish from
+the main change.
 
 Omit suggestions of little practical benefit.
 
@@ -75,14 +92,20 @@ request, there is no need to assess its impact on earlier versions. Check
 that the final result is correct and that a test would catch the error if
 it recurred.
 
+Before reporting a numerical error, show how a supported input can trigger
+it. Trace the input from its producer to the affected calculation and check
+the physical and mathematical relations between the variables. A synthetic
+example can establish a property of an individual operation. It establishes
+an error in a calculation only if the calculation can produce those conditions.
+
 - Give the file and line on the actual execution path. Do not guess from a name.
 - For each finding, give the trigger, the consequence, and the change to make.
 - Before calling a guard unnecessary, show the upstream invariant.
 - Separate a demonstrated error from a conditional concern.
 - For a bug fix, find the root cause and examine similar code for the same bug.
 - Tag a bug as Pre-existing if the pull request did not add it.
-- Check that the evidence supports the claim. See "Numerical evidence" in
-  `docs/develop/develop_tips.md`.
+- Check that the evidence supports the claim. See
+  [Numerical evidence](docs/develop/develop_tips.md#numerical-evidence).
 
 ## Instructions for review agents
 
@@ -94,7 +117,9 @@ it recurred.
 
 ### Review rounds
 
-- Do not repeat a finding already raised in a review thread.
+- Do not repeat a finding already raised in a review thread. Revisit a finding
+  assigned to a separate pull request only if new evidence changes its
+  relevance to the current pull request.
 - After the second round, examine only the new changes, the open findings, and
   the affected callers.
 - Stop automatic reviews after the third round. Each additional round requires
@@ -103,7 +128,11 @@ it recurred.
 
 ### Reporting
 
+Before reporting a finding, try to disprove it. Examine the strongest
+available counterevidence and decide whether the proposed change is
+necessary and proportionate to the consequences.
+
 - Group all instances of the same error in one finding.
 - Report at most three Nits.
-- Start the summary with the number of Important findings and the number of
-  Nits. If there is nothing to fix, say so.
+- Start the summary with separate counts for Important, Important (separate PR),
+  and Nit. If nothing needs to change before merging, say so.
