@@ -1238,6 +1238,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
             infile.read((char *)&ecol, sizeof(int));
             infile.read((char *)&iq, sizeof(int));
             infile.read((char *)&q_weight, sizeof(double));
+            if (!infile) return 3;
 
             brow--;
             erow--;
@@ -1263,6 +1264,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
             {
                 std::vector<std::complex<double>> tmp_row(ncol);
                 infile.read((char *) tmp_row.data(), 2 * ncol * sizeof(double));
+                if (!infile) return 4;
 
                 if (coulomb_row_need.count(i_mu))
                 {
@@ -1316,7 +1318,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
             // cout<<file_path<<" iq:"<<iq<<"  qweight:"<<stod(q_weight)<<endl;
 
             //skip empty coulumb_file
-            if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0) return 4;
+            if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0) return 0;
 
             for (const auto &ap : local_atpair)
             {
@@ -1346,8 +1348,8 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
                 std::vector<std::complex<double>> tmp_row(ecol - bcol + 1);
                 for (int i_nu = bcol; i_nu <= ecol; i_nu++)
                 {
-                    infile >> vq_r >> vq_i;
-                    if (!infile.good()) return 4;
+                    // The last value can end at the end of the file
+                    if (!(infile >> vq_r >> vq_i)) return 4;
 
                     tmp_row[i_nu - bcol] = std::complex<double>(stod(vq_r), stod(vq_i));
 
@@ -1450,7 +1452,11 @@ size_t read_Vq_row(ReaderContext &ctx, const string &dir_path, const string &vq_
                     if (should_output()) cout << info << " V files detected" << endl;
                 }
             }
-            handle_Vq_row_file(file_path, threshold, coulomb, local_atpair, binary, basis_aux);
+            const int status = handle_Vq_row_file(file_path, threshold, coulomb, local_atpair,
+                                                  binary, basis_aux);
+            if (status != 0)
+                throw std::runtime_error("Failed to read Coulomb matrix file " + file_path +
+                                         ": code " + std::to_string(status));
         }
     }
     profiler.stop("handle_Vq_row_file");

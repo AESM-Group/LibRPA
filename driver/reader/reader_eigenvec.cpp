@@ -440,6 +440,18 @@ int read_binary_v1_file_kblacs_2d(
                         desc_wfc.m_loc() == 0 ? 0 : desc_wfc.indx_l2g_r(0)};
     const MPI_Offset component_bytes =
         static_cast<MPI_Offset>(shape.nband) * shape.nao * sizeof(std::complex<double>);
+    const MPI_Offset block_bytes = component_bytes * shape.nspin * shape.nsoc;
+    MPI_Offset file_size = 0;
+    MPI_File_get_size(file, &file_size);
+
+    // MPI does not report a short read as an error. Check the extent of every block here,
+    // before the ownership filter, so that all k-point groups reject the same file.
+    for (const auto &block : blocks)
+        if (block.offset < 0 || block.offset + block_bytes > file_size)
+        {
+            MPI_File_close(&file);
+            return 1;
+        }
 
     for (const auto &block : blocks)
     {
@@ -486,7 +498,7 @@ int read_binary_v1_file_kblacs_2d(
     }
     MPI_File_close(&file);
     MPI_Allreduce(MPI_IN_PLACE, &io_error, 1, MPI_INT, MPI_MAX,
-                  kblacs_ctxt.comm_blacs_h.comm);
+                  kblacs_ctxt.comm_global_h.comm);
     return io_error;
 }
 

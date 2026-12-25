@@ -104,6 +104,11 @@
 
 ### Fixed
 
+- The driver now stops on truncated or inconsistent input files that it used to
+  accept or that could make it hang: binary eigenvectors and band eigenvectors
+  read with `use_kpara_scf_eigvec = t`, legacy Coulomb matrices, and LRI
+  coefficients distributed for LibRI. All MPI processes report the failure.
+
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
   received Wc.

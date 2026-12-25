@@ -56,8 +56,23 @@ target_link_libraries(test_velocity_reader PRIVATE librpa_file_reader)
 target_compile_options(test_velocity_reader PRIVATE -UNDEBUG)
 add_test(NAME test_velocity_reader COMMAND $<TARGET_FILE:test_velocity_reader>)
 
+add_executable(
+  test_reader_bad_input
+  test_reader_bad_input.cpp
+  ../driver.cpp
+  ../read_data.cpp
+  ../reader_2d_coulomb_head.cpp
+)
+target_link_libraries(test_reader_bad_input PRIVATE librpa_file_reader)
+target_compile_definitions(test_reader_bad_input PRIVATE "LIBRPA_MPI_THREAD_LEVEL=${LIBRPA_MPI_THREAD_LEVEL}")
+target_compile_options(test_reader_bad_input PRIVATE -UNDEBUG)
+add_test(NAME test_reader_bad_input COMMAND $<TARGET_FILE:test_reader_bad_input>)
+add_test(NAME test_reader_bad_input_mpi COMMAND mpirun -np 2 $<TARGET_FILE:test_reader_bad_input>)
+set_tests_properties(test_reader_bad_input test_reader_bad_input_mpi PROPERTIES TIMEOUT 60)
+
 if(BUILD_SHARED_LIBS)
-  foreach(target test_driver_params test_bz_mapping test_velocity_reader test_shrink_coulomb_basis)
+  foreach(target test_driver_params test_bz_mapping test_velocity_reader test_shrink_coulomb_basis
+          test_reader_bad_input)
     target_link_libraries(${target} PRIVATE ${math_libs} ${parallel_libs})
   endforeach()
 endif()

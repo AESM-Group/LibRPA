@@ -36,6 +36,7 @@
 #include <librpa.hpp>
 
 #include "driver.h"
+#include "../src/mpi/collective_stage.h"
 #include "../src/mpi/global_mpi.h"
 #include "../src/math/matrix.h"
 #include "../src/utils/constants.h"
@@ -868,7 +869,7 @@ void read_stru(const std::string &file_path)
     reader_structure(file_path);
 }
 
-void read_band_meanfield_data(const string &dir_path)
+static void read_band_meanfield_data_local(const string &dir_path)
 {
     if (!driver::get_bool(driver::opts.use_kpara_scf_eigvec) ||
         driver::opts.parallel_routing != LIBRPA_ROUTING_LIBRI)
@@ -1031,6 +1032,14 @@ void read_band_meanfield_data(const string &dir_path)
         return;
     }
 
+}
+
+void read_band_meanfield_data(const string &dir_path)
+{
+    // Each k-point group reads its own files, so a bad file fails in one group only
+    librpa_int::collective_all_stage(librpa_int::global::mpi_comm_global_h,
+                                     "Band mean-field input",
+                                     [&] { read_band_meanfield_data_local(dir_path); });
 }
 
 std::vector<matrix> read_vxc_band(const string &dir_path, int n_states, int n_spin,
@@ -1584,8 +1593,13 @@ size_t read_Cs_evenly_distribute(const std::string &dir_path, double threshold, 
                                  int nprocs, const std::string keyword, int reader_version)
 {
     auto ctx = driver_reader_context();
-    return librpa::reader::read_Cs_evenly_distribute(ctx, dir_path, threshold, myid, nprocs,
-                                                     keyword, reader_version);
+    size_t cs_discard = 0;
+    // Only the process that owns a block checks its dimensions
+    librpa_int::collective_all_stage(ctx.comm, "LRI coefficient input", [&] {
+        cs_discard = librpa::reader::read_Cs_evenly_distribute(
+            ctx, dir_path, threshold, myid, nprocs, keyword, reader_version);
+    });
+    return cs_discard;
 }
 
 void get_natom_ncell_from_first_Cs_file(int &n_atom, int &n_cell, const std::string &dir_path)
