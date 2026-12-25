@@ -319,6 +319,93 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
     return result;
 }
 
+// Gamma-only mesh with a mirror that exchanges sites 0 and 1 and fixes sites 2 and 3. FT_Vq keeps
+// V(R) distributed here, and on a 2x2 grid the local pairs of a rank can all be irreducible-sector
+// representatives. Each block must still enter the additive LibRI communication exactly once.
+static std::vector<double> exchange_gamma_mirror(const bool use_symmetry)
+{
+    constexpr int n_atoms = 4;
+    const auto& comm = global::mpi_comm_global_h;
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+    pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+    AtomicBasis basis(std::vector<std::size_t>(n_atoms, 1));
+    basis.set_l_shells(std::vector<std::vector<int>>(n_atoms, {0}));
+    SymmetryContext ctx;
+    ctx.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}, {1, 0}, {2, 0}, {3, 0}},
+                              {{0, {0.25, 0, 0}}, {1, {0.75, 0, 0}},
+                               {2, {0, 0.3, 0}}, {3, {0, 0.6, 0}}});
+    SymmetryOperation mirror;
+    mirror.rotation = Matrix3(-1, 0, 0, 0, 1, 0, 0, 0, 1);
+    ctx.set_rspace_operations({SpaceGroupSymOp::IDENTITY, mirror});
+    ctx.build_periodic_mappings(pbc, pbc.Rlist);
+    ctx.build_rsh_rotations(
+        {-1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_M_1, LIBRPA_RSH_COEFF_1_M}, 0);
+    ctx.build_kstar_member_rotations(0);
+    ctx.set_available();
+    if (ctx.count_irreducible_blocks() >= n_atoms * n_atoms)
+        throw std::runtime_error("Mirror fixture must reduce the real-space sector");
+
+    // One doubly occupied state that is even under the mirror, so every D_IJ is nonzero.
+    const double coeff[n_atoms] = {0.5, 0.5, 0.6, 0.4};
+    const double coulomb[n_atoms][n_atoms] = {
+        {2.0, 0.7, 0.5, 0.3}, {0.7, 2.0, 0.5, 0.3}, {0.5, 0.5, 1.6, 0.4}, {0.3, 0.3, 0.4, 1.2}};
+    MeanField mf(1, 1, 1, n_atoms);
+    mf.get_weight()[0](0, 0) = 2.0;
+    mf.get_eigenvals()[0](0, 0) = -1.0;
+    mf.get_eigenvectors()[0][0][0].create(1, n_atoms);
+    for (int i = 0; i != n_atoms; ++i) mf.get_eigenvectors()[0][0][0](0, i) = coeff[i];
+
+    BlacsCtxtHandler blacs(comm.comm);
+    blacs.init();
+    blacs.set_square_grid();
+    atpair_k_cplx_mat_t vq;
+    for (const auto& [i, j] : dispatch_upper_triangular_tasks(
+             n_atoms, blacs.myid, blacs.nprows, blacs.npcols, blacs.myprow, blacs.mypcol))
+    {
+        auto v = std::make_shared<ComplexMatrix>(1, 1);
+        (*v)(0, 0) = coulomb[i][j];
+        vq[i][j][pbc.klist.at(0)] = v;
+    }
+    Cs_LRI cs;
+    if (comm.myid == 0)
+        for (int i = 0; i != n_atoms; ++i)
+        {
+            RI::Tensor<double> c({1, 1, 1});
+            c(0, 0, 0) = 0.5;
+            cs.data_libri[i][{i, {0, 0, 0}}] = c;
+        }
+
+    bool replicated = false;
+    const auto vr = FT_Vq(comm, basis, ctx, vq, pbc, true, use_symmetry, &replicated);
+    if (replicated) throw std::runtime_error("Gamma-only Coulomb blocks must stay distributed");
+    KPointBlacsParallelContext kctx({1, comm.nprocs}, comm.comm, 1);
+    const auto desc = kctx.create_array_desc(1, n_atoms, 1, 1);
+    Exx exx(mf, basis, pbc, ctx, kctx, kctx, desc, desc, false, use_symmetry);
+    exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, vr, replicated);
+
+    std::vector<double> h(n_atoms * n_atoms, 0.0);
+    if (const auto* channel = find_channel(exx.exx_IJR, 0, 0))
+        for (const auto& I : *channel)
+            for (const auto& J : I.second)
+                for (const auto& [R, block] : J.second)
+                    h[I.first * n_atoms + J.first] += block(0, 0);
+    MPI_Allreduce(MPI_IN_PLACE, h.data(), static_cast<int>(h.size()), MPI_DOUBLE, MPI_SUM,
+                  comm.comm);
+    // With on-site C = 0.5 on both sides, H_IJ is proportional to c_I c_J V_IJ.
+    const double scale = h[0] / (coeff[0] * coeff[0] * coulomb[0][0]);
+    if (!use_symmetry)
+        for (int i = 0; i != n_atoms; ++i)
+            for (int j = 0; j != n_atoms; ++j)
+            {
+                const double expected = scale * coeff[i] * coeff[j] * coulomb[i][j];
+                const double actual = h[i * n_atoms + j];
+                if (std::abs(actual) < 1e-8 || std::abs(actual - expected) > 1e-12)
+                    throw std::runtime_error("Unexpected reference exchange of the mirror fixture");
+            }
+    return h;
+}
+
 int main(int argc, char** argv)
 {
     MPI_Init(&argc, &argv);
@@ -337,7 +424,15 @@ int main(int argc, char** argv)
         // Two-component mean field: the complex writer runs, checked channel by channel.
         const double spinor = exchange(false, false, false, 2);
         const double spinor_klocal = exchange(true, false, false, 2);
-        failure = std::abs(spinor) < 1e-8 || std::abs(spinor_klocal) < 1e-8 ||
+        const auto gamma_plain = exchange_gamma_mirror(false);
+        const auto gamma_symmetry = exchange_gamma_mirror(true);
+        double gamma_error = 0.0;
+        for (std::size_t i = 0; i != gamma_plain.size(); ++i)
+            gamma_error = std::max(gamma_error, std::abs(gamma_symmetry[i] - gamma_plain[i]));
+        if (global::mpi_comm_global_h.is_root())
+            std::cout << "GAMMA_MIRROR_RESULT ranks=" << global::mpi_comm_global_h.nprocs
+                      << " max_error=" << gamma_error << std::endl;
+        failure = !(gamma_error < 1e-11) || std::abs(spinor) < 1e-8 || std::abs(spinor_klocal) < 1e-8 ||
                   std::abs(direct) < 1e-8 || std::abs(identity - direct) > 1e-11 ||
                   std::abs(full_sector - direct) > 1e-11 || std::abs(reduced - direct) > 1e-11;
     }
