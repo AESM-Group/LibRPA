@@ -214,7 +214,12 @@ See the [installation guide](../user_guide/install.md#run-tests) for unit
 tests and the [regression test guide](https://github.com/AESM-Group/LibRPA/blob/master/regression_tests/README.md#run-automatic-regression-test-and-analysis)
 for driver regressions.
 
-## Numerical errors
+### Profiling
+
+When profiling the driver, set `output_level = critical` to reduce output
+overhead while keeping essential results and the timing report visible.
+
+## Reporting numerical errors
 
 A revert does not correct results that users already calculated. If a fix
 corrects a wrong number, record these items in the `Fixed` section of
@@ -224,149 +229,93 @@ corrects a wrong number, record these items in the `Fixed` section of
 - The input conditions that cause the error.
 - The size of the error, if it is known.
 
-## Fortran binding
+## Source code structure
 
-After changing `binding/fortran/librpa_f03.f90`, regenerate the stub from
-the main module. Run the following command from the repository root.
+| Path | Responsibility |
+| :--- | :------------- |
+| `include/` | Public C and C++ interfaces |
+| `binding/fortran/` | Fortran wrappers and binding tests |
+| `src/api/` | API implementation and dataset management |
+| `src/core/` | Physical models and numerical algorithms |
+| `src/math/`, `src/mpi/` | Numerical and parallel infrastructure |
+| `src/interface/` | Interfaces to external libraries |
+| `src/io/`, `src/utils/` | I/O and shared utilities |
+| `driver/` | Input preparation, readers and standalone tasks |
+| `src/test/`, `driver/test/` | Unit and MPI tests |
+| `regression_tests/` | Driver regressions and verification scripts |
 
-```bash
-(cd binding/fortran && ../../utilities/convert_fortran_module_to_stub.py librpa_f03.f90 librpa_f03_stubs.f90)
-```
+### Library and driver
 
-The Fortran binding is off by default. This example enables it in a separate
-build directory and runs the binding tests with LibRI.
+Keep library code under `src/` independent of the driver and of any
+particular host program. The host specifies its conventions through the
+public API, for example with `set_basis_convention`. The driver reads
+these conventions from input files and passes them through the same API.
+An input file may use a producer name as shorthand for a set of conventions.
 
-```bash
-cmake -B build_fortran -DLIBRPA_ENABLE_FORTRAN_BIND=ON -DLIBRPA_ENABLE_TEST=ON -DLIBRPA_USE_LIBRI=ON
-cmake --build build_fortran -j 8
-ctest --test-dir build_fortran -R '^test_f03_binding' --output-on-failure
-```
+Implement algorithms in `src/core/` and put reusable operations in
+`src/math/`, `src/mpi/`, `src/io/` or `src/utils/` as appropriate.
+Keep headers from `src/core/` internal to that directory. Unit tests
+in `src/test/` may include them. In `src/api/`, only the C API implementation,
+code that manages `Dataset` instances and their internal helpers may
+include them.
 
-## Code style
+The driver starts in `driver/main.cpp`, prepares inputs in `driver/read_data.cpp`
+and runs tasks in `driver/tasks/`. Keep input file parsing in the driver,
+except for restart files written by the library itself. Use the public
+API to supply input and retrieve results. Only an early task prototype
+may modify objects owned by a `LibrpaHandler` directly. Keep such helpers
+`static` in the prototype's source file under `driver/tasks/`.
 
-LibRPA does not enforce a strict project-wide code style. However, the repository
-does provide a `.clang-format` file for formatting C and C++ code with
-`clang-format`.
+Shared readers in `driver/reader/` receive their handler, options and
+parsing state explicitly. The `librpa_file_reader` target links to `rpa_lib`
+and builds as a static library with position-independent code even with
+`LIBRPA_ENABLE_DRIVER=OFF`. The driver may use its private headers.
+LibRPA does not install `librpa_file_reader`.
 
-The goal is to avoid spending review time on personal formatting preferences,
-such as whether an opening brace should be placed on a new line. The
-`.clang-format` settings naturally encode some preferences, but the main purpose
-is to make formatting mechanical and consistent.
+### Public interfaces
 
-Use `clang-format` for new C and C++ code. Avoid reformatting old code unless you
-are making substantial changes in the same area, or unless the commit is
-explicitly dedicated to formatting cleanup. This keeps functional diffs focused
-and easier to review. Modern editors with language-server support should be able
-to pick up the repository formatting rules automatically.
+Declare public functions in `include/librpa_*.h` and implement them in
+the C API under `src/api/`. The C++ API (`include/librpa.hpp` and
+`src/api/librpa.cpp`) and the Fortran bindings wrap the C API.
 
-For naming, follow these general conventions:
+`include/file_reader.hpp` exposes an experimental interface for LibBSE
+built from a LibRPA source tree. Its `read_dataset_from_files()` function
+returns a shared pointer to `librpa_int::Dataset`. The header includes
+`src/core/coulmat.h` as an exception to the rule above.
+It is outside the stable public API and is not installed. Use the public
+API for new external programs.
+
+### External library interfaces
+
+Keep raw declarations under `src/interface/`, grouped by backend and
+independent of LibRPA types. The C++ linear algebra wrappers
+(`la_connector.h`, `la_connector.cpp`, `lapack_connector.h` and
+`scalapack_connector.h`) belong in `src/math/` and may use LibRPA matrix,
+MPI grid and utility types. Keep application logic and input options
+outside the wrappers.
+
+## Coding guidelines
+
+### Formatting and naming
+
+Use the repository's `.clang-format` for new C and C++ code. Avoid
+reformatting existing code unless you substantially modify the same
+area or dedicate a separate commit to formatting.
 
 - Use `UpperCamelCase` for classes and structs.
 - Use `snake_case` for variables, object instances, functions, and namespaces.
 - Use `SCREAMING_SNAKE_CASE` for constants.
 
-## Profiling
+### C++ conventions
 
-When profiling the driver, set `output_level = critical` to reduce output
-overhead while keeping essential results and the timing report visible.
-
-## Source code structure of LibRPA
-
-```
-.
-|-- binding
-|   `-- fortran       : Fortran bindings and binding tests
-|-- cmake             : CMake find modules and build helper scripts
-|-- docs              : Sphinx/MyST user and developer documentation
-|-- driver            : Command-line driver, input parsing, and data readers
-|   |-- reader        : Shared input readers and the experimental LibBSE file interface
-|   `-- tasks         : Driver task implementations
-|-- examples
-|   `-- build         : Example build scripts for common platforms
-|-- include           : Public C and C++ API headers
-|-- regression_tests  : Regression suite definitions, test cases, and references
-|-- src               : Source code for the library target
-|   |-- api           : Public API implementation and handler/dataset glue
-|   |-- core          : Physics objects and algorithms: basis, RPA, EXX, GW, symmetry
-|   |   `-- qsgw      : Fixed-basis QSGW task, checkpoints and numerical operations
-|   |-- elpa          : ELPA eigensolver integration
-|   |-- gpu           : Optional CUDA/HIP device and linear-algebra adapters
-|   |-- interface     : Thin interfaces to external codes, e.g. BLAS, LAPACK, and ScaLAPACK 
-|   |-- io            : Filesystem, ELSI/GW I/O, and stream-printing helpers
-|   |-- math          : Utilities of matrix, vector, interpolation, fitting, etc.
-|   |-- mpi           : MPI, BLACS, and k-point/process-grid helpers
-|   |-- utils         : Constants, errors, profiling, memory, and configured build information
-|   `-- test          : C++ unit and MPI tests for library components
-|-- thirdparty        : Dependency manifest, patches, and managed source cache
-`-- utilities         : Standalone conversion, consistency-check, and maintenance tools
-```
-
-The public API path is `include/librpa*.h(pp)`, implemented under `src/api`.
-The driver path is `driver/main.cpp` with tasks implemented under `driver/tasks`
-and input preparation in `driver/read_data.cpp`. Shared input readers live in
-`driver/reader` and receive their handler, options, and parsing state explicitly.
-The `librpa_file_reader` target contains only these readers and links to `rpa_lib`;
-it is available with `LIBRPA_ENABLE_DRIVER=OFF`. It is always a static library
-with position-independent code and is not installed. The driver may use its private
-headers, and a file reader API is exposed through `include/file_reader.hpp`.
-
-`include/file_reader.hpp` is an experimental interface for LibBSE built from a
-LibRPA source tree. It returns `librpa_int::Dataset` and includes headers under
-`src/`, so it is an exception to the rules on public headers and on including
-`src/core` below. It is not installed and is not part of the stable public API.
-Do not add new users of it; new external programs should use the public API.
-
-## A few C++ guidelines
-
-General coding guidelines:
-
-- Avoid forward declarations for concrete classes and structs; include the
-  header that provides the necessary definition.
-- Prefer RAII, standard containers, references, and `const` correctness; make
-  ownership and mutation explicit.
-- Treat MPI layout, rank ownership, and collectives as part of the program
-  behavior; check both serial and representative multi-rank cases when they may
-  be affected.
+- Include the header that defines a concrete class or struct instead of
+  forward-declaring it.
+- Prefer RAII, standard containers, references and `const` correctness.
+  Make ownership and mutation explicit.
 - Use clear, explicit control flow for indexing, basis mappings, matrix layouts,
   and symmetry logic. Add a short comment when the physical or parallel
   assumption is not obvious from the code.
-
-Below are a few specific guidelines for LibRPA:
-
-- Library components (non-test code under `src/`) should remain host-agnostic:
-  they must not assume that input data follows the convention of any particular
-  host program. The host should communicate its conventions through the public
-  API, for example via `set_basis_convention`; LibRPA internals should use only the
-  parsed convention values when interpreting input data. The standalone driver follows
-  the same rule by reading conventions from input files and passing them through
-  the API. For user convenience, input files may still provide producer presets,
-  such as a program name, as shorthand for a known set of conventions.
-- When adding code in `src/core`, consider whether reusable pieces belong in
-  utility components such as `src/math`, `src/mpi`, `src/io`, or `src/utils`;
-  implement those pieces in the appropriate place and assemble the core
-  algorithm under `src/core`.
-- Source files outside `src/core` should not include headers from `src/core`.
-  - Unit tests in `src/test` may include these headers.
-  - In `src/api`, only the C API implementation, the code that manages
-    `Dataset` instances, and their internal helpers may include these headers.
-- Implement public behavior in the C API first. The C++ API
-  (`src/api/librpa.cpp`) and Fortran bindings (`binding/fortran`) should wrap
-  that C layer.
-- Keep the C++ linear-algebra wrappers `la_connector.h/.cpp`,
-  `lapack_connector.h` and `scalapack_connector.h` together in `src/math`.
-  They may use LibRPA matrix, MPI-grid and utility types. Keep raw external
-  declarations under `src/interface`, grouped by backend: `blas_lapack`,
-  `scalapack`, `ddla`, `elpa`, `mpi`, and `greenx`; these declarations must
-  not depend on LibRPA internal types. Keep application and input-option
-  policy outside the wrappers.
-- In principle, do not read input files in library code (`src/`). Restart
-  check-point files generated by the library itself are the only exception.
 - Use `src/io/stl_io_helper.h` when printing STL containers.
-- Driver code (`driver/`) should not directly modify internal objects owned by
-  a `LibrpaHandler`. Input parsing and output retrieval should go through
-  public APIs. The only exception is an early task prototype; in that case,
-  helper functions that mutate internal objects should remain `static` in the
-  prototype task source, `driver/tasks/{proto}.cpp`.
 
 ## MPI data ownership
 
@@ -423,7 +372,7 @@ for per-rank text.
 2. For a library option, match the C field order and types in
    `LibrpaOptions_c` in `binding/fortran/librpa_f03.f90`. Update the
    high-level `LibrpaOptions` type and both directions of `sync_opts()`,
-   then [regenerate the stub and test the binding](#fortran-binding).
+   then [regenerate the stub and test the binding](#updating-the-fortran-binding).
 3. For a keyword in `librpa.in`, add parsing and validation in
    `driver/inputfile.cpp` and update the option listing in `driver/driver.cpp`.
    Check that the calculation uses the supplied value and that omitting
@@ -456,13 +405,31 @@ for per-rank text.
    sources in `src/CMakeLists.txt` and new public headers in `include/librpa.h`
    and the top-level CMake install list.
 2. Wrap the C function in `include/librpa.hpp` and `src/api/librpa.cpp`.
-   For the [Fortran binding](#fortran-binding), update the `bind(c)`
+   For the [Fortran binding](#updating-the-fortran-binding), update the `bind(c)`
    interface and high-level procedure. For an example across all three
    languages, follow `librpa_get_exx_pot_kgrid`. Update the
    [API guide](../user_guide/api_usage.md) where applicable.
 3. Exercise each affected interface with the same input. Check the returned
    values against an independent result. For a matrix, choose data that
    distinguish a transpose or conjugation error.
+
+### Updating the Fortran binding
+
+After changing `binding/fortran/librpa_f03.f90`, regenerate the stub from
+the main module. Run the following command from the repository root.
+
+```bash
+(cd binding/fortran && ../../utilities/convert_fortran_module_to_stub.py librpa_f03.f90 librpa_f03_stubs.f90)
+```
+
+The Fortran binding is off by default. This example enables it in a separate
+build directory and runs the binding tests with LibRI.
+
+```bash
+cmake -B build_fortran -DLIBRPA_ENABLE_FORTRAN_BIND=ON -DLIBRPA_ENABLE_TEST=ON -DLIBRPA_USE_LIBRI=ON
+cmake --build build_fortran -j 8
+ctest --test-dir build_fortran -R '^test_f03_binding' --output-on-failure
+```
 
 ### Adding a driver task
 
@@ -478,6 +445,11 @@ for per-rank text.
 
 ### Adding a dependency
 
+Explain why the existing LibRPA utilities and dependencies are
+insufficient. If performance motivates the new dependency, compare it
+with the existing implementation on representative workloads at the
+same numerical accuracy.
+
 1. Identify the targets and build configurations that need the dependency.
    Check its license and document the selection options and prerequisites.
 2. For a CMake-managed source, declare the component in
@@ -487,3 +459,17 @@ for per-rank text.
    and numerical paths. For an optional dependency, also build without it.
    If a [parent project](thirdparty.md#parent-project-integration) can supply
    the target, test that configuration too.
+
+### Updating the documentation
+
+When changing documented behavior, update the corresponding documentation
+in the same pull request. Check whether existing examples and instructions
+still apply.
+
+Choose the file according to the purpose of the material and its intended
+readers. Extend an existing section when it already covers the topic. When
+adding a section, read the surrounding headings and choose a position and
+heading level that preserve the logical flow of the document.
+
+For changes to the manual, build the documentation and check the affected
+pages, including equations, cross-references and navigation.

@@ -82,6 +82,8 @@ to decide which issues to report and how to rank them.
   `docs/develop/develop_tips.md`.
 - New inputs, file formats, units, switches, or changed defaults without
   documentation.
+- New documentation sections that fall outside the scope of the file or
+  interrupt the logical flow of the surrounding headings.
 - New code that repeats an existing helper. Give the name of the helper.
 - A pull request that declares a lower risk tier than its changes need.
 - Text that an agent left in the code, such as report labels.
