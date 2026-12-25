@@ -104,6 +104,18 @@
 
 ### Fixed
 
+- Fixed two errors with a positive `vq_threshold`. The default of zero is not
+  affected.
+  - Coulomb input by atom pair compared only the real part of a block with the
+    threshold, so a block with a large imaginary part was lost. The error
+    depends on the input. It is present in releases through v0.9.0.
+  - On one MPI rank with `use_symmetry_exx = true` and a symmetry-reduced
+    k-mesh, one screened block turned off the q-star reconstruction, and EXX
+    used an incorrect `V(R)`. Screened blocks now count as zero, as they do on
+    several ranks. In a two-atom BN test with a threshold of 5 Ha, exchange
+    energies differed from the four-rank result by up to 76 eV. This error is
+    present in v0.7.0 through v0.9.0.
+
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
   received Wc.

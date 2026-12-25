@@ -55,45 +55,6 @@ static std::map<atom_t, size_t> build_atom_nabf_map(const AtomicBasis& basis_abf
     return atom_nabf;
 }
 
-static bool has_complete_symmetry_abf_ibz_coverage(
-    const atpair_k_cplx_mat_t& blocks_by_q_ibz,
-    const std::map<atom_t, size_t>& atom_nabf,
-    const PeriodicBoundaryData& pbc)
-{
-    for (std::size_t atom_i = 0; atom_i < atom_nabf.size(); ++atom_i)
-    {
-        for (std::size_t atom_j = atom_i; atom_j < atom_nabf.size(); ++atom_j)
-        {
-            const auto upper_iter = blocks_by_q_ibz.find(static_cast<atom_t>(atom_i));
-            const bool has_upper =
-                upper_iter != blocks_by_q_ibz.end()
-                && upper_iter->second.count(static_cast<atom_t>(atom_j)) != 0;
-
-            const auto lower_iter = blocks_by_q_ibz.find(static_cast<atom_t>(atom_j));
-            const bool has_lower =
-                lower_iter != blocks_by_q_ibz.end()
-                && lower_iter->second.count(static_cast<atom_t>(atom_i)) != 0;
-
-            if (!has_upper && !has_lower)
-            {
-                return false;
-            }
-
-            const auto& q_blocks =
-                has_upper ? upper_iter->second.at(static_cast<atom_t>(atom_j))
-                          : lower_iter->second.at(static_cast<atom_t>(atom_i));
-            for (const auto& q_ibz : pbc.klist)
-            {
-                if (find_matching_symmetry_qpoint(q_blocks, q_ibz) == q_blocks.end())
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
-}
-
 static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blocks_for_q(
     const atpair_k_cplx_mat_t& blocks_by_q,
     const Vector3_Order<double>& q_ibz_internal)
@@ -205,7 +166,13 @@ static librpa_int::symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_c
 {
     if (comm_h.nprocs <= 1)
     {
-        return collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        auto blocks = collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        // Blocks removed by vq_threshold are zero, as in the dense sum over several ranks.
+        for (const auto& [i, ni] : atom_nabf)
+            for (const auto& [j, nj] : atom_nabf)
+                if (i <= j && !blocks[i].count(j) && !blocks[j].count(i))
+                    blocks[i][j].create(static_cast<int>(ni), static_cast<int>(nj));
+        return blocks;
     }
 
     // No rank may enter the matrix sum until all owners have packed their blocks.
@@ -278,9 +245,7 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
 
 static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
                                          const AtomicBasis& basis_abf,
-                                         const atpair_k_cplx_mat_t& coulmat_k,
-                                         const PeriodicBoundaryData& pbc,
-                                         const MpiCommHandler& comm_h)
+                                         const PeriodicBoundaryData& pbc)
 {
     const auto atom_nabf = build_atom_nabf_map(basis_abf);
     const auto abf_layouts = basis_abf.build_species_basis_layouts(ctx.atom_to_type);
@@ -288,9 +253,6 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
     {
         return false;
     }
-    const bool has_complete_or_distributed_coverage =
-        comm_h.nprocs > 1
-        || has_complete_symmetry_abf_ibz_coverage(coulmat_k, atom_nabf, pbc);
     return ctx.available
            && !ctx.kstars.empty()
            && ctx.kstars.size() == pbc.kfrac_list.size()
@@ -299,7 +261,6 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
            && atom_nabf.size() == ctx.atom_to_type.size()
            && ctx.input_coord_frac.size() == atom_nabf.size()
            && pbc.klist.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
-           && has_complete_or_distributed_coverage
            && !ctx.rspace_operations.empty();
 }
 
@@ -383,8 +344,7 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
     if (result_is_replicated) *result_is_replicated = false;
 
     if (use_symmetry_context
-        && can_use_symmetry_qstar_ft_vq(
-            symmetry_context, basis_abf, coulmat_k, pbc, comm_h))
+        && can_use_symmetry_qstar_ft_vq(symmetry_context, basis_abf, pbc))
     {
         printf_comm_root(
             comm_h, "EXX symmetry restores IBZ q-stars before the V(q) to V(R) FFT\n");
