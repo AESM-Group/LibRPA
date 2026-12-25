@@ -448,6 +448,59 @@ void test_malformed_block_fails_collectively(bool gw)
 #endif
 }
 
+#ifdef LIBRPA_USE_LIBRI
+// Exchange reads only LibRI coefficients. AUTO must select that route, and any other
+// route or coefficient layout must fail on all ranks instead of giving zero exchange.
+void test_exx_routing()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    std::string failure;
+    auto evaluate = [&](LibrpaParallelRouting requested, LibrpaParallelRouting coeff_layout) {
+        auto handler = make_exx_handler(comm);
+        api::get_dataset_instance(handler.get())->cs_data.data_libri.clear();
+        const int iks[] = {0, 1, 2}, origin[] = {0, 0, 0};
+        const double coeff = 0.5, re = 2., im = 0.;
+        if (comm.is_root())
+            librpa_set_lri_coeff(handler.get(), coeff_layout, 0, 0, 1, 1, 1, origin, &coeff, 0);
+        if (comm.myid == comm.nprocs - 1)
+            for (int ik : iks)
+                librpa_set_aux_cut_coulomb_k_atom_pair(handler.get(), ik, 0, 0, 1, 1, &re, &im, 0.);
+        LibrpaOptions opts;
+        librpa_init_options(&opts);
+        opts.parallel_routing = requested;
+        std::array<double, 3> values{};
+        failure.clear();
+        try
+        {
+            librpa_get_exx_pot_kgrid(handler.get(), &opts, 1, 3, iks, 0, 1, values.data());
+        }
+        catch (const std::exception &error)
+        {
+            failure = error.what();
+        }
+        return values;
+    };
+
+    const auto expected = evaluate(LIBRPA_ROUTING_LIBRI, LIBRPA_ROUTING_LIBRI);
+    assert(failure.empty());
+    const auto automatic = evaluate(LIBRPA_ROUTING_AUTO, LIBRPA_ROUTING_LIBRI);
+    assert(failure.empty());
+    for (std::size_t ik = 0; ik < expected.size(); ++ik)
+    {
+        assert(std::abs(expected[ik]) > 1.e-12);
+        assert(std::abs(automatic[ik] - expected[ik]) < 1.e-12);
+    }
+    for (const auto routing : {LIBRPA_ROUTING_RTAU, LIBRPA_ROUTING_ATOMPAIR})
+    {
+        evaluate(routing, routing);
+        assert(failure.find("parallel_routing") != std::string::npos);
+    }
+    evaluate(LIBRPA_ROUTING_AUTO, LIBRPA_ROUTING_AUTO);
+    assert(failure.find(comm.is_root() ? "LIBRPA_ROUTING_LIBRI" : "failed on another rank")
+           != std::string::npos);
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -463,6 +516,9 @@ int main(int argc, char* argv[])
     test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);
     test_malformed_block_fails_collectively(true);
+#ifdef LIBRPA_USE_LIBRI
+    test_exx_routing();
+#endif
 
     global::finalize_global_io();
     global::finalize_global_mpi();

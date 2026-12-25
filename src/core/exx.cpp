@@ -20,6 +20,7 @@
 #include "../math/utils_matrix_m_mpi.h"
 #include "../math/utils_matrix_mpi.h"
 #include "../math/vector3_order.h"
+#include "../mpi/collective_stage.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/base_utility.h"
 #include "../utils/constants.h"
@@ -605,7 +606,13 @@ void Exx::build(const LibrpaParallelRouting routing,
     using global::profiler;
     using global::ofs_myid;
 
-    assert(routing == LIBRPA_ROUTING_LIBRI);
+    if (routing != LIBRPA_ROUTING_LIBRI)
+        throw LIBRPA_RUNTIME_ERROR("exchange requires parallel_routing = libri or auto");
+    collective_all_stage(comm_h, "EXX coefficient layout", [&]() {
+        if (!Cs.data_IJR.empty())
+            throw LIBRPA_RUNTIME_ERROR(
+                "exchange reads only coefficients set with LIBRPA_ROUTING_LIBRI");
+    });
 
     if (this->is_rspace_built_)
     {

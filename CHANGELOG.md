@@ -104,6 +104,13 @@
 
 ### Fixed
 
+- Fixed zero exchange with the default `parallel_routing = auto`. The driver
+  chose `rtau` or `atompair`, but exchange reads only LibRI coefficients.
+  Release builds then gave zero exchange without an error in `task = exx`,
+  `task = exx_band`, and `task = g0w0` with `read_sigc_mat_rf = t`. Exchange,
+  GW and QSGW now use `libri` for `auto`, and reject `rtau`, `atompair` and
+  coefficients set with another routing. The choice for RPA is unchanged.
+
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
   received Wc.

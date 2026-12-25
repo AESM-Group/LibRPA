@@ -5,7 +5,7 @@ input_dir = ../dataset
 nfreq = 6
 option_dielect_func = 0
 replace_w_head = t
-parallel_routing = libri
+# parallel_routing keeps its default (auto), which must select libri for GW
 # Reading real-space-frequency Sigma_c NAO from restart directory.
 # librpa.d_restart/ was simply from `mv librpa.d librpa.d_restart`
 # from previous normal calculation with `output_gw_sigc_mat_rf = t`

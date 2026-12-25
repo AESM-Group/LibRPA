@@ -58,6 +58,10 @@ typedef struct
     /*!
      * Available driver values: `auto`, `atompair`, `rtau`, `libri`.
      *
+     * @par Details
+     * Exchange, GW, QSGW and Hartree calculations need `libri`, and `auto` selects it.
+     * For RPA, `auto` selects `rtau` or `atompair` from the system size.
+     *
      * @par Default
      * LIBRPA_ROUTING_AUTO
      */

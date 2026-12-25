@@ -269,6 +269,8 @@ int main()
     opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
     opts.nfreq = 16;
     opts.gf_threshold = 1e-3;
+    // Exchange and GW read only LibRI coefficients
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
     librpa::set_output_level(LIBRPA_VERBOSE_INFO);
 
     // *** Create handler ***
@@ -292,7 +294,7 @@ int main()
     for (int i = 0; i < natoms; ++i) {
         for (int j = 0; j < natoms; ++j) {
             for (auto& R : r_cells) {
-                h.set_lri_coeff(LIBRPA_ROUTING_AUTO, i, j, nbasis_i, nbasis_j, naux_mu, R.data(), Cs.data());
+                h.set_lri_coeff(opts.parallel_routing, i, j, nbasis_i, nbasis_j, naux_mu, R.data(), Cs.data());
             }
         }
     }

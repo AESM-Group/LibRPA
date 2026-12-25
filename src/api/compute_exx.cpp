@@ -122,13 +122,9 @@ void librpa_build_exx(LibrpaHandler* h, const LibrpaOptions *p_opts)
 
     global::ScopedTimer timer("api_build_exx");
 
-    // Decide actual routing
+    // Exchange has only a LibRI implementation
     LibrpaParallelRouting routing = opts.parallel_routing;
-    if (routing == LIBRPA_ROUTING_AUTO)
-    {
-        const int n_atoms = pds->atoms.size();
-        routing = decide_auto_routing(n_atoms, opts.nfreq * pds->pbc.get_n_cells_bvk());
-    }
+    if (routing == LIBRPA_ROUTING_AUTO) routing = LIBRPA_ROUTING_LIBRI;
 
     if (opts.use_kpara_scf_eigvec == LIBRPA_SWITCH_ON)
     {

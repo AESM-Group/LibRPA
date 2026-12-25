@@ -2,7 +2,7 @@
 task = exx
 input_dir = ../dataset
 # API runtime
-parallel_routing = libri
+# parallel_routing keeps its default (auto), which must select libri for exchange
 # Reference generated with k-para
 use_kpara_scf_eigvec = f
 use_symmetry_exx = t

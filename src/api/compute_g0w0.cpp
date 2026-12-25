@@ -752,13 +752,9 @@ void librpa_int::api::build_gw_sigma_for_task(
             "option_dielect_func to an interpolation/fitting mode.");
     }
 
-    // Decide actual routing
+    // Exchange and the correlation self-energy have only a LibRI implementation
     LibrpaParallelRouting routing = opts.parallel_routing;
-    if (routing == LIBRPA_ROUTING_AUTO)
-    {
-        const int n_atoms = pds->atoms.size();
-        routing = decide_auto_routing(n_atoms, opts.nfreq * pds->pbc.get_n_cells_bvk());
-    }
+    if (routing == LIBRPA_ROUTING_AUTO) routing = LIBRPA_ROUTING_LIBRI;
     if (on_response && routing != LIBRPA_ROUTING_LIBRI)
         throw LIBRPA_INVALID_ARGUMENT("shared GW/cRPA requires LIBRI response routing");
 

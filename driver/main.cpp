@@ -199,18 +199,19 @@ int main(int argc, char **argv)
         initialize_librpa(librpa_initialized);
 
         collective_all_stage(
-            mpi_comm_global_h, "Hartree driver input routing",
+            mpi_comm_global_h, "Driver input routing",
             [&]
             {
-                if (task != task_t::Hartree &&
-                    !(task == task_t::QSGW && driver_params.qsgw_update_hartree))
+                // Exchange and Hartree read only LibRI coefficients.
+                if (task != task_t::Hartree && task != task_t::EXX && task != task_t::EXX_band &&
+                    task != task_t::G0W0 && task != task_t::G0W0_band && task != task_t::QSGW)
                     return;
                 if (driver::opts.parallel_routing == LIBRPA_ROUTING_AUTO)
                     driver::opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
                 if (driver::opts.parallel_routing != LIBRPA_ROUTING_LIBRI)
                     throw std::runtime_error(
-                        "Hartree evaluation requires parallel_routing=libri (or auto); rtau and "
-                        "atompair do not supply the complete directed LibRI coefficients");
+                        "Exchange, GW and Hartree tasks require parallel_routing=libri (or auto); "
+                        "rtau and atompair do not supply the complete directed LibRI coefficients");
             });
 
         // Echo input file runtime options.
