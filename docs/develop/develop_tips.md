@@ -317,7 +317,14 @@ area or dedicate a separate commit to formatting.
   assumption is not obvious from the code.
 - Use `src/io/stl_io_helper.h` when printing STL containers.
 
-## MPI data ownership
+## MPI data ownership and collective operations
+
+Data ownership determines which ranks may access a matrix element.
+Communicator membership determines which ranks must join a collective.
+When changing either, compare results on one rank and on a representative
+multi-rank layout where both are supported.
+
+### K-point and matrix ownership
 
 For a calculation using `KPointBlacsParallelContext`, first identify the
 group that owns a k-point. Then use the matrix descriptor to find the
@@ -359,6 +366,21 @@ messages and calls a barrier on the global communicator. Every rank must
 reach the call, even if it has no text to print. For a different
 communicator, use `printf_comm_root` for shared text and `printf_comm_coll`
 for per-rank text.
+
+### Errors on individual ranks
+
+If one rank throws an exception while preparing data for a collective,
+the other ranks may enter the collective and wait indefinitely.
+
+For example, `gather_symmetry_ibz_blocks_collective()` in
+`src/core/coulmat.cpp` uses `collective_all_stage()` to pack the local
+Coulomb matrix blocks before summing them across ranks. If packing fails
+on any rank, all ranks throw an exception before entering the matrix sum.
+
+Every rank in the communicator must call `collective_all_stage()`.
+The helper propagates exceptions only after the local operation finishes
+or throws. Any collectives inside that operation must still be reached
+by all participating ranks in the same order.
 
 ## Common development tasks
 
