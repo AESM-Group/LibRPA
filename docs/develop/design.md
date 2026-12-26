@@ -112,8 +112,12 @@ controls and arbitrary RI/Coulomb changes are not covered by
 
 The publication points have different meanings:
 
-1. Optional HR export writes the actual mixed/post-cut Hamiltonian before
-   diagonalization. An HR snapshot alone does not certify a completed update.
+1. Optional HR export writes the initial/restored snapshot at start and, for
+   each subsequent update, exports the accepted mixed/post-cut Hamiltonian
+   after grid diagonalization, occupation refill, inner Hartree acceptance
+   (when enabled), and any band diagonalization succeed. Because the checkpoint
+   is written afterward, an HR snapshot alone does not certify checkpoint
+   completion.
 2. After diagonalization and occupation updates succeed, root writes the
    completed state to `<checkpoint>.tmp`, flushes and closes it, then renames
    it to the selected checkpoint filename. A later interrupted update leaves
@@ -150,14 +154,18 @@ The writer currently selects versions as follows:
 | `rotate_reference` | 5 | 9 |
 | Native-baseline `current_hr` | 10 | 11 |
 
-With Hartree feedback enabled, the writer adds 200 to the version selected
-above (for example, 208 for the shifted-cut reference-velocity map). The
-additional context binds the dedicated bare q=0 metric, unwrapped LRI
-coefficients, BvK convention and actual atom-pair image mapping, as well as
-the feedback switch. Restore rejects a change in this context. Earlier +100
-checkpoints used the direct-R Hartree path and require a fresh start. The
-original DFT density is reconstructed from the immutable input reference before restoring the live state; it is never reset to the
-checkpoint density. See the [Hartree guide](../user_guide/hartree.md).
+With Hartree feedback enabled, the writer adds 300 for the fixed-XC inner solve
+or 200 for lagged feedback to the version selected above (for example, 308 vs
+208 for the shifted-cut reference-velocity map). The additional context binds
+the dedicated bare q=0 metric, unwrapped LRI coefficients, BvK convention,
+actual atom-pair image mapping, feedback switch, and inner-loop mode. Restore
+rejects any mismatch in this context, including mixing lagged (`+200`) and
+inner (`+300`) modes; continuing an existing `+200` checkpoint requires
+`qsgw_hartree_inner = false`. Earlier `+100` checkpoints used the direct-R
+Hartree path and require a fresh start. The original DFT density is
+reconstructed from the immutable input reference before restoring the live
+state; it is never reset to the checkpoint density. See the
+[Hartree guide](../user_guide/hartree.md).
 
 Legacy versions 1--3 are readable only when their update context still agrees.
 Version 4 belongs to another equation/mixer branch; versions 6/7 use the

@@ -522,9 +522,10 @@ void write_qsgw_checkpoint(const std::string& filename, const CheckpointContext&
     const std::uint32_t version =
         native_velocity ? (shifted_cut ? 11 : 10)
                         : (shifted_cut ? (live_velocity ? 9 : 8) : (live_velocity ? 5 : 3));
-    // A +200 envelope identifies mesh-interpolated Hartree and binds its BvK convention.
+    // A +300 (inner) or +200 (lagged) envelope identifies mesh-interpolated
+    // Hartree feedback and binds its BvK convention and inner-loop mode.
     const bool hartree = hartree_checkpoint(context);
-    put(output, version + (hartree ? 200u : 0u));
+    put(output, version + (hartree ? (context.hartree_inner ? 300u : 200u) : 0u));
     put(output, CHECKPOINT_BYTE_ORDER);
     write_context(output, context);
     if (hartree) write_hartree_context(output, context);
@@ -564,7 +565,10 @@ IterationSummary read_qsgw_checkpoint(const std::string& filename, const Checkpo
     if (encoded_version >= 100 && encoded_version < 200)
         throw std::runtime_error("QSGW checkpoint uses the previous direct-R Hartree path; start fresh");
     const bool hartree = encoded_version >= 200;
-    const auto version = hartree ? encoded_version - 200 : encoded_version;
+    const bool inner = encoded_version >= 300;
+    if (hartree && inner != context.hartree_inner)
+        throw std::runtime_error("QSGW checkpoint Hartree inner loop setting differs from input");
+    const auto version = encoded_version - (inner ? 300 : hartree ? 200 : 0);
     if ((version < 1 || (version > 3 && version != 5 && version != 6 && version != 7 &&
                          version != 8 && version != 9 && version != 10 && version != 11)) ||
         get<std::uint32_t>(input) != CHECKPOINT_BYTE_ORDER)

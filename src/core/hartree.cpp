@@ -25,6 +25,16 @@ constexpr double two_pi = 6.283185307179586476925286766559;
 
 bool finite(const cplxdb& z) { return std::isfinite(z.real()) && std::isfinite(z.imag()); }
 
+int mesh_residue(double offset, int period)
+{
+    if (period <= 0) throw std::invalid_argument("Hartree BvK periods must be positive");
+    const double index = offset * period;
+    if (!std::isfinite(index) || std::abs(index - std::round(index)) > 1e-8)
+        throw std::invalid_argument("Hartree k points do not form a regular BvK mesh");
+    const int residue = static_cast<int>(std::fmod(std::round(index), period));
+    return residue < 0 ? residue + period : residue;
+}
+
 void check_matrix(const Matz& a, int n, const char* label)
 {
     if (a.nr() != n || a.nc() != n)
@@ -51,6 +61,84 @@ void allreduce_matrix_in_place(Matz& a, const MpiCommHandler& comm)
                        static_cast<int>(std::min(chunk, a.size() - begin)), MPI_SUM);
 }
 }  // namespace
+
+// Evaluate a validated regular mesh on an arbitrary band path, preserving
+// the atom-pair Born-von Karman image convention.
+std::map<int, Matz> interpolate_hartree(const AtomicBasis& ao, const PeriodicBoundaryData& pbc,
+                                        const std::map<int, Matz>& grid,
+                                        const std::vector<Vector3_Order<double>>& path,
+                                        const AtomPairBvKRemap<atom_t>& remap)
+{
+    if (grid.empty() || grid.size() != pbc.kfrac_list.size() || path.empty() ||
+        grid.size() > std::numeric_limits<int>::max() ||
+        path.size() > std::numeric_limits<int>::max() || pbc.Rlist.size() != grid.size())
+        throw std::invalid_argument("Inconsistent Hartree interpolation mesh");
+    const int nk = static_cast<int>(grid.size());
+    const int nat = static_cast<int>(ao.n_atoms);
+    const int nao = static_cast<int>(ao.nb_total);
+    const auto& origin = pbc.kfrac_list.front();
+    const std::array<double, 3> shift{origin.x, origin.y, origin.z};
+    // Use the same positive residues as the validated LibRI mesh.
+    std::vector<std::array<double, 3>> reduced_k(nk);
+    for (int k = 0; k != nk; ++k)
+    {
+        const auto& point = pbc.kfrac_list[k];
+        const std::array<double, 3> q{point.x, point.y, point.z};
+        for (int d = 0; d != 3; ++d)
+        {
+            const int period = pbc.period_array[d];
+            reduced_k[k][d] = static_cast<double>(mesh_residue(q[d] - shift[d], period)) / period;
+        }
+    }
+    std::map<int, Matz> interpolated;
+    for (std::size_t k = 0; k != path.size(); ++k)
+        interpolated.emplace(static_cast<int>(k), Matz(nao, nao, MAJOR::COL));
+    for (const auto& r : pbc.Rlist)
+    {
+        Matz hr(nao, nao, MAJOR::COL);
+        for (int k = 0; k != nk; ++k)
+        {
+            const auto& q = reduced_k[k];
+            const auto phase =
+                std::polar(1.0 / nk, -two_pi * (q[0] * r.x + q[1] * r.y + q[2] * r.z));
+            for (int a = 0; a != nao; ++a)
+                for (int b = 0; b != nao; ++b) hr(a, b) += phase * grid.at(k)(a, b);
+        }
+        for (int i = 0; i != nat; ++i)
+            for (int j = 0; j != nat; ++j)
+            {
+                const auto* images = remap.find_R_bvk({i, j}, r);
+                for (std::size_t k = 0; k != path.size(); ++k)
+                {
+                    const auto& q = path.at(k);
+                    const auto phase_at = [&](const Vector3_Order<int>& image)
+                    {
+                        return std::polar(1.0, two_pi * ((q.x - shift[0]) * image.x +
+                                                         (q.y - shift[1]) * image.y +
+                                                         (q.z - shift[2]) * image.z));
+                    };
+                    cplxdb phase{};
+                    if (images && !images->empty())
+                    {
+                        for (const auto& image : *images) phase += phase_at(image);
+                        phase /= static_cast<double>(images->size());
+                    }
+                    else
+                        phase = phase_at(r);
+                    for (std::size_t a = 0; a != ao.get_atom_nb(i); ++a)
+                        for (std::size_t b = 0; b != ao.get_atom_nb(j); ++b)
+                        {
+                            const auto ia = ao.get_global_index(i, a);
+                            const auto jb = ao.get_global_index(j, b);
+                            interpolated.at(static_cast<int>(k))(ia, jb) += phase * hr(ia, jb);
+                        }
+                }
+            }
+    }
+    for (const auto& item : interpolated)
+        check_matrix(item.second, nao, "Hartree band operator");
+    return interpolated;
+}
 
 std::map<int, Matz> compute_hartree_ao_k(
     const AtomicBasis& basis_wfc, const AtomicBasis& basis_aux, const Cs_LRI& cs,
@@ -116,13 +204,7 @@ std::map<int, Matz> compute_hartree_ao_k(
                 std::array<double, 3> reduced{};
                 for (int d = 0; d != 3; ++d)
                 {
-                    const double index = (original[d] - shift[d]) * pbc.period_array[d];
-                    if (!std::isfinite(index) || std::abs(index - std::round(index)) > 1e-8)
-                        throw std::invalid_argument(
-                            "Hartree k points do not form a regular BvK mesh");
-                    const int index_int = static_cast<int>(std::round(index));
-                    residue[d] = (index_int % pbc.period_array[d] + pbc.period_array[d]) %
-                                 pbc.period_array[d];
+                    residue[d] = mesh_residue(original[d] - shift[d], pbc.period_array[d]);
                     reduced[d] = static_cast<double>(residue[d]) / pbc.period_array[d];
                 }
                 if (!residues.insert(residue).second)
@@ -292,54 +374,9 @@ std::map<int, Matz> compute_hartree_ao_k(
     if (active_comm != MPI_COMM_NULL) MPI_Comm_free(&active_comm);
     for (auto& k : output) allreduce_matrix_in_place(k.second, comm_h);
     if (evaluation_kpoints)
-    {
-        std::map<int, Matz> interpolated;
-        for (std::size_t k = 0; k != evaluation_kpoints->size(); ++k)
-            interpolated.emplace(static_cast<int>(k), Matz(nao, nao, MAJOR::COL));
-        for (const auto& r : pbc.Rlist)
-        {
-            Matz hr(nao, nao, MAJOR::COL);
-            for (int k = 0; k != nk; ++k)
-            {
-                const auto& q = reduced_k[k];
-                const auto phase =
-                    std::polar(1.0 / nk, -two_pi * (q[0] * r.x + q[1] * r.y + q[2] * r.z));
-                for (int a = 0; a != nao; ++a)
-                    for (int b = 0; b != nao; ++b) hr(a, b) += phase * output.at(k)(a, b);
-            }
-            for (int i = 0; i != nat; ++i)
-                for (int j = 0; j != nat; ++j)
-                {
-                    const auto* images = bvk_remap.find_R_bvk({i, j}, r);
-                    for (std::size_t k = 0; k != evaluation_kpoints->size(); ++k)
-                    {
-                        const auto& q = evaluation_kpoints->at(k);
-                        const auto phase_at = [&](const Vector3_Order<int>& image)
-                        {
-                            return std::polar(1.0, two_pi * ((q.x - shift[0]) * image.x +
-                                                             (q.y - shift[1]) * image.y +
-                                                             (q.z - shift[2]) * image.z));
-                        };
-                        cplxdb phase{};
-                        if (images && !images->empty())
-                        {
-                            for (const auto& image : *images) phase += phase_at(image);
-                            phase /= static_cast<double>(images->size());
-                        }
-                        else
-                            phase = phase_at(r);
-                        for (std::size_t a = 0; a != basis_wfc.get_atom_nb(i); ++a)
-                            for (std::size_t b = 0; b != basis_wfc.get_atom_nb(j); ++b)
-                            {
-                                const auto ia = basis_wfc.get_global_index(i, a);
-                                const auto jb = basis_wfc.get_global_index(j, b);
-                                interpolated.at(static_cast<int>(k))(ia, jb) += phase * hr(ia, jb);
-                            }
-                    }
-                }
-        }
-        output = std::move(interpolated);
-    }
+        collective_all_stage(comm_h, "Hartree interpolation", [&] {
+            output = interpolate_hartree(basis_wfc, pbc, output, *evaluation_kpoints, bvk_remap);
+        });
     collective_all_stage(comm_h, "Hartree result validation",
                          [&]
                          {

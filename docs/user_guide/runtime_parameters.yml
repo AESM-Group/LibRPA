@@ -363,7 +363,9 @@ blocks:
       original path inputs unchanged when restarting a checkpoint.
       These experimental parameters apply to `task = qsgw`.
       `qsgw_update_hartree = true` adds the physical density-difference Hartree
-      potential to each update. It defaults to true and requires separate
+      potential to each update. The default `qsgw_hartree_inner = true`
+      converges this field at fixed XC within each outer update.
+      Hartree feedback defaults to true and requires separate
       `prefix_coul_hartree` and unwrapped binary-v1 `prefix_lri_coeff_hartree`
       inputs matched to the selected auxiliary basis. Ordinary GW full/cut
       Coulomb matrices and folded coefficients remain unchanged.
@@ -399,10 +401,12 @@ blocks:
       isolation: Gamma-only solids also enter the single-k route and can use
       `none`. Geometry, Coulomb and head/wing are unchanged. Remove obsolete
       `qsgw_system_type` from inputs. Existing checkpoint effective-beta checks
-      retain the format: old single-k molecular restarts need the same mixer
-      and beta, without a type setting; periodic-route checkpoints with
-      effective beta below 1 cannot continue, while effective-beta-1 checkpoints
-      remain compatible. Adaptive automatic mixing belongs to a separate
+      retain the format: old single-k molecular restarts need the same mixer,
+      beta, and Hartree feedback mode, without a type setting; periodic-route
+      checkpoints with effective beta below 1 cannot continue, while
+      effective-beta-1 checkpoints remain compatible when the Hartree feedback
+      mode also matches (existing +200 lagged-Hartree checkpoints require
+      qsgw_hartree_inner = false). Adaptive automatic mixing belongs to a separate
       branch; this implementation supports only `none` and `linear`.
       Full Vxc matrices are read directly using the producer's spin and
       k-point filenames under `input_dir`. Standard ABACUS `out_mat_xc`
@@ -422,6 +426,9 @@ blocks:
       - driver.qsgw_cut_shift_ha
       - driver.qsgw_write_iteration_matrices
       - driver.qsgw_update_hartree
+      - driver.qsgw_hartree_inner
+      - driver.qsgw_hartree_max_iter
+      - driver.qsgw_hartree_tol_ev
       - driver.qsgw_output_qp
       - driver.qsgw_export_hamiltonian_for_pyatb
       - driver.qsgw_headwing_velocity

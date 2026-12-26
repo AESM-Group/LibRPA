@@ -147,7 +147,10 @@ void librpa_init_qsgw_controls(LibrpaQsgwControls* controls)
                  2147483647,
                  0,
                  0,
-                 1};
+                 1,
+                 1,
+                 80,
+                 1.0e-9};
 }
 LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOptions* options,
                                         const LibrpaQsgwControls* controls)
@@ -188,6 +191,13 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
             input.interband_velocity = controls->interband_velocity != 0;
             input.expand_ibz = controls->expand_ibz != 0;
             input.qsgw_update_hartree = controls->update_hartree != 0;
+            input.qsgw_hartree_inner = controls->hartree_inner != 0;
+            input.qsgw_hartree_max_iter = controls->hartree_max_iter;
+            input.qsgw_hartree_tol_ev = controls->hartree_tol_ev;
+            if (input.qsgw_update_hartree && input.qsgw_hartree_inner &&
+                (input.qsgw_hartree_max_iter < 1 || !std::isfinite(input.qsgw_hartree_tol_ev) ||
+                 input.qsgw_hartree_tol_ev <= 0))
+                throw LIBRPA_INVALID_ARGUMENT("Invalid QSGW Hartree inner loop controls");
 #ifndef LIBRPA_LIBRI_HAS_HARTREE
             if (input.qsgw_update_hartree)
                 throw LIBRPA_INVALID_ARGUMENT(
@@ -206,6 +216,21 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
                  input.qsgw_headwing_velocity != "current_hr"))
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Invalid QSGW iteration, mixing or velocity controls");
+        });
+    const std::array<int, 3> local_collective_controls{
+        input.qsgw_update_hartree ? 1 : 0,
+        (input.qsgw_update_hartree && input.qsgw_hartree_inner) ? 1 : 0,
+        input.qsgw_cut_mode};
+    auto root_collective_controls = local_collective_controls;
+    ds->comm_h.bcast(root_collective_controls.data(),
+                     static_cast<int>(root_collective_controls.size()), 0);
+    collective_all_stage(
+        ds->comm_h, "QSGW task control agreement",
+        [&]
+        {
+            if (local_collective_controls != root_collective_controls)
+                throw LIBRPA_INVALID_ARGUMENT(
+                    "QSGW Hartree feedback mode and cut mode must match across MPI ranks");
         });
     const auto normalized = resolve_linear_algebra_options(*options);
     auto result = std::make_unique<LibrpaQsgwTask>();

@@ -212,6 +212,9 @@ void driver::task_qsgw()
     controls.checkpoint_file = driver_params.qsgw_checkpoint_file.c_str();
     controls.output_matrices = driver_params.qsgw_write_iteration_matrices;
     controls.update_hartree = driver_params.qsgw_update_hartree;
+    controls.hartree_inner = driver_params.qsgw_hartree_inner;
+    controls.hartree_max_iter = driver_params.qsgw_hartree_max_iter;
+    controls.hartree_tol_ev = driver_params.qsgw_hartree_tol_ev;
     controls.output_qp = driver_params.qsgw_output_qp;
     controls.export_hamiltonian = driver_params.qsgw_export_hamiltonian_for_pyatb;
     controls.state_low = driver_params.i_state_low;

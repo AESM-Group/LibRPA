@@ -150,8 +150,10 @@ and `bloch_ratom=0`. Disabled behavior retains its previous requirements.
 `qsgw_hartree.csv` reports the entering and post-update density differences,
 AO/fixed-initial-KS matrix norms and grid matrices; path output contains KS
 diagonals. A fresh DFT entering state has zero correction by definition. After
-one QSGW update, the reported updated-state value is the correction for the
-next Hamiltonian; its evaluation does not perform a second GW build.
+one QSGW update, the default [inner solve](qsgw.md#hartree-density-feedback)
+already includes this field to within the unmixed residual tolerance. With
+`qsgw_hartree_inner = false` the value supplies the next update instead.
+Both modes use one GW build per outer iteration.
 
 The immutable original DFT density remains the reference across restart.
 Checkpoints reject changes in the enabled flag, reference, metric or raw C
