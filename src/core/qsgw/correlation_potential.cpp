@@ -1,8 +1,10 @@
 #include "correlation_potential.h"
 
 #include <cmath>
+#include <exception>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "../analycont.h"
 
@@ -131,6 +133,8 @@ void validate_contract(
         throw std::invalid_argument(
             "QSGW correlation potential mode is invalid");
     }
+    validate_analycont_settings(settings.anacon_method, settings.anacon_ridge_lambda,
+                                settings.anacon_ridge_den_weight, settings.anacon_aaa_tolerance);
 }
 
 std::unique_ptr<AnalyCont> fit_element(const std::vector<cplxdb>& source_points,
@@ -193,9 +197,20 @@ Matz build_qsgw_correlation_potential(
     const int kpoint,
     const CorrelationPotentialSettings& settings)
 {
+    return build_active_correlation_potential(meanfield, source_frequencies, sigma_imaginary_axis,
+                                               spin, kpoint, settings, meanfield.get_n_bands());
+}
+
+Matz build_active_correlation_potential(
+    const MeanField& meanfield, const std::vector<double>& source_frequencies,
+    const std::map<double, Matz>& sigma_imaginary_axis, int spin, int kpoint,
+    const CorrelationPotentialSettings& settings, int active)
+{
     validate_contract(meanfield, source_frequencies, sigma_imaginary_axis,
                       spin, kpoint, settings);
     const int dimension = meanfield.get_n_bands();
+    if (active < 0 || active > dimension)
+        throw std::invalid_argument("QSGW active band count outside matrix");
     const double fermi_energy = meanfield.get_efermi();
 
     std::vector<cplxdb> source_points;
@@ -209,14 +224,15 @@ Matz build_qsgw_correlation_potential(
     }
 
     Matz result(dimension, dimension, MAJOR::ROW);
-    for (int row = 0; row < dimension; ++row)
+    if (active != dimension) result.zero_out();
+    for (int row = 0; row < active; ++row)
     {
         const double row_energy = meanfield.get_eigenvals()[spin](kpoint, row) - fermi_energy;
         const auto diagonal_pade = fit_element(source_points, source_matrices, row, row, settings);
         const cplxdb diagonal = evaluate_element(*diagonal_pade, row_energy);
         result(row, row) = 0.5 * (diagonal + std::conj(diagonal));
 
-        for (int column = row + 1; column < dimension; ++column)
+        for (int column = row + 1; column < active; ++column)
         {
             // Fit both ordered elements: Sigma(i omega) need not be Hermitian.
             // Reuse each fit only at the energies required by the static potential.
@@ -242,6 +258,51 @@ Matz build_qsgw_correlation_potential(
                 result(row, column) = 0.5 * (at_row_energy + at_column_energy);
             }
             result(column, row) = std::conj(result(row, column));
+        }
+    }
+    return result;
+}
+
+const HamiltonianCutOptions* select_correlation_cut_window(
+    const bool apply_cut, const bool write_iteration_matrices,
+    const HamiltonianCutOptions& cut_options)
+{
+    return apply_cut && !write_iteration_matrices ? &cut_options : nullptr;
+}
+
+SpinKMatrixMap build_qsgw_correlation_map(
+    const MeanField& live, const SpinKFrequencyMatrixMap& sigma,
+    const std::vector<double>& frequencies, const CorrelationPotentialSettings& settings,
+    const HamiltonianCutOptions* cut)
+{
+    SpinKMatrixMap result;
+    const int nk = live.get_n_kpoints();
+    for (int spin = 0; spin < live.get_n_spins(); ++spin)
+    {
+        const auto& data = sigma.at(spin);
+        std::vector<Matz> blocks(nk);
+        std::vector<std::exception_ptr> errors(nk);
+        // Keep independent continuation fits local. Do not modify a shared map or unwind
+        // through the OpenMP region. The enclosing root stage propagates failures.
+#pragma omp parallel for schedule(static) if (nk > 1)
+        for (int kpoint = 0; kpoint < nk; ++kpoint)
+        {
+            try
+            {
+                const int active =
+                    cut ? active_band_count(live, spin, kpoint, *cut) : live.get_n_bands();
+                blocks[kpoint] = build_active_correlation_potential(
+                    live, frequencies, data.at(kpoint), spin, kpoint, settings, active);
+            }
+            catch (...)
+            {
+                errors[kpoint] = std::current_exception();
+            }
+        }
+        for (int kpoint = 0; kpoint < nk; ++kpoint)
+        {
+            if (errors[kpoint]) std::rethrow_exception(errors[kpoint]);
+            result[spin].emplace(kpoint, std::move(blocks[kpoint]));
         }
     }
     return result;

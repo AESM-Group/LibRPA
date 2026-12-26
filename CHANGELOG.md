@@ -104,6 +104,14 @@
 
 ### Fixed
 
+- Fixed a signed-integer overflow in the QSGW shifted-reference cut (`qsgw_cut_mode = 1`)
+  when `qsgw_unoccupied_keep > INT_MAX - occupied` (present from v0.9.0 through `6b665aa1`).
+  Using `occupied + std::min(n_bands - occupied, qsgw_unoccupied_keep)` avoids overflow and
+  preserves the full Hamiltonian when the requested window covers all bands; on wrapping
+  32-bit `int` builds, overflow replaced the entire Hamiltonian with the shifted DFT
+  reference (for example, zeroing the 2.01986815 Ha initial residual on the 24-band
+  `qsgw_aims_mole_H2O_libri` reference at `qsgw_unoccupied_keep = 2147483647`).
+
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
   received Wc.

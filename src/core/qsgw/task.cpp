@@ -306,7 +306,8 @@ SigmaMatrixMap collect_sigma_root(const librpa_int::G0W0& self_energy, const Mea
 
 SpinKMatrixMap build_correlation_map(const MeanField& live, const SigmaMatrixMap& sigma,
                                      const std::vector<double>& frequencies,
-                                     const LibrpaOptions& options)
+                                     const LibrpaOptions& options,
+                                     const librpa_int::qsgw::HamiltonianCutOptions* cut)
 {
     using namespace librpa_int::qsgw;
     CorrelationPotentialSettings settings;
@@ -320,16 +321,7 @@ SpinKMatrixMap build_correlation_map(const MeanField& live, const SigmaMatrixMap
                                             ? options.n_params_anacon
                                             : options.n_params_anacon_resample;
 
-    SpinKMatrixMap result;
-    for (int spin = 0; spin < live.get_n_spins(); ++spin)
-    {
-        for (int kpoint = 0; kpoint < live.get_n_kpoints(); ++kpoint)
-        {
-            result[spin][kpoint] = build_qsgw_correlation_potential(
-                live, frequencies, sigma.at(spin).at(kpoint), spin, kpoint, settings);
-        }
-    }
-    return result;
+    return build_qsgw_correlation_map(live, sigma, frequencies, settings, cut);
 }
 
 // The matrices are already available for QSGW. Rotate to the entering
@@ -1388,13 +1380,17 @@ void Task::run()
             dataset->comm_h, "QSGW Hamiltonian update",
             [&]
             {
+                // A requested matrix trace includes the complete pre-cut potential.
+                const auto* window = select_correlation_cut_window(
+                    apply_cut, controls_.qsgw_write_iteration_matrices, cut_options);
                 const SpinKMatrixMap correlation =
-                    build_correlation_map(dataset->mf, sigma, frequencies, opts);
+                    build_correlation_map(dataset->mf, sigma, frequencies, opts, window);
                 SpinKMatrixMap correlation_band;
                 if (compute_band)
                 {
                     correlation_band =
-                        build_correlation_map(dataset->mf_band, sigma_band, frequencies, opts);
+                        build_correlation_map(dataset->mf_band, sigma_band, frequencies, opts,
+                                              window);
                 }
                 const SpinKMatrixMap raw_uncut = assemble_effective_hamiltonian(
                     reference_hamiltonian, dft_vxc, exchange, correlation,
