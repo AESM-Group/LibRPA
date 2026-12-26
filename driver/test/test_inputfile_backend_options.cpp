@@ -16,14 +16,15 @@ void require(bool condition, const char *message)
     if (!condition) throw std::runtime_error(message);
 }
 
-void parse(const std::string &path, const std::string &settings)
+void parse(const std::string &path, const std::string &settings,
+           const char *task = "print_minimax")
 {
     driver::driver_params = driver::DriverParams{};
     librpa_init_options(&driver::opts);
     librpa_int::global::dev_opts.use_mixed_type_ddla = false;
     {
         std::ofstream input(path);
-        input << "task = print_minimax\nuse_gpu_replace_scalapack = false\n" << settings;
+        input << "task = " << task << "\nuse_gpu_replace_scalapack = false\n" << settings;
         require(bool(input), "failed to write backend input fixture");
     }
     parse_inputfile_to_params(path);
@@ -86,6 +87,42 @@ int main(int argc, char **argv)
         try { parse(path, "linear_algorithm = elpa\n"); }
         catch (const std::runtime_error &) { rejected = true; }
         require(rejected, "ELPA is an eigensolver, not a dense linear backend");
+
+        // QSGW defaults: shifted-reference cut enabled, Hartree feedback enabled with
+        // dedicated default prefixes matching ABACUS exports (including shrink).
+        constexpr double expected_internal_shift_ha = 2.0 / 27.211386245988;
+        constexpr double expected_aims_shift_ha = 2.0 / 27.2113845;
+        {
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            require(controls.cut_mode == 1 && controls.unoccupied_keep == 10 &&
+                        controls.update_hartree == 1 &&
+                        std::abs(controls.cut_shift_ha - expected_internal_shift_ha) < 1.0e-15,
+                    "librpa_init_qsgw_controls defaults mismatch");
+        }
+        parse(path, "", "qsgw");
+        require(driver::driver_params.qsgw_cut_mode == 1 &&
+                    std::abs(driver::driver_params.qsgw_cut_shift_ha -
+                             expected_internal_shift_ha) < 1.0e-15 &&
+                    driver::driver_params.qsgw_update_hartree &&
+                    driver::driver_params.prefix_coul_hartree == "v1_coulomb_hartree_iq_" &&
+                    driver::driver_params.prefix_lri_coeff_hartree == "v1_Cs_hartree_data_",
+                "default QSGW cut_mode, cut_shift_ha, and Hartree prefixes mismatch");
+        parse(path, "use_shrink_abfs = true\n", "qsgw");
+        require(driver::driver_params.prefix_coul_hartree == "v1_coulomb_hartree_iq_" &&
+                    driver::driver_params.prefix_lri_coeff_hartree == "v1_Cs_hartree_shrinked_data_",
+                "shrunk QSGW default Hartree Cs prefix mismatch");
+        parse(path, "use_shrink_abfs = true\nprefix_lri_coeff_hartree = custom_Cs_\n", "qsgw");
+        require(driver::driver_params.prefix_lri_coeff_hartree == "custom_Cs_",
+                "explicit prefix_lri_coeff_hartree was overwritten");
+        bool rejected_empty = false;
+        try { parse(path, "prefix_coul_hartree =\n", "qsgw"); }
+        catch (const std::runtime_error &) { rejected_empty = true; }
+        require(rejected_empty, "explicitly empty prefix_coul_hartree must be rejected");
+        parse(path, "constants_choice = aims\n", "qsgw");
+        require(std::abs(driver::driver_params.qsgw_cut_shift_ha - expected_aims_shift_ha) <
+                    1.0e-15,
+                "aims constants_choice QSGW default cut_shift_ha mismatch");
         std::cout << "BACKEND_INPUT_TEST_PASS\n";
         return 0;
     }

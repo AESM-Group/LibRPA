@@ -69,7 +69,7 @@ struct DriverParams
     //! feedback. Uses existing binary v1 blocks with true physical translations
     //! and the auxiliary basis selected by use_shrink_abfs; no normal Cs fallback.
     //! @par Default
-    //! empty (required when qsgw_update_hartree=true)
+    //! `v1_Cs_hartree_data_` (`v1_Cs_hartree_shrinked_data_` when `use_shrink_abfs=true` and omitted)
     //! @par Status
     //! Experimental
     //! @since Unreleased
@@ -89,9 +89,9 @@ struct DriverParams
     std::string prefix_coul_full;
 
     //! Bare three-dimensional Coulomb prefix for task=hartree or QSGW Hartree feedback, with reciprocal
-    //! G=0 set to zero. Must be supplied explicitly; no EXX metric fallback.
+    //! G=0 set to zero. No EXX metric fallback when the dedicated files are missing.
     //! @par Default
-    //! empty (required for task=hartree or qsgw_update_hartree=true)
+    //! `v1_coulomb_hartree_iq_`
     //! @par Status
     //! Experimental
     std::string prefix_coul_hartree;
@@ -521,7 +521,7 @@ struct DriverParams
     //! QSGW H_QSGW cut: 0 uncut, 1 shifted KS diagonal (formerly mode 2).
     //! Applies to the SCF grid and optional band path; HR exports the actual cut H.
     //! @par Default
-    //! 0
+    //! 1
     //! @par Status
     //! Experimental
     int qsgw_cut_mode;

@@ -19,7 +19,7 @@ struct TaskControls
     std::string qsgw_mixer = "none";
     double qsgw_mixing_beta = 0.2;
     int qsgw_min_iter = 1, qsgw_max_iter = 10;
-    int qsgw_unoccupied_keep = 10, qsgw_cut_mode = 0;
+    int qsgw_unoccupied_keep = 10, qsgw_cut_mode = 1;
     double qsgw_cut_shift_ha = 2.0 / 27.211386245988;
     bool qsgw_write_iteration_matrices = false, qsgw_output_qp = true;
     bool qsgw_export_hamiltonian_for_pyatb = true;

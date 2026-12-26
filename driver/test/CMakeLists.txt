@@ -44,6 +44,8 @@ target_compile_options(test_shrink_coulomb_basis PRIVATE -UNDEBUG)
 add_test(NAME test_shrink_coulomb_basis COMMAND $<TARGET_FILE:test_shrink_coulomb_basis>)
 add_test(NAME test_shrink_coulomb_basis_mpi
          COMMAND mpirun -np 2 $<TARGET_FILE:test_shrink_coulomb_basis>)
+set_tests_properties(test_shrink_coulomb_basis test_shrink_coulomb_basis_mpi
+                     PROPERTIES TIMEOUT 30)
 
 add_executable(
   test_velocity_reader

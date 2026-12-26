@@ -4,6 +4,19 @@
 
 ### Breaking changes
 
+- Changed the default QSGW Hamiltonian cut mode (`qsgw_cut_mode` /
+  `LibrpaQsgwControls::cut_mode`) from `0` (uncut) to `1` (shifted DFT
+  reference diagonal with `qsgw_unoccupied_keep = 10` and `qsgw_cut_shift_ha`
+  = 2 eV). Existing uncut workflows and implicitly uncut checkpoints must set
+  `qsgw_cut_mode = 0` explicitly. Also gave `prefix_coul_hartree` and
+  `prefix_lri_coeff_hartree` dedicated default prefixes
+  (`v1_coulomb_hartree_iq_` and `v1_Cs_hartree_data_`, or
+  `v1_Cs_hartree_shrinked_data_` when `use_shrink_abfs = true` and omitted)
+  while preserving explicit missing-file errors with no EXX metric fallback,
+  collective basis-inference failure propagation across MPI ranks, overflow-safe
+  subspace limits in `apply_hamiltonian_cut`, and dense MPI element bounds on
+  QSGW Hartree inputs.
+
 - Replaced the `g0w0_headwing_velocity` selector with `option_velocity`, whose values are `pyatb` (default) and `native`, and removed the `option_dielect_func = 6` driver preset. Every analytic head/wing option (`3`, `4`, `53`) accepts either velocity source through the new selector, so the preset no longer served a distinct purpose. Inputs that still set `option_dielect_func = 6` must switch to `option_dielect_func = 3` with `option_velocity = native`; inputs that set `g0w0_headwing_velocity = file` must use `option_velocity = pyatb`. The `use_pyatb` switch is gone; it only guarded rejections. The external optical bundle directory is `pyatb_librpa_df/`.
 
 - Removed `use_scalapack_ecrpa` and `use_scalapack_gw_wc` from inputs and the
