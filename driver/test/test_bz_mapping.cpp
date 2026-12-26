@@ -136,6 +136,7 @@ void check_coulomb_index_after_qsgw_expansion()
     LibrpaQsgwControls controls;
     librpa_init_qsgw_controls(&controls);
     controls.export_hamiltonian = 1;
+    controls.update_hartree = 0;  // needs LibRI
     const auto task = h.create_qsgw_task(options, controls);
     librpa_prepare_qsgw_task(task.get());
 
