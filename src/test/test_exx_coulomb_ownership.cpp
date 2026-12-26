@@ -134,7 +134,7 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
     exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, vr, replicated);
 
     // Decode the file of one (bra, ket) channel, compare it with the in-memory blocks, and
-    // return the sum over ranks of the R = 0 element, with the sign of the file.
+    // return the sum over ranks of the R = 0 element, with the in-memory sign.
     auto check_channel = [&](const auto& channel, auto scalar, const int bra, const int ket)
     {
         using T = decltype(scalar);
