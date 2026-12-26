@@ -169,6 +169,10 @@ LibrpaQsgwTask* librpa_create_qsgw_task(LibrpaHandler* handler, const LibrpaOpti
         {
             if (!options || !controls)
                 throw LIBRPA_INVALID_ARGUMENT("Missing QSGW options/controls");
+            if (options->read_sigc_mat_rf == LIBRPA_SWITCH_ON)
+                throw LIBRPA_INVALID_ARGUMENT(
+                    "QSGW computes a new self-energy in each iteration and cannot use "
+                    "read_sigc_mat_rf");
             input.qsgw_min_iter = controls->min_iterations;
             input.qsgw_max_iter = controls->max_iterations;
             input.qsgw_unoccupied_keep = controls->unoccupied_keep;

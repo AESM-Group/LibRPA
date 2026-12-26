@@ -5338,6 +5338,22 @@ void test_qsgw_task_creation_drops_native_headwing_frame()
     }
     if (!rejected_incomplete_controls)
         throw std::runtime_error("librpa_create_qsgw_task accepted missing controls");
+    // QSGW would read the same self-energy in each iteration
+    librpa::Options restart;
+    restart.read_sigc_mat_rf = LIBRPA_SWITCH_ON;
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    std::string failure;
+    try
+    {
+        handler.create_qsgw_task(restart, controls);
+    }
+    catch (const std::exception &error)
+    {
+        failure = error.what();
+    }
+    if (failure.find("read_sigc_mat_rf") == std::string::npos)
+        throw std::runtime_error("librpa_create_qsgw_task accepted read_sigc_mat_rf");
     if (ds->headwing_full_bz_ready || ds->headwing_full_bz_mf.initialized() ||
         !ds->headwing_full_bz_velocity.empty())
         throw std::runtime_error("librpa_create_qsgw_task kept the native head/wing frame");

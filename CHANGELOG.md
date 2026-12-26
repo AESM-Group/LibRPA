@@ -115,6 +115,10 @@
 
 - Fixed a hang in GW spectral functions with `use_kpara_scf_eigvec = t` when
   some MPI processes have no k-point. These processes skipped collective steps.
+  An invalid argument on one process now stops all processes.
+
+- QSGW now rejects `read_sigc_mat_rf = t` at the start. It computes a new
+  self-energy in each iteration and cannot use the saved one.
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that

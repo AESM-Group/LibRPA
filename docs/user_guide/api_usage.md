@@ -300,10 +300,18 @@ int main()
     }
 
     // Loop over k-points to set Coulomb matrices
+    // This example uses one MPI process. On more processes, set each LRI block above and
+    // each Coulomb block below on one process only.
     for (int ik = 0; ik < nkpts; ++ik) {
-        h.set_aux_bare_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_real.data(), Vq_imag.data(), vq_threshold);
-        // Truncated Coulomb matrices, which exchange and GW use by default
-        h.set_aux_cut_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_cut_real.data(), Vq_cut_imag.data(), vq_threshold);
+        // Only the representative points of h.set_kq_mapping have Coulomb matrices
+        if (map_q_ks[ik] != ik) continue;
+        for (int i = 0; i < natoms; ++i) {
+            for (int j = i; j < natoms; ++j) {
+                h.set_aux_bare_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_real.data(), Vq_imag.data(), vq_threshold);
+                // Truncated Coulomb matrices, which exchange and GW use by default
+                h.set_aux_cut_coulomb_k_atom_pair(ik, i, j, naux_i, naux_j, Vq_cut_real.data(), Vq_cut_imag.data(), vq_threshold);
+            }
+        }
         // For std::complex<double> input, use
         // h.set_aux_bare_coulomb_k_atom_pair_packed(..., Vq.data(), vq_threshold);
     }

@@ -306,34 +306,45 @@ std::vector<double> compute_hedin_shifts(
     return shifts;
 }
 
-void validate_spectral_function_inputs(const int n_omegas, const double *omegas,
+// A process without k-points still takes part in the collective steps of the spectral
+// functions, so an invalid argument on one process must stop all of them.
+void validate_spectral_function_inputs(const librpa_int::MpiCommHandler &comm,
+                                       const int n_kpts_this, const int *iks_this,
+                                       const int n_omegas, const double *omegas,
                                        const double *vxc, const double *vexx,
                                        const double *spectral_function)
 {
-    if (n_omegas < 0)
-    {
-        throw LIBRPA_RUNTIME_ERROR("n_omegas must be non-negative");
-    }
-    if (n_omegas == 0)
-    {
-        return;
-    }
-    if (n_omegas > 0 && omegas == nullptr)
-    {
-        throw LIBRPA_RUNTIME_ERROR("omegas is null");
-    }
-    if (vxc == nullptr)
-    {
-        throw LIBRPA_RUNTIME_ERROR("vxc is null");
-    }
-    if (vexx == nullptr)
-    {
-        throw LIBRPA_RUNTIME_ERROR("vexx is null");
-    }
-    if (spectral_function == nullptr)
-    {
-        throw LIBRPA_RUNTIME_ERROR("spectral_function is null");
-    }
+    librpa_int::collective_all_stage(comm, "GW spectral function input", [&] {
+        if (n_kpts_this == 0) return;
+        if (n_kpts_this < 0 || iks_this == nullptr)
+        {
+            throw LIBRPA_RUNTIME_ERROR("invalid local k-point list");
+        }
+        if (n_omegas < 0)
+        {
+            throw LIBRPA_RUNTIME_ERROR("n_omegas must be non-negative");
+        }
+        if (n_omegas == 0)
+        {
+            return;
+        }
+        if (n_omegas > 0 && omegas == nullptr)
+        {
+            throw LIBRPA_RUNTIME_ERROR("omegas is null");
+        }
+        if (vxc == nullptr)
+        {
+            throw LIBRPA_RUNTIME_ERROR("vxc is null");
+        }
+        if (vexx == nullptr)
+        {
+            throw LIBRPA_RUNTIME_ERROR("vexx is null");
+        }
+        if (spectral_function == nullptr)
+        {
+            throw LIBRPA_RUNTIME_ERROR("spectral_function is null");
+        }
+    });
 }
 
 void evaluate_spectral_function_diagonal(
@@ -1201,11 +1212,10 @@ void librpa_get_g0w0_spectral_function_kgrid(
                          << pds->mf.get_n_spins() << std::endl;
         throw LIBRPA_RUNTIME_ERROR("parsed nspins is not consitent with the SCF starting poing");
     }
-    // A process without k-points still takes part in the collective steps below.
     if (n_omegas == 0 || i_state_high <= i_state_low) return;
     const int n_states_calc = i_state_high - i_state_low;
-    if (n_kpts_this > 0)
-        validate_spectral_function_inputs(n_omegas, omegas, vxc, vexx, spectral_function);
+    validate_spectral_function_inputs(pds->comm_h, n_kpts_this, iks_this, n_omegas, omegas, vxc,
+                                      vexx, spectral_function);
 
     if (!pds->p_g0w0) librpa_build_g0w0_sigma(h, p_opts);
 
@@ -1436,12 +1446,10 @@ void librpa_get_g0w0_spectral_function_band_k(
                          << n_spins_band << std::endl;
         throw LIBRPA_RUNTIME_ERROR("parsed n_spins is not consitent with the band input data");
     }
-    // A process without k-points still takes part in the collective steps below.
     if (n_omegas == 0 || i_state_high <= i_state_low) return;
     const int n_states_calc = i_state_high - i_state_low;
-    if (n_kpts_band_this > 0)
-        validate_spectral_function_inputs(n_omegas, omegas, vxc_band, vexx_band,
-                                          spectral_function_band);
+    validate_spectral_function_inputs(pds->comm_h, n_kpts_band_this, iks_band_this, n_omegas,
+                                      omegas, vxc_band, vexx_band, spectral_function_band);
 
     if (!pds->p_g0w0) librpa_build_g0w0_sigma(h, p_opts);
 

@@ -498,17 +498,55 @@ void check_spectral_without_local_kpoints(librpa::Handler &handler, const librpa
             assert(std::abs(actual.sigc[i] - expected.sigc[i]) < 1e-12);
             assert(std::abs(actual.spectral_function[i] - expected.spectral_function[i]) < 1e-12);
         }
+
+        // A missing buffer on the root must stop all processes
+        const auto getter = band ? librpa_get_g0w0_spectral_function_band_k
+                                 : librpa_get_g0w0_spectral_function_kgrid;
+        const int point = 1;
+        const std::vector<double> zero(2, 0.0);
+        std::vector<double> spectrum(6);
+        bool failed = false;
+        try
+        {
+            getter(const_cast<LibrpaHandler *>(handler.get_c_handler()), &options, 1, root ? 1 : 0,
+                   &point, 2, 4, 3, omegas.data(), nullptr, zero.data(), spectrum.data(), nullptr);
+        }
+        catch (const std::runtime_error &)
+        {
+            failed = true;
+        }
+        assert(failed);
     }
 }
 
-// LibRI kernels skip blocks stored in the other layout. GW must reject them on all
-// ranks before it builds the response, also when exchange is already available.
-void check_mixed_coefficient_layout(librpa::Handler &handler, Dataset &ds, librpa::Options options)
+// LibRI kernels skip blocks stored in the other layout. GW must reject another route and
+// such blocks on all ranks before it builds the response, also when exchange is available.
+void check_other_coefficient_layouts(librpa::Handler &handler, Dataset &ds, librpa::Options options)
 {
     assert(ds.p_exx);
     const bool root = global::mpi_comm_global_h.is_root();
     const int origin[3]{0, 0, 0};
     const double coefficient = 0.5;
+    const auto expect_failure = [&](const librpa::Options &bad, const std::string &reason)
+    {
+        std::string failure;
+        try
+        {
+            handler.build_g0w0_sigma(bad);
+        }
+        catch (const std::runtime_error &error)
+        {
+            failure = error.what();
+        }
+        assert(failure.find(reason) != std::string::npos);
+        assert(!ds.p_chi0);
+    };
+    for (const auto route : {LIBRPA_ROUTING_RTAU, LIBRPA_ROUTING_ATOMPAIR})
+    {
+        auto bad = options;
+        bad.parallel_routing = route;
+        expect_failure(bad, "parallel_routing");
+    }
     if (root) handler.set_lri_coeff(LIBRPA_ROUTING_AUTO, 0, 0, 1, 1, 1, origin, &coefficient);
     for (const bool shrink : {false, true})
     {
@@ -517,18 +555,7 @@ void check_mixed_coefficient_layout(librpa::Handler &handler, Dataset &ds, librp
             std::swap(ds.cs_data.data_IJR, ds.cs_data_shrink.data_IJR);
             options.use_shrink_abfs = LIBRPA_SWITCH_ON;
         }
-        std::string failure;
-        try
-        {
-            handler.build_g0w0_sigma(options);
-        }
-        catch (const std::runtime_error &error)
-        {
-            failure = error.what();
-        }
-        assert(failure.find(root ? "LIBRPA_ROUTING_LIBRI" : "failed on another rank") !=
-               std::string::npos);
-        assert(!ds.p_chi0);
+        expect_failure(options, root ? "LIBRPA_ROUTING_LIBRI" : "failed on another rank");
     }
 }
 
@@ -955,7 +982,7 @@ Observables calculate(const Model &model, const bool symmetry, const bool irredu
     {
         check_public_anacon_failures(handler, *ds, options);
         check_spectral_without_local_kpoints(handler, options);
-        check_mixed_coefficient_layout(handler, *ds, options);
+        check_other_coefficient_layouts(handler, *ds, options);
         checked_continuation = true;
     }
     return output;

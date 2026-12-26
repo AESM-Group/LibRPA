@@ -1157,8 +1157,6 @@ void Task::run()
                        starting_iteration == 0 ? reference_hamiltonian : current_hamiltonian);
     if (extension_)
     {
-        if (opts.read_sigc_mat_rf == LIBRPA_SWITCH_ON)
-            throw LIBRPA_RUNTIME_ERROR("QSGW numerical companions require the live response");
         extension_->initialize(*dataset, opts, starting_iteration);
         if (starting_iteration > 0)
             extension_->read_checkpoint(*dataset, controls_.qsgw_restart_file, starting_iteration);

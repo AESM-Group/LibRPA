@@ -149,6 +149,8 @@ set_tests_properties(test_coulmat_mpi PROPERTIES TIMEOUT 120)
 if(LIBRPA_USE_LIBRI)
   config_test(test_magnetic_gw_model 1)
   add_test(NAME test_magnetic_gw_model_mpi COMMAND mpirun -np 4 $<TARGET_FILE:test_magnetic_gw_model>)
+  # A process that skips a collective step makes this test hang
+  set_tests_properties(test_magnetic_gw_model_mpi PROPERTIES TIMEOUT 600)
 endif()
 
 target_sources(test_task_helper PRIVATE ../../driver/tasks/task_helper.cpp)
