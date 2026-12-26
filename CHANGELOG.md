@@ -104,7 +104,7 @@
 
 ### Fixed
 
-- Fixed two errors with a positive `vq_threshold`. The default of zero is not
+- Fixed four errors with a positive `vq_threshold`. The default of zero is not
   affected.
   - Coulomb input by atom pair compared only the real part of a block with the
     threshold, so a block with a large imaginary part was lost. The error
@@ -115,6 +115,14 @@
     several ranks. In a two-atom BN test with a threshold of 5 Ha, exchange
     energies differed from the four-rank result by up to 76 eV. This error is
     present in v0.7.0 through v0.9.0.
+  - The q-star reconstruction could replace a screened block with the block of
+    another q-point. This needs a lattice where the Cartesian components of the
+    two q-points differ by integers, in units of 2π/Bohr. It is present in
+    v0.7.0 through v0.9.0.
+  - RPA with the LibRI or atom-pair routing and GW stopped with an error when
+    the threshold removed a block at some q-points only, or the block between
+    two atoms. These blocks now count as zero. RPA with the R-tau routing still
+    needs all blocks.
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that

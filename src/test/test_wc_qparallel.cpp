@@ -125,7 +125,7 @@ Matz reference(int iq, int f)
 int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_cpu,
            bool enabled, bool inconsistent = false, bool factor_failure = false,
            bool interleaved = false, bool oversized = false, int allocation_attempt = 0,
-           bool dense_symmetry = false, bool shell_metadata = true)
+           bool dense_symmetry = false, bool shell_metadata = true, bool screened = false)
 {
     PeriodicBoundaryData pbc;
     pbc.set_latvec({4., 0., 0., 0., 5., 0., 0., 0., 6.});
@@ -180,8 +180,12 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
             auto a = std::make_shared<ComplexMatrix>(ninput, ninput);
             auto b = std::make_shared<ComplexMatrix>(ninput, ninput);
             for (int i = 0; i != ninput; ++i) { (*a)(i, i) = 2. + i + iq; (*b)(i, i) = 1. + i + iq; }
-            veps[0][0][q] = a;
-            vwc[0][0][q] = b;
+            // Without the block, V and Wc are zero at this q-point.
+            if (!screened || iq != 0)
+            {
+                veps[0][0][q] = a;
+                vwc[0][0][q] = b;
+            }
         }
         for (int f = 0; f != times.get_freq_nodes().size(); ++f)
             if (grid.myid == iq % grid.nprocs)
@@ -215,7 +219,8 @@ int check(const BlacsCtxtHandler &grid, int nq, int groups, bool gpu, bool ddla_
             for (int f = 0; f != times.get_freq_nodes().size(); ++f)
                 for (int iq = 0; iq != nq; ++iq)
                 {
-                    const auto expected = reference(iq, f);
+                    auto expected = reference(iq, f);
+                    if (screened && iq == 0) expected.zero_out();
                     const auto &actual = tiles.at(times.get_freq_nodes()[f]).at(pbc.klist_coul[iq]);
                     assert(actual.nr() == ad.m_loc() && actual.nc() == ad.n_loc());
                     for (int j = 0; j != ad.n_loc(); ++j)
@@ -331,6 +336,10 @@ int main(int argc, char **argv)
                         if (groups <= nq)
                             for (bool enabled : {false, true})
                                 check(grid, nq, groups, gpu, cpu, enabled);
+            for (int groups : {1, 2})
+                if (grid.nprocs % groups == 0)
+                    check(grid, 3, groups, gpu, cpu, true, false, false, false, false, 0, false,
+                          true, true);
             if (grid.nprocs % 2 == 0)
             {
                 for (bool interleaved : {false, true})

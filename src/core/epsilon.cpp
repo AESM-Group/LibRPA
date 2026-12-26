@@ -832,7 +832,7 @@ CorrEnergy compute_RPA_correlation_blacs_2d_gamma_only(Chi0 &chi0, atpair_k_cplx
 
             double block_begin = omp_get_wtime();
 
-            collect_block_from_ALL_IJ_Tensor(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
+            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
                         qa,true, CONE, IJq_coul, MAJOR::ROW);
             ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
                                           coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
@@ -1169,14 +1169,12 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
             //     //        str(coul_block).c_str());
             // }
 
-            if (IJq_coul.size() > 0)
-            {
-                collect_block_from_ALL_IJ_Tensor(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
-                                                qa, true, C_ONE, IJq_coul, MAJOR::ROW);
-                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                              coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                              blacs_h.ictxt);
-            }
+            // All ranks must enter the redistribution, also without a Coulomb block.
+            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
+                                            qa, true, C_ONE, IJq_coul, MAJOR::ROW);
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                          coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                                          blacs_h.ictxt);
             double block_end = omp_get_wtime();
             printf_comm_coll(comm_h, "Vq Time  myid: %d  arr_time: %f  comm_time: %f   block_time: %f   pair_size: %zu\n",comm_h.myid,arr_end-vq_begin, comm_end-comm_begin, block_end-block_begin,set_IJ_nabf_nabf.size());
             comm_h.barrier();
@@ -2062,15 +2060,13 @@ atom_mapping<ComplexMatrix>::pair_t_old gather_vq_row_q(const AtomicBasis &atbas
         Vq_row[I][J_tmp].create(atbasis_abf[I], atbasis_abf[J_tmp]);
         // const auto length=sizeof(complex<double>)* I_mu *J_mu;
         // complex<double> *loc_vq_ptr=loc_vq.c;
-        if (I <= J_tmp)
+        const int lower = std::min(I, J_tmp), upper = std::max(I, J_tmp);
+        // Another rank can own the block, or vq_threshold removed it
+        if (coulmat.count(lower) && coulmat.at(lower).count(upper) &&
+            coulmat.at(lower).at(upper).count(ik_vec))
         {
-            if (coulmat.count(I))
-                if (coulmat.at(I).count(J_tmp)) loc_vq = *coulmat.at(I).at(J_tmp).at(ik_vec);
-        }
-        else
-        {
-            if (coulmat.count(J_tmp))
-                if (coulmat.at(J_tmp).count(I)) loc_vq = transpose(*coulmat.at(J_tmp).at(I).at(ik_vec), 1);
+            const auto &block = *coulmat.at(lower).at(upper).at(ik_vec);
+            loc_vq = I <= J_tmp ? block : transpose(block, 1);
         }
         librpa_int::allreduce_ComplexMatrix(loc_vq,Vq_row[I][J_tmp], comm_h.comm);
     }
@@ -2193,7 +2189,9 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
         for (const auto &mu : coulomb)
             for (const auto &nu : mu.second)
             {
-                const auto &v = nu.second.at(q);
+                const auto found = nu.second.find(q);
+                if (found == nu.second.end()) continue;  // Removed by vq_threshold
+                const auto &v = found->second;
                 const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
                 const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
                 if (!v || v->nr != nr || v->nc != nc)
@@ -2650,7 +2648,9 @@ WcFreqQResult compute_Wc_freq_q_impl(
             for (const auto &[I, rights] : coulomb)
                 for (const auto &[J, points] : rights)
                 {
-                    const auto &vq = points.at(q);
+                    const auto found = points.find(q);
+                    if (found == points.end()) continue;  // Removed by vq_threshold
+                    const auto &vq = found->second;
                     validate_coulomb_block_shape(stage, I, J, q, vq,
                         chi0.atbasis_abf.get_atom_nb(I), chi0.atbasis_abf.get_atom_nb(J));
                     set_tensor(tensors, value, I, J, *vq);

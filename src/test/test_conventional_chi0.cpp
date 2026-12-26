@@ -1,5 +1,6 @@
 #include <omp.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -341,21 +342,36 @@ void test_energy(LibrpaParallelRouting routing, bool use_blacs)
     f.ds.tfg.generate_GaussLegendre();
     f.build();
     f.compare();
+    // V is the identity, plus a value between the atoms that is zero at Gamma. There,
+    // vq_threshold can remove the block. The R-tau routing needs each block.
+    const auto coupling = [&](const Vector3_Order<double> &q) {
+        return 0.1 * (std::polar(1.0, TWO_PI * (f.ds.pbc.latvec * q).x) - 1.0);
+    };
     atpair_k_cplx_mat_t v;
     for (const auto &q : f.chi->active_qpoints())
         for (const auto &[I, J] : f.pairs)
         {
+            const bool screened = I != J && std::abs(coupling(q)) < 1e-10;
+            if (screened && routing != LIBRPA_ROUTING_RTAU) continue;
             auto b = std::make_shared<ComplexMatrix>(f.ds.basis_aux[I], f.ds.basis_aux[J]);
             if (I == J) b->set_as_identity_matrix();
+            else std::fill(b->c, b->c + b->size, coupling(q));
             v[I][J][q] = b;
         }
-    // Independent 3x3 determinant and trace at V=identity, with the actual q/frequency weights.
+    // Independent 3x3 determinant and trace, with the actual q/frequency weights.
     Complex expected = 0;
     const auto frequencies = f.ds.tfg.get_freq_nodes(), weights = f.ds.tfg.get_freq_weights();
     for (const auto &q : f.chi->active_qpoints())
         for (std::size_t iw = 0; iw < frequencies.size(); ++iw)
         {
-            const auto x = f.oracle(frequencies[iw], q);
+            ComplexMatrix vq(3, 3);
+            vq.set_as_identity_matrix();
+            for (const int j : {1, 2})
+            {
+                vq(0, j) = coupling(q);
+                vq(j, 0) = std::conj(coupling(q));
+            }
+            const auto x = vq * f.oracle(frequencies[iw], q);
             ComplexMatrix a(3, 3);
             a.set_as_identity_matrix();
             a -= x;

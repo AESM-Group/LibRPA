@@ -1,5 +1,3 @@
-#include <algorithm>
-#include <cmath>
 #include <complex>
 #include <map>
 #include <memory>
@@ -16,34 +14,6 @@
 #include "../math/spatial_fft.h"
 
 namespace librpa_int {
-
-static bool are_equivalent_symmetry_qpoints(const Vector3_Order<double>& lhs,
-                                            const Vector3_Order<double>& rhs,
-                                            const double tol = 1e-5)
-{
-    const auto same_component = [tol](const double lhs_component, const double rhs_component) {
-        return std::abs((lhs_component - rhs_component) - std::round(lhs_component - rhs_component))
-               < tol;
-    };
-    return same_component(lhs.x, rhs.x) && same_component(lhs.y, rhs.y)
-           && same_component(lhs.z, rhs.z);
-}
-
-template <typename QMap>
-static typename QMap::const_iterator find_matching_symmetry_qpoint(
-    const QMap& q_map,
-    const Vector3_Order<double>& q_target)
-{
-    const auto exact_iter = q_map.find(q_target);
-    if (exact_iter != q_map.end())
-    {
-        return exact_iter;
-    }
-
-    return std::find_if(q_map.begin(), q_map.end(), [&q_target](const auto& entry) {
-        return are_equivalent_symmetry_qpoints(entry.first, q_target);
-    });
-}
 
 static std::map<atom_t, size_t> build_atom_nabf_map(const AtomicBasis& basis_abf)
 {
@@ -66,7 +36,7 @@ static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blo
         for (const auto& atom_j_pair : atom_i_pair.second)
         {
             const auto atom_j = atom_j_pair.first;
-            const auto q_iter = find_matching_symmetry_qpoint(atom_j_pair.second, q_ibz_internal);
+            const auto q_iter = atom_j_pair.second.find(q_ibz_internal);
             if (q_iter != atom_j_pair.second.end())
             {
                 if (!q_iter->second) throw std::runtime_error("Null symmetry V(q) block");

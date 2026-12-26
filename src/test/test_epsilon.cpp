@@ -1425,6 +1425,49 @@ Matz serial_inverse(const Matz &input)
     return inverse;
 }
 
+// vq_threshold can remove the Coulomb block between two atoms.
+void test_gamma_rpa_with_screened_block(const BlacsCtxtHandler &blacs_h)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    AtomicBasis wfc_basis({2}), aux_basis(std::vector<std::size_t>{1, 1});
+    MeanField mf(1, 1, 2, 2);
+    mf.get_eigenvals()[0](0, 0) = -1.0;
+    mf.get_eigenvals()[0](0, 1) = 1.0;
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.1, 0.1, 0.1, 0.1);
+    KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 1);
+    ArrayDesc desc_wfc(blacs_h);
+    desc_wfc.init(2, 2, 1, 1, 0, 0);
+    const SymmetryContext context;
+    Chi0 chi0(mf, wfc_basis, aux_basis, pbc, context, grids, kctx, desc_wfc, false, false);
+    using ResponseMap =
+        std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+    auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+    atpair_k_cplx_mat_t coulomb;
+    if (blacs_h.myid == 0)
+    {
+        const auto q = pbc.klist.front();
+        for (int i = 0; i != 2; ++i)
+        {
+            coulomb[i][i][q] = std::make_shared<ComplexMatrix>(1, 1);
+            (*coulomb[i][i][q])(0, 0) = 2.0 - i;
+            for (int j = i; j != 2; ++j)
+            {
+                auto &block = response_blocks[grids.get_freq_nodes().front()][q][i][j];
+                block.create(1, 1);
+                block(0, 0) = i == j ? -1.0 : 0.0;
+            }
+        }
+    }
+    const auto energy =
+        compute_RPA_correlation_blacs_2d_gamma_only(chi0, coulomb, {}, blacs_h, false, "scalapack");
+    // det(1 - V chi0) = 3 * 2 and Tr(V chi0) = -3, with unit quadrature weight.
+    assert(blacs_h.myid != 0 ||
+           std::abs(energy.value - (std::log(6.0) - 3.0) / TWO_PI) < 1e-12);
+}
+
 void test_wc_layout(const BlacsCtxtHandler &blacs_h, const std::string &linear_algorithm,
                     bool complex_gamma = false,
                     const std::vector<double> &head = {},
@@ -2179,6 +2222,7 @@ int main(int argc, char *argv[])
 #ifdef LIBRPA_USE_LIBRI
         // A negative head forces the real Cholesky-to-LU retry.
         const std::vector<double> real_head{1.25, -0.5, 1.1};
+        test_gamma_rpa_with_screened_block(blacs_h);
         test_wc_layout(blacs_h, "scalapack");
         test_wc_layout(blacs_h, "scalapack", true);
         // A single requested q=0 on a three-k-point mesh must use complex Wc.
