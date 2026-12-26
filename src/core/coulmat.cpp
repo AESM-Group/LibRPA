@@ -167,6 +167,14 @@ static librpa_int::symmetry_atom_block_matrix_map_t gather_symmetry_ibz_blocks_c
     if (comm_h.nprocs <= 1)
     {
         auto blocks = collect_symmetry_abf_ibz_blocks_for_q(blocks_by_q_ibz, q_ibz_internal);
+        for (const auto& [i, row] : blocks)
+        {
+            if (!atom_nabf.count(i))
+                throw std::invalid_argument("Invalid EXX Coulomb row atom");
+            for (const auto& entry : row)
+                if (!atom_nabf.count(entry.first))
+                    throw std::invalid_argument("Invalid EXX Coulomb column atom");
+        }
         // Blocks removed by vq_threshold are zero, as in the dense sum over several ranks.
         for (const auto& [i, ni] : atom_nabf)
             for (const auto& [j, nj] : atom_nabf)
