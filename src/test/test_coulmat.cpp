@@ -171,7 +171,7 @@ void assert_full_vr_matches_full(const atpair_R_mat_t& actual, const atpair_R_ma
 void test_vq_to_full_vr_inversion_matches_full_bz()
 {
     const auto pbc_full = make_full_pbc();
-    const auto pbc_symmetry = make_reduced_pbc();
+    auto pbc_symmetry = make_reduced_pbc();
     auto symmetry_context = make_two_atom_inversion_context(pbc_symmetry);
 
     AtomicBasis basis_abf(std::vector<std::size_t>{1, 1});
@@ -198,15 +198,26 @@ void test_vq_to_full_vr_inversion_matches_full_bz()
     bool full_result_replicated = true;
     const auto expected = FT_Vq(global::mpi_comm_global_h, basis_abf, no_symmetry, vq_full,
                                 pbc_full, false, false, &full_result_replicated);
-    FFTTestLog log;
-    bool symmetry_result_replicated = false;
-    const auto actual = FT_Vq(global::mpi_comm_global_h, basis_abf, symmetry_context, vq_symmetry,
-                              pbc_symmetry, false, true, &symmetry_result_replicated);
-
     assert(!full_result_replicated);
-    assert(symmetry_result_replicated);
-    log.check_fft("FFT Coulomb q->R blocks: ");
-    assert_full_vr_matches_full(actual, expected);
+    for (const bool full_klist : {false, true})
+    {
+        // QSGW expands the k-points to the full grid and keeps the reduced Coulomb matrices
+        if (full_klist)
+        {
+            pbc_symmetry.klist = pbc_symmetry.klist_full;
+            pbc_symmetry.kfrac_list = pbc_symmetry.kfrac_list_full;
+            symmetry_context = make_two_atom_inversion_context(pbc_symmetry);
+        }
+        FFTTestLog log;
+        bool symmetry_result_replicated = false;
+        const auto actual = FT_Vq(global::mpi_comm_global_h, basis_abf, symmetry_context,
+                                  vq_symmetry, pbc_symmetry, false, true,
+                                  &symmetry_result_replicated);
+
+        assert(symmetry_result_replicated);
+        log.check_fft("FFT Coulomb q->R blocks: ");
+        assert_full_vr_matches_full(actual, expected);
+    }
 }
 
 void test_vq_to_full_vr_antiunitary_matches_full_bz()

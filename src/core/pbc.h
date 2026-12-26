@@ -67,6 +67,10 @@ public:
     //! Whether any missing full-grid k-point was found through time reversal.
     bool kgrid_uses_time_reversal = false;
 
+    //! K-points in the order of the caller. Coulomb input uses these indices, also after
+    //! QSGW replaces klist by the full grid.
+    std::vector<Vector3_Order<double>> klist_input;
+
     //! K-points where Coulomb matrices are parsed, in Cartesian coordinates
     std::vector<Vector3_Order<double>> klist_coul;
     //! Scalar weight of each Coulomb k-point

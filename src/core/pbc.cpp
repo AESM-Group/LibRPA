@@ -99,6 +99,7 @@ void PeriodicBoundaryData::reset_k_info()
     kfull_to_k.clear();
     kfull_to_k_relation.clear();
     kgrid_uses_time_reversal = false;
+    klist_input.clear();
     klist_coul.clear();
     weight_q.clear();
     map_q_weight.clear();
@@ -347,6 +348,8 @@ void PeriodicBoundaryData::set_kgrids_kvec(int nk1, int nk2, int nk3,
         }
     }
 
+    klist_input = klist;
+
     // Initialize the irreducible k points: same as the full ones
     std::vector<int> irk_point_id_mapping_in(n_k_points);
     std::iota(irk_point_id_mapping_in.begin(), irk_point_id_mapping_in.end(), 0);
@@ -408,6 +411,7 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
         append_k(kvec, klist, kfrac_list);
     }
 
+    klist_input = klist;
     klist_coul = klist;
     const double full_count = static_cast<double>(this->get_n_cells_bvk());
     int n_full_members = 0;

@@ -82,7 +82,7 @@ static bool has_complete_symmetry_abf_ibz_coverage(
             const auto& q_blocks =
                 has_upper ? upper_iter->second.at(static_cast<atom_t>(atom_j))
                           : lower_iter->second.at(static_cast<atom_t>(atom_i));
-            for (const auto& q_ibz : pbc.klist)
+            for (const auto& q_ibz : pbc.klist_coul)
             {
                 if (find_matching_symmetry_qpoint(q_blocks, q_ibz) == q_blocks.end())
                 {
@@ -257,6 +257,9 @@ static atpair_R_mat_t accumulate_symmetry_abf_full_sector_vr(
     for (const auto& star_mapping : ctx.kstar_grid_mapping)
     {
         const auto q_ibz_internal = pbc.klist.at(static_cast<std::size_t>(star_mapping.iq_ibz));
+        // QSGW can replace klist by the full grid. Only the points in map_irk_ks have matrices.
+        if (find_matching_symmetry_qpoint(pbc.map_irk_ks, q_ibz_internal) == pbc.map_irk_ks.end())
+            continue;
         const auto q_ibz_frac = pbc.kfrac_list.at(static_cast<std::size_t>(star_mapping.iq_ibz));
         auto blocks_ibz = gather_symmetry_ibz_blocks_collective(
             comm_h, blocks_by_q_ibz, q_ibz_internal, atom_nabf);
@@ -293,12 +296,12 @@ static bool can_use_symmetry_qstar_ft_vq(const SymmetryContext& ctx,
         || has_complete_symmetry_abf_ibz_coverage(coulmat_k, atom_nabf, pbc);
     return ctx.available
            && !ctx.kstars.empty()
-           && ctx.kstars.size() == pbc.kfrac_list.size()
-           && ctx.kstar_grid_mapping.size() == ctx.kstars.size()
+           && ctx.kstars.size() == pbc.klist_coul.size()
+           && ctx.kstar_grid_mapping.size() == pbc.kfrac_list.size()
            && ctx.count_kstar_members() == static_cast<std::size_t>(pbc.get_n_cells_bvk())
            && atom_nabf.size() == ctx.atom_to_type.size()
            && ctx.input_coord_frac.size() == atom_nabf.size()
-           && pbc.klist.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
+           && pbc.klist_coul.size() < static_cast<std::size_t>(pbc.get_n_cells_bvk())
            && has_complete_or_distributed_coverage
            && !ctx.rspace_operations.empty();
 }

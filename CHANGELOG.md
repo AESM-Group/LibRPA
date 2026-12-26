@@ -104,6 +104,13 @@
 
 ### Fixed
 
+- Fixed the exchange in QSGW when it expands a reduced k-point set to the full
+  grid. The index of a cut Coulomb matrix could select another k-point, and the
+  matrices of the other points in a k star were copies instead of rotated
+  matrices. The run stopped with `Invalid EXX Coulomb q block`, or could give
+  wrong energies. Coulomb matrices now always use the k-points that the caller
+  supplied, and an index outside this list is an error.
+
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
   received Wc.

@@ -104,6 +104,66 @@ void check_explicit_api_validation()
     assert(!ds->symmetry_context.available);
 }
 
+// QSGW replaces the loaded k-points by the full grid, which has another order. The index of
+// a Coulomb block must still select the k-point that the caller loaded.
+void check_coulomb_index_after_qsgw_expansion()
+{
+    using namespace librpa_int;
+    librpa::Handler h(MPI_COMM_SELF);
+    const double lattice[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const double reciprocal[9] = {TWO_PI, 0, 0, 0, TWO_PI, 0, 0, 0, TWO_PI};
+    const double q = TWO_PI / 5;
+    const double one = 1.0, zero = 0.0;
+    h.set_latvec_and_G(lattice, reciprocal);
+    h.set_scf_dimension(1, 3, 1, 1, 1);
+    const std::vector<double> occupation(3, 2.0), energy(3, -0.5);
+    h.set_wg_ekb_efermi(1, 3, 1, occupation.data(), energy.data(), 0.0);
+    h.set_atoms({0}, {0.0, 0.0, 0.0});
+    const int inversion[18] = {1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0, 0, -1, 0, 0, 0, -1};
+    h.set_basis_convention(1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_1_M,
+                           LIBRPA_RSH_COEFF_1_M);
+    h.set_symmetry_operations(2, 1, inversion);
+    h.set_irreducible_kgrids_kvec(5, 1, 1, {0, 0, 0, q, 0, 0, 2 * q, 0, 0},
+                                  {0, 0, 0, q, 0, 0, 2 * q, 0, 0, -2 * q, 0, 0, -q, 0, 0},
+                                  {0, 1, 2, 2, 1});
+    h.set_ao_basis_wfc({1}, {{0}});
+    h.set_ao_basis_aux({1}, {{0}});
+    for (int ik = 0; ik != 3; ++ik) h.set_wfc(0, ik, 1, 1, &one, &zero);
+
+    librpa::Options options;
+    options.use_symmetry_exx = options.use_symmetry_gw = options.use_symmetry_rpa =
+        LIBRPA_SWITCH_ON;
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.export_hamiltonian = 1;
+    const auto task = h.create_qsgw_task(options, controls);
+    librpa_prepare_qsgw_task(task.get());
+
+    const auto ds = api::get_dataset_instance(h.get_c_handler());
+    assert(ds->pbc.klist.size() == 5);
+    for (int ik = 0; ik != 3; ++ik)
+    {
+        const double value = 1.0 + ik;
+        h.set_aux_cut_coulomb_k_atom_pair(ik, 0, 0, 1, 1, &value, &zero, 0.0);
+        const auto &blocks = ds->vq_cut.at(0).at(0);
+        const auto block = blocks.find(ds->pbc.klist_coul.at(ik));
+        assert(block != blocks.end() && (*block->second)(0, 0) == value);
+    }
+    for (const int ik : {-1, 3})
+    {
+        bool rejected = false;
+        try
+        {
+            h.set_aux_cut_coulomb_k_atom_pair(ik, 0, 0, 1, 1, &one, &zero, 0.0);
+        }
+        catch (const std::invalid_argument &)
+        {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+}
+
 void check_shifted_nonorthogonal_mapping(const std::filesystem::path &file)
 {
     using namespace librpa_int;
@@ -159,6 +219,7 @@ int main(int argc, char **argv)
     assert(std::filesystem::create_directory(directory));
     const auto file = directory / "bz_sample.txt";
     check_explicit_api_validation();
+    check_coulomb_index_after_qsgw_expansion();
     // Reduced legacy files still use the original inference path. Numeric IBZ
     // weight summaries remain ignorable, but any other unrecognized extension
     // must be rejected instead of silently dropping the explicit mapping.
