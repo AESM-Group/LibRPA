@@ -867,7 +867,14 @@ void Task::run()
         &dataset->pbc.latvec,
         controls_.qsgw_update_hartree ? &*input_.hartree_coulomb_q0 : nullptr,
         controls_.qsgw_update_hartree ? &*input_.hartree_cs_raw : nullptr,
-        opts.option_bvk_remap, controls_.qsgw_update_hartree ? &hartree_remap : nullptr};
+        opts.option_bvk_remap, controls_.qsgw_update_hartree ? &hartree_remap : nullptr,
+        input_.vxc_basis == VxcBasis::Nao ? &input_.vxc : nullptr,
+        input_.vxc_basis == VxcBasis::Nao && compute_band ? &input_.vxc_band : nullptr,
+        input_.vxc_basis == VxcBasis::Nao && ibz_reference_ ? &*ibz_reference_ : nullptr,
+        input_.vxc_basis == VxcBasis::Nao && expanded_reference_ ? &expanded_reference_->source_k
+                                                                 : nullptr,
+        input_.vxc_basis == VxcBasis::Nao && expanded_reference_ ? &expanded_reference_->antiunitary
+                                                                 : nullptr};
     int starting_iteration = 0;
     IterationSummary starting_summary;
     starting_summary.fermi_energy_ev = reference.get_efermi() * HA2EV;

@@ -5,11 +5,15 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
+#include "../core/qsgw/checkpoint.h"
 #include "../core/qsgw/fixed_basis.h"
+#include "../core/qsgw/vxc_projection.h"
 
 using librpa_int::ComplexMatrix;
 using librpa_int::cplxdb;
@@ -374,6 +378,44 @@ void test_velocity_basis_unitary_is_aligned_to_fixed_reference()
     assert_velocity_equal(rounded_velocity, reference_velocity);
 }
 
+void test_complex_nao_projection_in_fixed_basis()
+{
+    // Two KS states in four AO components. In the spinor case the order is
+    // (0 up, 0 down, 1 up, 1 down), and V includes spin-flip terms.
+    const cplxdb i(0.0, 1.0);
+    const cplxdb states[2][4] = {{1.0, 0.0, 0.0, i}, {0.0, i, 1.0, 0.0}};
+    const cplxdb v[4][4] = {{2.0, 2.0, 1.0 + i, i},
+                            {2.0, 4.0, -2.0 * i, 0.0},
+                            {1.0 - i, 2.0 * i, 6.0, 0.0},
+                            {-i, 0.0, 0.0, 8.0}};
+    for (const int spinors : {1, 2})
+    {
+        const int aos = 4 / spinors;
+        MeanField reference(1, 1, 2, aos, spinors);
+        for (int s = 0; s < spinors; ++s)
+        {
+            ComplexMatrix block(2, aos);
+            for (int b = 0; b < 2; ++b)
+                for (int a = 0; a < aos; ++a)
+                    block(b, a) = states[b][a * spinors + s] / std::sqrt(2.0);
+            reference.get_eigenvectors()[0][s][0] = block;
+        }
+        for (const auto order : {librpa_int::MAJOR::ROW, librpa_int::MAJOR::COL})
+        {
+            Matz potential(4, 4, order);
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c) potential(r, c) = v[r][c];
+            const auto projected = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+                potential, reference, 0, 0);
+            assert(projected.nr() == 2 && projected.nc() == 2 && projected.is_row_major());
+            assert_close(projected(0, 0), 4.0);
+            assert_close(projected(0, 1), cplxdb(0.5, 1.5));
+            assert_close(projected(1, 0), cplxdb(0.5, -1.5));
+            assert_close(projected(1, 1), 3.0);
+        }
+    }
+}
+
 void test_rectangular_reference_frame_preserves_saved_rotation()
 {
     for (const int spinors : {1, 2})
@@ -437,13 +479,217 @@ void test_rectangular_reference_frame_preserves_saved_rotation()
     }
 }
 
+void test_cancellation_sensitive_nao_projection_preserves_hermiticity()
+{
+    // Two S-orthonormal states in 5 AOs where binary64 BLAS row products lose a half-ulp
+    // 2^-42 term against +-3072 in p^H (V q) but not in q^H (V p), creating ~1.164e-10 Ha
+    // asymmetry despite an exactly Hermitian AO matrix V.
+    MeanField reference(1, 1, 2, 5, 1);
+    reference.get_eigenvals()[0](0, 0) = -0.5;
+    reference.get_eigenvals()[0](0, 1) = 0.5;
+    reference.get_weight()[0](0, 0) = 2.0;
+    reference.get_weight()[0](0, 1) = 0.0;
+    ComplexMatrix wfc(2, 5);
+    const double p[5] = {512.0, -512.0, 0.0, 0.0, 0.0};
+    const double q[5] = {0.0, 0.0, 512.0, 0.5, -512.0};
+    for (int a = 0; a < 5; ++a)
+    {
+        wfc(0, a) = p[a];
+        wfc(1, a) = q[a];
+    }
+    reference.get_eigenvectors()[0][0][0] = wfc;
+
+    auto make_potential = [](const librpa_int::MAJOR order)
+    {
+        Matz v(5, 5, order);
+        for (int i = 0; i < 5; ++i) v(i, i) = -8.0;
+        const double s12 = 1.0 - std::ldexp(1.0, -19);
+        const double s35 = 1.0 - 3.0 * std::ldexp(1.0, -21);
+        v(0, 1) = v(1, 0) = -8.0 * s12;
+        v(2, 4) = v(4, 2) = -8.0 * s35;
+        const double block[2][3] = {{-6.0, std::ldexp(1.0, -41), -6.0}, {-6.0, 0.0, -6.0}};
+        for (int r = 0; r < 2; ++r)
+            for (int c = 0; c < 3; ++c)
+            {
+                v(r, 2 + c) = block[r][c];
+                v(2 + c, r) = block[r][c];
+            }
+        return v;
+    };
+
+    const double expected_cross = std::ldexp(1.0, -33);
+    for (const auto order : {librpa_int::MAJOR::ROW, librpa_int::MAJOR::COL})
+    {
+        const Matz v = make_potential(order);
+        const Matz projected =
+            librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v, reference, 0, 0);
+        assert(projected.nr() == 2 && projected.nc() == 2 && projected.is_row_major());
+        assert_close(projected(0, 0), -8.0, 1.0e-12);
+        assert_close(projected(1, 1), -8.0, 1.0e-12);
+        assert_close(projected(0, 1), expected_cross, 1.0e-15);
+        assert_close(projected(1, 0), expected_cross, 1.0e-15);
+        assert(std::abs(projected(0, 1) - std::conj(projected(1, 0))) == 0.0);
+    }
+
+    // Genuinely non-Hermitian AO input must still be rejected.
+    Matz non_hermitian_ao = make_potential(librpa_int::MAJOR::ROW);
+    non_hermitian_ao(0, 2) += 1.0e-9;
+    bool rejected_ao = false;
+    try
+    {
+        (void)librpa_int::qsgw::project_vxc_nao_to_fixed_basis(non_hermitian_ao, reference, 0, 0);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected_ao = true;
+    }
+    assert(rejected_ao);
+
+    // An AO asymmetry under 1e-10 that magnifies past 1e-10 in the projected basis
+    // must still be rejected by the high-precision projected Hermiticity gate.
+    Matz amplified_non_hermitian = make_potential(librpa_int::MAJOR::ROW);
+    amplified_non_hermitian(0, 2) += 5.0e-11;
+    bool rejected_projected = false;
+    try
+    {
+        (void)librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+            amplified_non_hermitian, reference, 0, 0);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected_projected = true;
+    }
+    assert(rejected_projected);
+}
+
+void test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation()
+{
+    // 4-AO fixture where the legacy nested-loop sum rounds V(0,0) to -1.0 Ha while
+    // BLAS products cancel large terms first and produce -1.0 - 2^-39 Ha (~1.819e-12 Ha apart).
+    MeanField reference(1, 1, 2, 4, 1);
+    reference.get_eigenvals()[0](0, 0) = -0.5;
+    reference.get_eigenvals()[0](0, 1) = 0.5;
+    reference.get_weight()[0](0, 0) = 2.0;
+    reference.get_weight()[0](0, 1) = 0.0;
+    reference.get_efermi() = 0.0;
+    ComplexMatrix wfc(2, 4);
+    const double p[4] = {256.0, 0.5, -256.0, 0.0};
+    const double q[4] = {0.0, 0.0, 0.0, 1.0};
+    for (int a = 0; a < 4; ++a)
+    {
+        wfc(0, a) = p[a];
+        wfc(1, a) = q[a];
+    }
+    reference.get_eigenvectors()[0][0][0] = wfc;
+
+    Matz v_ao(4, 4, librpa_int::MAJOR::ROW);
+    for (int i = 0; i < 4; ++i) v_ao(i, i) = -1.0;
+    const double s13 = 1.0 - 3.0 * std::ldexp(1.0, -19);
+    v_ao(0, 2) = v_ao(2, 0) = -s13;
+    v_ao(1, 1) = -1.0 - std::ldexp(1.0, -37);
+
+    Matz legacy_vxc(2, 2, librpa_int::MAJOR::ROW);
+    for (int bra = 0; bra < 2; ++bra)
+        for (int ket = 0; ket < 2; ++ket)
+            legacy_vxc(bra, ket) =
+                librpa_int::qsgw::project_vxc_nao_entry_legacy_order(v_ao, reference, 0, 0, bra, ket);
+    const Matz blas_vxc = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v_ao, reference, 0, 0);
+    assert(legacy_vxc(0, 0) == cplxdb(-1.0, 0.0));
+    assert(blas_vxc(0, 0) == cplxdb(-1.0 - std::ldexp(1.0, -39), 0.0));
+    assert(std::abs(blas_vxc(0, 0) - legacy_vxc(0, 0)) > 1.0e-12);
+
+    const std::vector<librpa_int::Vector3_Order<double>> kpoints{{0.0, 0.0, 0.0}};
+    const std::vector<librpa_int::Vector3_Order<double>> band_kpoints;
+    const std::vector<double> k_weights{1.0};
+    SpinKMatrixMap legacy_map, blas_map, ao_map, empty_map, hamiltonian, empty_band_h;
+    legacy_map[0][0] = legacy_vxc;
+    blas_map[0][0] = blas_vxc;
+    ao_map[0][0] = v_ao;
+    Matz h(2, 2, librpa_int::MAJOR::ROW);
+    h(0, 0) = -0.5;
+    h(1, 1) = 0.5;
+    hamiltonian[0][0] = h;
+
+    librpa_int::qsgw::IterationSummary summary;
+    summary.iteration = 1;
+    summary.beta = 1.0;
+
+    const auto ckpt_path =
+        std::filesystem::temp_directory_path() / "librpa_test_qsgw_legacy_ao_vxc_ckpt.bin";
+    struct FileGuard
+    {
+        std::filesystem::path p;
+        ~FileGuard() { std::error_code ec; std::filesystem::remove(p, ec); }
+    } guard{ckpt_path};
+
+    const librpa_int::qsgw::CheckpointContext writer_ctx{
+        reference, nullptr, kpoints, band_kpoints, k_weights, legacy_map, empty_map,
+        0, 0, 0.0, 1.0, 6, 0};
+    librpa_int::qsgw::write_qsgw_checkpoint(ckpt_path.string(), writer_ctx, summary, reference,
+                                            nullptr, hamiltonian, empty_band_h);
+
+    // 1. With raw AO Vxc attached, a checkpoint written by the legacy loop is accepted.
+    librpa_int::qsgw::CheckpointContext reader_ctx{
+        reference, nullptr, kpoints, band_kpoints, k_weights, blas_map, empty_map,
+        0, 0, 0.0, 1.0, 6, 0};
+    reader_ctx.dft_vxc_nao = &ao_map;
+    MeanField restored_live = reference;
+    SpinKMatrixMap restored_h;
+    const auto restored_summary = librpa_int::qsgw::read_qsgw_checkpoint(
+        ckpt_path.string(), reader_ctx, restored_live, nullptr, restored_h, empty_band_h);
+    assert(restored_summary.iteration == 1);
+    assert_close(restored_h.at(0).at(0)(0, 0), -0.5);
+
+    // 2. Without raw AO Vxc (e.g. state-basis input), unrelated mismatches remain strict.
+    librpa_int::qsgw::CheckpointContext strict_ctx{
+        reference, nullptr, kpoints, band_kpoints, k_weights, blas_map, empty_map,
+        0, 0, 0.0, 1.0, 6, 0};
+    bool rejected_without_ao = false;
+    try
+    {
+        (void)librpa_int::qsgw::read_qsgw_checkpoint(
+            ckpt_path.string(), strict_ctx, restored_live, nullptr, restored_h, empty_band_h);
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected_without_ao = true;
+    }
+    assert(rejected_without_ao);
+
+    // 3. A genuine Vxc perturbation must still be rejected even with raw AO fallback enabled.
+    Matz perturbed_ao = v_ao.copy();
+    perturbed_ao(1, 1) += 1.0e-8;
+    SpinKMatrixMap perturbed_ao_map, perturbed_blas_map;
+    perturbed_ao_map[0][0] = perturbed_ao;
+    perturbed_blas_map[0][0] =
+        librpa_int::qsgw::project_vxc_nao_to_fixed_basis(perturbed_ao, reference, 0, 0);
+    librpa_int::qsgw::CheckpointContext perturbed_ctx{
+        reference, nullptr, kpoints, band_kpoints, k_weights, perturbed_blas_map, empty_map,
+        0, 0, 0.0, 1.0, 6, 0};
+    perturbed_ctx.dft_vxc_nao = &perturbed_ao_map;
+    bool rejected_perturbed = false;
+    try
+    {
+        (void)librpa_int::qsgw::read_qsgw_checkpoint(
+            ckpt_path.string(), perturbed_ctx, restored_live, nullptr, restored_h, empty_band_h);
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected_perturbed = true;
+    }
+    assert(rejected_perturbed);
+}
+
 }  // namespace
 
 int main()
 {
     test_scoped_reference_eigenvectors_restores_live_state();
     test_fixed_reference_updates_live_wfc_from_mf0_each_iteration();
+    test_complex_nao_projection_in_fixed_basis();
     test_rectangular_reference_frame_preserves_saved_rotation();
+    test_cancellation_sensitive_nao_projection_preserves_hermiticity();
+    test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation();
     test_velocity_basis_unitary_is_aligned_to_fixed_reference();
     std::cout << "test_qsgw_fixed_basis: all tests passed\n";
     return 0;

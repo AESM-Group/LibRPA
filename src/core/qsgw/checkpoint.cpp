@@ -9,6 +9,7 @@
 
 #include "../../io/fs.h"
 #include "../../utils/constants.h"
+#include "vxc_projection.h"
 namespace librpa_int::qsgw
 {
 // Checkpoint serialization belongs to the numerical task.
@@ -382,7 +383,11 @@ void check_context(std::istream& input, const CheckpointContext& context,
     if (get<std::int32_t>(input) != static_cast<int>(context.k_weights.size()))
         throw std::runtime_error("QSGW checkpoint k-weight count differs from the input");
     for (const double weight : context.k_weights) require_equal(get_real(input), weight);
-    const auto check_channel = [&](const MeanField& reference, const SpinKMatrixMap& vxc)
+    const auto check_channel = [&](const MeanField& reference, const SpinKMatrixMap& vxc,
+                                   const SpinKMatrixMap* vxc_nao,
+                                   const MeanField* source_reference,
+                                   const std::vector<int>* expanded_source_k,
+                                   const std::vector<bool>* expanded_antiunitary)
     {
         compare_meanfield(read_meanfield(input, reference), reference);
         const auto saved_vxc = read_matrices(input, reference);
@@ -392,12 +397,42 @@ void check_context(std::istream& input, const CheckpointContext& context,
                     for (int col = 0; col < matrix.nc(); ++col)
                     {
                         const auto expected = vxc.at(spin).at(k)(row, col);
-                        require_equal(matrix(row, col).real(), expected.real());
-                        require_equal(matrix(row, col).imag(), expected.imag());
+                        const auto saved = matrix(row, col);
+                        if (std::isfinite(expected.real()) && std::isfinite(expected.imag()) &&
+                            std::abs(saved.real() - expected.real()) <= 1.0e-12 &&
+                            std::abs(saved.imag() - expected.imag()) <= 1.0e-12)
+                            continue;
+                        if (vxc_nao)
+                        {
+                            const MeanField& src_ref =
+                                source_reference ? *source_reference : reference;
+                            const int src_k = expanded_source_k ? expanded_source_k->at(k) : k;
+                            const auto spin_it = vxc_nao->find(spin);
+                            if (spin_it != vxc_nao->end())
+                            {
+                                const auto k_it = spin_it->second.find(src_k);
+                                if (k_it != spin_it->second.end())
+                                {
+                                    cplxdb legacy = project_vxc_nao_entry_legacy_order(
+                                        k_it->second, src_ref, spin, src_k, row, col);
+                                    if (expanded_antiunitary && expanded_antiunitary->at(k))
+                                        legacy = std::conj(legacy);
+                                    require_equal(saved.real(), legacy.real());
+                                    require_equal(saved.imag(), legacy.imag());
+                                    continue;
+                                }
+                            }
+                        }
+                        require_equal(saved.real(), expected.real());
+                        require_equal(saved.imag(), expected.imag());
                     }
     };
-    check_channel(context.reference, context.dft_vxc);
-    if (context.band_reference) check_channel(*context.band_reference, context.dft_vxc_band);
+    check_channel(context.reference, context.dft_vxc, context.dft_vxc_nao,
+                  context.dft_vxc_source_reference, context.dft_vxc_expanded_source_k,
+                  context.dft_vxc_expanded_antiunitary);
+    if (context.band_reference)
+        check_channel(*context.band_reference, context.dft_vxc_band, context.dft_vxc_band_nao,
+                      nullptr, nullptr, nullptr);
 }
 
 bool hartree_checkpoint(const CheckpointContext& context)

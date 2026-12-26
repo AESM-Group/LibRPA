@@ -33,6 +33,13 @@ struct CheckpointContext
     const Cs_LRI* hartree_cs_raw = nullptr;
     int hartree_bvk_remap = 0;
     const AtomPairBvKRemap<atom_t>* hartree_remap = nullptr;
+    // Optional raw AO Vxc inputs used solely as a single-entry fallback when
+    // checking checkpoints created before BLAS Vxc projection.
+    const SpinKMatrixMap* dft_vxc_nao = nullptr;
+    const SpinKMatrixMap* dft_vxc_band_nao = nullptr;
+    const MeanField* dft_vxc_source_reference = nullptr;
+    const std::vector<int>* dft_vxc_expanded_source_k = nullptr;
+    const std::vector<bool>* dft_vxc_expanded_antiunitary = nullptr;
 };
 
 IterationSummary read_qsgw_checkpoint(const std::string&, const CheckpointContext&, MeanField&,
