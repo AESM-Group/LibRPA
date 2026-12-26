@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <filesystem>
@@ -17,8 +18,115 @@
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
 #include "fft_projection_test.h"
+#include "fft_test_log.h"
 
 using namespace librpa_int;
+
+namespace {
+
+std::atomic<long long> g_peer_isends{0};
+int g_probe_myid = -1;
+bool g_probe_armed = false;
+
+struct PeerIsendProbeScope
+{
+    explicit PeerIsendProbeScope(const int myid)
+    {
+        g_peer_isends.store(0, std::memory_order_relaxed);
+        g_probe_myid = myid;
+        g_probe_armed = true;
+    }
+
+    ~PeerIsendProbeScope()
+    {
+        g_probe_armed = false;
+    }
+
+    long long local_count() const
+    {
+        return g_peer_isends.load(std::memory_order_relaxed);
+    }
+};
+
+} // namespace
+
+// Count cross-rank nonblocking sends issued by LibComm during Exx::build.
+extern "C" int MPI_Isend(const void *buf, int count, MPI_Datatype datatype, int dest,
+                         int tag, MPI_Comm comm, MPI_Request *request)
+{
+    if (g_probe_armed && dest != g_probe_myid && dest != MPI_PROC_NULL)
+        g_peer_isends.fetch_add(1, std::memory_order_relaxed);
+    return PMPI_Isend(buf, count, datatype, dest, tag, comm, request);
+}
+
+#if defined(MPI_VERSION) && MPI_VERSION >= 4
+extern "C" int MPI_Isend_c(const void *buf, MPI_Count count, MPI_Datatype datatype, int dest,
+                           int tag, MPI_Comm comm, MPI_Request *request)
+{
+    if (g_probe_armed && dest != g_probe_myid && dest != MPI_PROC_NULL)
+        g_peer_isends.fetch_add(1, std::memory_order_relaxed);
+    return PMPI_Isend_c(buf, count, datatype, dest, tag, comm, request);
+}
+#endif
+
+static bool pmpi_probe_active()
+{
+#if defined(__APPLE__) && defined(LIBRPA_TEST_SHARED_LIBS)
+    return false;
+#else
+    return true;
+#endif
+}
+
+static long long sum_peer_isends(const MpiCommHandler &comm, const long long local_count)
+{
+    long long global_count = 0;
+    MPI_Allreduce(&local_count, &global_count, 1, MPI_LONG_LONG, MPI_SUM, comm.comm);
+    return global_count;
+}
+
+static atpair_R_mat_t make_single_atom_vr(const std::vector<std::pair<Vector3_Order<int>, double>> &blocks)
+{
+    atpair_R_mat_t vr;
+    for (const auto &[r, val] : blocks)
+    {
+        auto mat = std::make_shared<matrix>(1, 1);
+        (*mat)(0, 0) = val;
+        vr[0][0][r] = std::move(mat);
+    }
+    return vr;
+}
+
+// Build from moved Coulomb blocks. Each block logs its release. All of them must be gone before
+// LibRI registers V, so that the source matrices never overlap with the contraction.
+static void build_consuming(Exx &exx, const AtomicBasis &basis, const Cs_LRI &cs,
+                            atpair_R_mat_t vr, const bool replicated)
+{
+    static const std::string release_marker = "Release source V block";
+    std::size_t n_blocks = 0;
+    for (auto &I : vr)
+        for (auto &J : I.second)
+            for (auto &R : J.second)
+            {
+                R.second = std::shared_ptr<matrix>(new matrix(*R.second), [](matrix *m) {
+                    global::ofs_myid << release_marker << '\n';
+                    delete m;
+                });
+                ++n_blocks;
+            }
+    FFTTestLog log;
+    exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, std::move(vr), replicated);
+    const std::string text = log.str();
+    const auto registration = text.find("Number of V keys");
+    if (registration == std::string::npos)
+        throw std::runtime_error("Missing LibRI Coulomb registration diagnostic");
+    std::size_t n_released = 0;
+    for (auto pos = text.find(release_marker); pos < registration;
+         pos = text.find(release_marker, pos + 1))
+        ++n_released;
+    if (n_released != n_blocks)
+        throw std::runtime_error("Moved EXX Coulomb blocks outlive the LibRI registration of V");
+}
 
 // The (isp = 0, bra, ket) channel of an EXX block container, or nullptr on a rank without it.
 template <typename Map>
@@ -31,6 +139,167 @@ static const typename Map::mapped_type::mapped_type::mapped_type* find_channel(
     if (b == isp->second.end()) return nullptr;
     const auto k = b->second.find(ket);
     return k == b->second.end() ? nullptr : &k->second;
+}
+
+static std::vector<cplxdb> gather_exx_r(const MpiCommHandler &comm,
+                                        const PeriodicBoundaryData &pbc,
+                                        const Exx &exx,
+                                        const int n_spinor)
+{
+    const std::size_t n_R = pbc.Rlist.size();
+    std::vector<cplxdb> values(static_cast<std::size_t>(n_spinor * n_spinor) * n_R, cplxdb{});
+    for (int bra = 0; bra != n_spinor; ++bra)
+        for (int ket = 0; ket != n_spinor; ++ket)
+        {
+            const std::size_t base = static_cast<std::size_t>(bra * n_spinor + ket) * n_R;
+            auto accumulate = [&](const auto *channel)
+            {
+                if (channel == nullptr) return;
+                for (const auto &I : *channel)
+                    for (const auto &J : I.second)
+                        for (const auto &[R, block] : J.second)
+                            values.at(base + pbc.get_R_index(R)) += block(0, 0);
+            };
+            if (n_spinor > 1)
+                accumulate(find_channel(exx.exx_IJR_cplx, bra, ket));
+            else
+                accumulate(find_channel(exx.exx_IJR, bra, ket));
+        }
+    MPI_Allreduce(MPI_IN_PLACE, values.data(), static_cast<int>(values.size() * 2),
+                  MPI_DOUBLE, MPI_SUM, comm.comm);
+    for (const auto &v : values)
+        if (!std::isfinite(v.real()) || !std::isfinite(v.imag()))
+            throw std::runtime_error("Nonfinite real-space EXX block");
+    return values;
+}
+
+static double max_diff(const std::vector<cplxdb> &lhs, const std::vector<cplxdb> &rhs)
+{
+    assert(lhs.size() == rhs.size());
+    double err = 0.0;
+    for (std::size_t i = 0; i != lhs.size(); ++i)
+        err = std::max(err, std::abs(lhs[i] - rhs[i]));
+    return err;
+}
+
+static double max_abs(const std::vector<cplxdb> &values)
+{
+    double mag = 0.0;
+    for (const auto &v : values)
+        mag = std::max(mag, std::abs(v));
+    return mag;
+}
+
+static void check_replicated_coulomb_semantics(const int n_spinor)
+{
+    const auto &comm = global::mpi_comm_global_h;
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+    pbc.set_irreducible_kgrids_kvec(3, 1, 1, {0, 0, 0, TWO_PI / 3, 0, 0},
+                                    {{{0, 0, 0}}, {{1.0 / 3, 0, 0}, {-1.0 / 3, 0, 0}}});
+    AtomicBasis basis(std::vector<std::size_t>{1});
+    basis.set_l_shells({{0}});
+    SymmetryContext ctx;
+    ctx.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}}, {{0, {0, 0, 0}}});
+    ctx.set_rspace_operations({SpaceGroupSymOp::IDENTITY});
+    ctx.build_periodic_mappings(pbc, pbc.Rlist);
+    ctx.build_rsh_rotations(
+        {-1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_M_1, LIBRPA_RSH_COEFF_1_M}, 0);
+    ctx.build_kstar_member_rotations(0);
+    ctx.set_available();
+
+    MeanField mf(1, 2, 1, 1, n_spinor);
+    for (int ik = 0; ik < 2; ++ik)
+    {
+        mf.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        mf.get_eigenvals()[0](ik, 0) = -1.0;
+        for (int c = 0; c != n_spinor; ++c)
+        {
+            mf.get_eigenvectors()[0][c][ik].create(1, 1);
+            mf.get_eigenvectors()[0][c][ik](0, 0) =
+                n_spinor == 1 ? cplxdb{1.0, 0.0} : (c == 0 ? cplxdb{0.6, 0.0} : cplxdb{0.0, 0.8});
+        }
+    }
+    Cs_LRI cs;
+    if (comm.myid == 0)
+    {
+        RI::Tensor<double> c({1, 1, 1});
+        c(0, 0, 0) = 0.5;
+        cs.data_libri[0][{0, {0, 0, 0}}] = c;
+    }
+
+    const KPointBlacsProcessShape shape =
+        comm.nprocs == 2 ? KPointBlacsProcessShape{2, 1} : KPointBlacsProcessShape{1, comm.nprocs};
+    KPointBlacsParallelContext kctx(shape, comm.comm, 2);
+    auto desc = kctx.create_array_desc(1, 1, 1, 1);
+
+    auto run = [&](const std::vector<std::pair<Vector3_Order<int>, double>> &blocks,
+                   const bool replicated, const double threshold_v, long long &global_sends)
+    {
+        atpair_R_mat_t vr;
+        if (replicated || comm.myid == 0) vr = make_single_atom_vr(blocks);
+        Exx exx(mf, basis, pbc, ctx, kctx, kctx, desc, desc, false, true);
+        exx.libri_threshold_V = threshold_v;
+        exx.output_exx_mat_r = false;
+        long long local_sends = 0;
+        {
+            PeerIsendProbeScope probe(comm.myid);
+            build_consuming(exx, basis, cs, std::move(vr), replicated);
+            local_sends = probe.local_count();
+        }
+        global_sends = sum_peer_isends(comm, local_sends);
+        return gather_exx_r(comm, pbc, exx, n_spinor);
+    };
+
+    const long long expected_vs_sends =
+        static_cast<long long>(comm.nprocs) * static_cast<long long>(comm.nprocs - 1);
+    auto check_send_drop = [&](const long long dist_sends, const long long rep_sends,
+                               const char *label)
+    {
+        if (!pmpi_probe_active() || comm.nprocs <= 1) return;
+        if (dist_sends <= 0 || dist_sends - rep_sends != expected_vs_sends)
+        {
+            std::ostringstream oss;
+            oss << label << " unexpected peer send count (nprocs=" << comm.nprocs
+                << ", distributed=" << dist_sends << ", replicated=" << rep_sends
+                << ", expected_drop=" << expected_vs_sends << ")";
+            throw std::runtime_error(oss.str());
+        }
+    };
+
+    // 1. Periodic folding: R=(3,0,0) must fold onto R=(0,0,0) on the 3x1x1 grid.
+    const std::vector<std::pair<Vector3_Order<int>, double>> folded_blocks{
+        {{0, 0, 0}, 2.0}, {{3, 0, 0}, 1.5}, {{1, 0, 0}, 0.5}};
+    const std::vector<std::pair<Vector3_Order<int>, double>> combined_blocks{
+        {{0, 0, 0}, 3.5}, {{1, 0, 0}, 0.5}};
+    long long sends_fold_dist = 0, sends_fold_rep = 0, sends_comb_rep = 0;
+    const auto fold_dist = run(folded_blocks, false, 0.0, sends_fold_dist);
+    const auto fold_rep = run(folded_blocks, true, 0.0, sends_fold_rep);
+    const auto comb_rep = run(combined_blocks, true, 0.0, sends_comb_rep);
+    if (max_abs(fold_rep) < 1e-8 || max_diff(fold_rep, fold_dist) > 1e-12
+        || max_diff(fold_rep, comb_rep) > 1e-12)
+        throw std::runtime_error("Replicated EXX periodic folding mismatch");
+    check_send_drop(sends_fold_dist, sends_fold_rep, "periodic_folding");
+
+    // 2. Threshold filtering: drop the 0.5 block while retaining the 2.0 block.
+    const std::vector<std::pair<Vector3_Order<int>, double>> thresh_blocks{
+        {{0, 0, 0}, 2.0}, {{1, 0, 0}, 0.5}};
+    long long sends_thr_dist = 0, sends_thr_rep = 0, sends_unfilt_rep = 0;
+    const auto thr_dist = run(thresh_blocks, false, 1.0, sends_thr_dist);
+    const auto thr_rep = run(thresh_blocks, true, 1.0, sends_thr_rep);
+    const auto unfilt_rep = run(thresh_blocks, true, 0.0, sends_unfilt_rep);
+    if (max_abs(thr_rep) < 1e-8 || max_diff(thr_rep, thr_dist) > 1e-12
+        || max_diff(thr_rep, unfilt_rep) < 1e-8)
+        throw std::runtime_error("Replicated EXX Coulomb threshold filtering mismatch");
+    check_send_drop(sends_thr_dist, sends_thr_rep, "threshold_filtering");
+    if (comm.is_root())
+        std::cout << "COULOMB_SEMANTICS_RESULT ranks=" << comm.nprocs
+                  << " n_spinor=" << n_spinor
+                  << " pmpi=" << pmpi_probe_active()
+                  << " fold_sends_dist=" << sends_fold_dist
+                  << " fold_sends_rep=" << sends_fold_rep
+                  << " thr_sends_dist=" << sends_thr_dist
+                  << " thr_sends_rep=" << sends_thr_rep << std::endl;
 }
 
 static double exchange(const bool qstar, const bool clear_sector, const bool inversion = false,
@@ -96,7 +365,7 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         }
     }
     bool replicated = false;
-    const auto vr = FT_Vq(comm, basis, ctx, vq, pbc, true, qstar, &replicated);
+    atpair_R_mat_t vr = FT_Vq(comm, basis, ctx, vq, pbc, true, qstar, &replicated);
     if (replicated != qstar)
         throw std::runtime_error("Unexpected Fourier output ownership receipt");
     // Use square BLACS groups: two ranks form two 1x1 groups, while four
@@ -131,10 +400,10 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
     if (comm.is_root()) std::filesystem::create_directories(exx.output_dir);
     comm.barrier();
     exx.output_exx_mat_r = true;
-    exx.build(LIBRPA_ROUTING_LIBRI, basis, cs, vr, replicated);
+    build_consuming(exx, basis, cs, std::move(vr), replicated);
 
     // Decode the file of one (bra, ket) channel, compare it with the in-memory blocks, and
-    // return the sum over ranks of the R = 0 element, with the sign of the file.
+    // return the sum over ranks of the R = 0 element, with the in-memory sign.
     auto check_channel = [&](const auto& channel, auto scalar, const int bra, const int ket)
     {
         using T = decltype(scalar);
@@ -201,6 +470,9 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         double magnitude = 0.0;
         for (std::size_t r = 0; r != actual.size(); ++r)
         {
+            // A NaN passes the tolerance check. The returned total is -expected at R = 0.
+            if (!std::isfinite(std::abs(actual[r])) || !std::isfinite(std::abs(expected[r])))
+                throw std::runtime_error("Nonfinite EXX output block");
             if (owners[r] > 1 || std::abs(actual[r] - expected[r]) > 1e-12)
                 throw std::runtime_error("EXX output block ownership or value mismatch");
             magnitude = std::max(magnitude, std::abs(actual[r]));
@@ -337,6 +609,9 @@ int main(int argc, char** argv)
         // Two-component mean field: the complex writer runs, checked channel by channel.
         const double spinor = exchange(false, false, false, 2);
         const double spinor_klocal = exchange(true, false, false, 2);
+        // Check replicated no-comm peer send counts, periodic folding, and threshold filtering.
+        check_replicated_coulomb_semantics(1);
+        check_replicated_coulomb_semantics(2);
         failure = std::abs(spinor) < 1e-8 || std::abs(spinor_klocal) < 1e-8 ||
                   std::abs(direct) < 1e-8 || std::abs(identity - direct) > 1e-11 ||
                   std::abs(full_sector - direct) > 1e-11 || std::abs(reduced - direct) > 1e-11;

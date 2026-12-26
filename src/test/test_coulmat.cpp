@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -320,6 +321,40 @@ void test_ordered_vq_with_time_reversal()
     }
 }
 
+void test_symmetry_message_on_reordered_communicator()
+{
+    // Rank 0 of this communicator is the last rank of MPI_COMM_WORLD.
+    MPI_Comm split;
+    MPI_Comm_split(MPI_COMM_WORLD, 0, -global::myid_global, &split);
+    const MpiCommHandler comm(split, true);
+    const auto pbc = make_reduced_pbc();
+    const auto symmetry = make_single_atom_antiunitary_context(pbc);
+    AtomicBasis basis(std::vector<std::size_t>{1});
+    basis.set_l_shells({{0}});
+    atpair_k_cplx_mat_t vq;
+    for (const auto &q : pbc.klist) add_scalar_vq_block(vq, 0, 0, q, 1.0);
+    scale_replicated_collective_input(vq);
+
+    auto *log = std::tmpfile();
+    assert(log);
+    auto *previous = global::pfile_redirect;
+    const auto level = global::output_level;
+    global::pfile_redirect = log;
+    global::output_level = LIBRPA_VERBOSE_INFO;
+    FT_Vq(comm, basis, symmetry, vq, pbc, false, true);
+    global::output_level = level;
+    global::pfile_redirect = previous;
+    std::rewind(log);
+    int messages = 0;
+    char line[256];
+    while (std::fgets(line, sizeof(line), log))
+        if (std::string(line).find("EXX symmetry restores IBZ q-stars") != std::string::npos)
+            ++messages;
+    std::fclose(log);
+    assert(messages == (comm.myid == 0 ? 1 : 0));
+    MPI_Comm_free(&split);
+}
+
 void test_malformed_symmetry_block_fails_collectively()
 {
     const auto &comm = global::mpi_comm_global_h;
@@ -460,6 +495,7 @@ int main(int argc, char* argv[])
     test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
+    test_symmetry_message_on_reordered_communicator();
     test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);
     test_malformed_block_fails_collectively(true);
