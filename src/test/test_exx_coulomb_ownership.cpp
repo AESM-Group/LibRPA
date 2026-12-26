@@ -349,7 +349,8 @@ static std::vector<double> exchange_mirror(const int nk, const bool use_symmetry
         {-1, 0, LIBRPA_ANGULAR_ORDER_ABS_PM, LIBRPA_RSH_COEFF_M_1, LIBRPA_RSH_COEFF_1_M}, 0);
     ctx.build_kstar_member_rotations(0);
     ctx.set_available();
-    if (ctx.count_irreducible_blocks() >= n_atoms * n_atoms * pbc.Rlist.size())
+    if (ctx.irreducible_sector.empty() || ctx.rspace_sector_stars.empty() ||
+        ctx.count_irreducible_blocks() >= n_atoms * n_atoms * pbc.Rlist.size())
         throw std::runtime_error("Mirror fixture must reduce the real-space sector");
 
     // One doubly occupied state that is even under the mirror, so every D_IJ is nonzero.
