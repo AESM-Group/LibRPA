@@ -201,7 +201,7 @@ static double exchange(const bool qstar, const bool clear_sector, const bool inv
         double magnitude = 0.0;
         for (std::size_t r = 0; r != actual.size(); ++r)
         {
-            // A NaN passes the tolerance checks. The returned total is the R = 0 entry of expected.
+            // A NaN can pass the tolerance check. The returned total is -expected at R = 0.
             if (!std::isfinite(std::abs(actual[r])) || !std::isfinite(std::abs(expected[r])))
                 throw std::runtime_error("Nonfinite EXX output block");
             if (owners[r] > 1 || std::abs(actual[r] - expected[r]) > 1e-12)
