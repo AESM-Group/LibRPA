@@ -144,7 +144,9 @@ std::vector<std::string> discover_files(const std::string &dir_path,
     for (const auto &entry: std::filesystem::directory_iterator(dir_path))
     {
         const auto filename = entry.path().filename().string();
-        if (ends_with(filename, ".lock")) continue;
+        // Open MPI creates "<name>.locktest.<rank>" while another process opens a file
+        if (ends_with(filename, ".lock") || filename.find(".locktest.") != std::string::npos)
+            continue;
         if (starts_with(filename, prefix) && ends_with(filename, suffix))
         {
             const auto file_path = entry.path().string();

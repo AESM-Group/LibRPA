@@ -47,6 +47,7 @@ int main (int argc, char *argv[])
     std::ofstream(join_path("librpa.d/fs_discovery", "beta_001.dat")).close();
     const auto lock_path = join_path("librpa.d/fs_discovery", "alpha_003.dat.lock");
     std::ofstream(lock_path).close();
+    std::ofstream(join_path("librpa.d/fs_discovery", "alpha_004.dat.locktest.0")).close();
     assert(is_readable_file(join_path("librpa.d/fs_discovery", "alpha_001.dat")));
     assert(!is_readable_file(lock_path));
     assert(!is_readable_file(join_path("librpa.d/fs_discovery", "missing.dat")));

@@ -830,6 +830,19 @@ static bool check_Cs_file_binary(const string &file_path)
     return !has_Cs_text_header(file_path);
 }
 
+static void require_complete_Cs_record(bool complete, const string &file_path)
+{
+    if (!complete)
+        throw std::runtime_error("Incomplete LRI coefficient record in " + file_path);
+}
+
+static double read_Cs_value(std::istream &infile, const string &file_path)
+{
+    double value = 0.0;
+    require_complete_Cs_record(read_number(infile, value), file_path);
+    return value;
+}
+
 static size_t handle_Cs_file(ReaderContext &ctx, const string &file_path, double threshold,
                              const std::vector<atpair_t> &local_atpair,
                              const string &keyword)
@@ -847,7 +860,7 @@ static size_t handle_Cs_file(ReaderContext &ctx, const string &file_path, double
     // "<<loc_atp_index.size()<<endl;
     // map<size_t,map<size_t,map<Vector3_Order<int>,std::shared_ptr<matrix>>>> Cs_m;
     size_t cs_discard = 0;
-    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s, Cs_ele;
+    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s;
     int R[3];
     ifstream infile;
     infile.open(file_path);
@@ -859,10 +872,10 @@ static size_t handle_Cs_file(ReaderContext &ctx, const string &file_path, double
     // for(int loop=0;loop!=natom*natom*ncell;loop++)
     while (infile.peek() != EOF)
     {
-        infile >> ia1_s >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s;
-        if (infile.peek() == EOF) break;
+        if (!(infile >> ia1_s)) break;
+        infile >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s >> j_s >> mu_s;
+        require_complete_Cs_record(!infile.fail(), file_path);
         // cout << " ia1_s,ia2_s: " << ia1_s << "  " << ia2_s << endl;
-        infile >> j_s >> mu_s;
         // cout<<ic_1<<mu_s<<endl;
         int ia1 = stoi(ia1_s) - 1;
         int ia2 = stoi(ia2_s) - 1;
@@ -882,8 +895,7 @@ static size_t handle_Cs_file(ReaderContext &ctx, const string &file_path, double
             for (int j = 0; j != n_j; j++)
                 for (int mu = 0; mu != n_mu; mu++)
                 {
-                    infile >> Cs_ele;
-                    (*cs_ptr)(i *n_j + j, mu) = stod(Cs_ele);
+                    (*cs_ptr)(i * n_j + j, mu) = read_Cs_value(infile, file_path);
                     // if (i == j)
                     // {
                     //     (*cs_ptr)(i * n_j + j, mu) = 1.0;
@@ -1007,6 +1019,7 @@ static size_t handle_Cs_file_binary(ReaderContext &ctx, const string &file_path,
     for (int i = 0; i < n_apcell_file; i++)
     {
         infile.read((char *)&dims[0], 8 * sizeof(int));
+        require_complete_Cs_record(!infile.fail(), file_path);
         // cout<<ic_1<<mu_s<<endl;
         int ia1 = dims[0] - 1;
         int ia2 = dims[1] - 1;
@@ -1022,6 +1035,7 @@ static size_t handle_Cs_file_binary(ReaderContext &ctx, const string &file_path,
         shared_ptr<matrix> cs_ptr = make_shared<matrix>();
         cs_ptr->create(n_i * n_j, n_mu);
         infile.read((char *)cs_ptr->c, n_i * n_j * n_mu * sizeof(double));
+        require_complete_Cs_record(!infile.fail(), file_path);
         bool keep = loc_atp_index.count(ia1) && (*cs_ptr).absmax() >= threshold;
         // cout << (*cs_ptr).absmax() << "\n";
         if (keep)
@@ -1143,7 +1157,7 @@ std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold
 
     require_readable_file(file_path);
     std::vector<size_t> Cs_ids_keep;
-    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s, Cs_ele;
+    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s;
     ifstream infile;
     infile.open(file_path);
     infile >> natom_s >> ncell_s;
@@ -1155,9 +1169,9 @@ std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold
 
     while (infile.peek() != EOF)
     {
-        infile >> ia1_s;
-        if (infile.peek() == EOF) break;
+        if (!(infile >> ia1_s)) break;
         infile >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s >> j_s >> mu_s;
+        require_complete_Cs_record(!infile.fail(), file_path);
         int n_i = stoi(i_s);
         int n_j = stoi(j_s);
         int n_mu = stoi(mu_s);
@@ -1174,8 +1188,7 @@ std::vector<size_t> handle_Cs_file_dry(const string &file_path, double threshold
             for (int j = 0; j != n_j; j++)
                 for (int mu = 0; mu != n_mu; mu++)
                 {
-                    infile >> Cs_ele;
-                    maxval = std::max(maxval, std::abs(stod(Cs_ele)));
+                    maxval = std::max(maxval, std::abs(read_Cs_value(infile, file_path)));
                 }
         // librpa_int::global::ofs_myid << id << " " << ia1 << " " << ia2 << " (" << ic_1 << ","
         //                              << ic_2 << "," << ic_3 << ") " << maxval << " keep? "
@@ -1223,6 +1236,7 @@ std::vector<size_t> handle_Cs_file_binary_dry(const string &file_path, double th
     for (int i_file = 0; i_file < n_apcell_file; i_file++)
     {
         infile.read((char *)&dims[0], 8 * sizeof(int));
+        require_complete_Cs_record(!infile.fail(), file_path);
         // cout<<ic_1<<mu_s<<endl;
         // const int ia1 = dims[0] - 1;
         // const int ia2 = dims[1] - 1;
@@ -1236,6 +1250,7 @@ std::vector<size_t> handle_Cs_file_binary_dry(const string &file_path, double th
 
         matrix mat(n_i * n_j, n_mu);
         infile.read((char *)mat.c, n_i * n_j * n_mu * sizeof(double));
+        require_complete_Cs_record(!infile.fail(), file_path);
         double maxval = mat.absmax();
         // n_processed++;
         if (maxval >= threshold)
@@ -1262,7 +1277,7 @@ static size_t handle_Cs_file_by_ids(ReaderContext &ctx, const std::string &file_
 {
     using namespace std;
     size_t cs_discard = 0;
-    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s, Cs_ele;
+    string natom_s, ncell_s, ia1_s, ia2_s, ic_1, ic_2, ic_3, i_s, j_s, mu_s;
     librpa_int::require_readable_file(file_path);
     ifstream infile;
     // int natom, ncell;
@@ -1277,10 +1292,10 @@ static size_t handle_Cs_file_by_ids(ReaderContext &ctx, const std::string &file_
 
     while (infile.peek() != EOF)
     {
-        infile >> ia1_s >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s;
-        if (infile.peek() == EOF) break;
+        if (!(infile >> ia1_s)) break;
+        infile >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s >> j_s >> mu_s;
+        require_complete_Cs_record(!infile.fail(), file_path);
         // cout << " ia1_s,ia2_s: " << ia1_s << "  " << ia2_s << endl;
-        infile >> j_s >> mu_s;
         // cout<<ic_1<<mu_s<<endl;
         int ia1 = stoi(ia1_s) - 1;
         int ia2 = stoi(ia2_s) - 1;
@@ -1300,8 +1315,7 @@ static size_t handle_Cs_file_by_ids(ReaderContext &ctx, const std::string &file_
                 for (int j = 0; j != n_j; j++)
                     for (int mu = 0; mu != n_mu; mu++)
                     {
-                        infile >> Cs_ele;
-                        (*cs_ptr)(i *n_j + j, mu) = stod(Cs_ele);
+                        (*cs_ptr)(i * n_j + j, mu) = read_Cs_value(infile, file_path);
                     }
             set_lri_coeff(ctx, keyword, ctx.opts.parallel_routing, ia1, ia2,
                                  n_i, n_j, n_mu, R, cs_ptr->c);
@@ -1315,8 +1329,7 @@ static size_t handle_Cs_file_by_ids(ReaderContext &ctx, const std::string &file_
                 for (int j = 0; j != n_j; j++)
                     for (int mu = 0; mu != n_mu; mu++)
                     {
-                        infile >> Cs_ele;
-                        maxval = std::max(maxval, std::abs(stod(Cs_ele)));
+                        maxval = std::max(maxval, std::abs(read_Cs_value(infile, file_path)));
                     }
             if (maxval < threshold) cs_discard++;
         }
@@ -1412,6 +1425,7 @@ static size_t handle_Cs_file_binary_by_ids(ReaderContext &ctx, const string &fil
     for (int i = 0; i < n_apcell_file; i++)
     {
         infile.read((char *)&dims[0], 8 * sizeof(int));
+        require_complete_Cs_record(!infile.fail(), file_path);
         // cout<<ic_1<<mu_s<<endl;
         int ia1 = dims[0] - 1;
         int ia2 = dims[1] - 1;
@@ -1427,6 +1441,7 @@ static size_t handle_Cs_file_binary_by_ids(ReaderContext &ctx, const string &fil
             shared_ptr<matrix> cs_ptr = make_shared<matrix>();
             cs_ptr->create(n_i * n_j, n_mu);
             infile.read((char *) cs_ptr->c, n_i * n_j * n_mu * sizeof(double));
+            require_complete_Cs_record(!infile.fail(), file_path);
             set_lri_coeff(ctx, keyword, ctx.opts.parallel_routing, ia1, ia2,
                                  n_i, n_j, n_mu, R, cs_ptr->c);
             // debug output

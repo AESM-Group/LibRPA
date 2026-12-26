@@ -30,6 +30,7 @@
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/math/matrix.h"
+#include "../../src/mpi/collective_stage.h"
 #include "../../src/mpi/global_mpi.h"
 #include "../../src/utils/profiler.h"
 
@@ -769,9 +770,12 @@ void read_coulomb_v1_atom_pairs_collected(ReaderContext &ctx,
     }
 }
 
-void validate_coulomb_v1_basis(const CoulombV1File &file,
-                               const librpa_int::AtomicBasis &basis_aux)
+void validate_coulomb_v1_file(const CoulombV1File &file,
+                              const librpa_int::AtomicBasis &basis_aux, const int n_kpoints)
 {
+    if (file.iq < 1 || file.iq > n_kpoints)
+        throw std::logic_error(file.path + ": Coulomb v1 k-point index out of range: " +
+                               std::to_string(file.iq));
     if (static_cast<std::size_t>(file.naux) != basis_aux.nb_total)
     {
         std::ostringstream ss;
@@ -824,7 +828,7 @@ size_t read_Vq_full_v1(ReaderContext &ctx, const string &dir_path, const string 
     for (const auto &path: files)
     {
         CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
+        validate_coulomb_v1_file(file, basis_aux, ctx.state.n_kpoints);
         const int iq0 = file.iq - 1;
 
         for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
@@ -884,7 +888,7 @@ size_t read_Vq_row_v1(ReaderContext &ctx, const string &dir_path, const string &
     for (const auto &path: files)
     {
         CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
+        validate_coulomb_v1_file(file, basis_aux, ctx.state.n_kpoints);
         const int iq0 = file.iq - 1;
         read_coulomb_v1_atom_pairs_collected(ctx,
             file, iq0, sorted_local_atpair, threshold, is_cut_coulomb);
@@ -978,7 +982,7 @@ HartreeCoulombQ0 read_hartree_coulomb_q0(ReaderContext &ctx, const std::string &
         for (const auto &path : files)
         {
             CoulombV1File file(path);
-            validate_coulomb_v1_basis(file, basis);
+            validate_coulomb_v1_file(file, basis, ctx.state.n_kpoints);
             if (file.iq - 1 != iq_gamma) continue;
             found_gamma = true;
             for (std::size_t I = 0; I < basis.n_atoms; ++I)
@@ -1190,7 +1194,7 @@ size_t read_Vq_full(ReaderContext &ctx, const string &dir_path, const string &vq
 static int handle_Vq_row_file(const string &file_path, double threshold,
         librpa_int::atom_mapping<std::map<int, std::shared_ptr<librpa_int::ComplexMatrix>>>::pair_t_old &coulomb,
         const std::vector<atpair_t> &local_atpair, bool binary,
-        const librpa_int::AtomicBasis &basis_aux)
+        const librpa_int::AtomicBasis &basis_aux, int n_kpoints)
 {
     using librpa_int::ComplexMatrix;
     // cout << "Begin to read Vq from " << file_path << endl;
@@ -1245,6 +1249,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
             bcol--;
             ecol--;
             iq--;
+            if (iq < 0 || iq >= n_kpoints) return 5;
 
             for (const auto &ap : local_atpair)
             {
@@ -1297,8 +1302,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
     }
     else
     {
-        string nbasbas, begin_row, end_row, begin_col, end_col, q1, q2, q3, vq_r, vq_i, q_num,
-            q_weight;
+        string nbasbas, begin_row, end_row, begin_col, end_col, q_num, q_weight;
         while (infile.peek() != EOF)
         {
             infile >> nbasbas >> begin_row >> end_row >> begin_col >> end_col;
@@ -1319,6 +1323,7 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
 
             //skip empty coulumb_file
             if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0) return 0;
+            if (iq >= n_kpoints) return 5;
 
             for (const auto &ap : local_atpair)
             {
@@ -1348,11 +1353,9 @@ static int handle_Vq_row_file(const string &file_path, double threshold,
                 std::vector<std::complex<double>> tmp_row(ecol - bcol + 1);
                 for (int i_nu = bcol; i_nu <= ecol; i_nu++)
                 {
-                    // The last value can end at the end of the file
-                    if (!(infile >> vq_r >> vq_i)) return 4;
-
-                    tmp_row[i_nu - bcol] = std::complex<double>(stod(vq_r), stod(vq_i));
-
+                    double re = 0.0, im = 0.0;
+                    if (!read_number(infile, re) || !read_number(infile, im)) return 4;
+                    tmp_row[i_nu - bcol] = {re, im};
                 }
                 if (coulomb_row_need.count(i_mu))
                 {
@@ -1396,70 +1399,47 @@ size_t read_Vq_row(ReaderContext &ctx, const string &dir_path, const string &vq_
     using librpa_int::atom_mapping;
     using namespace librpa_int::global;
 
-    if (reader_version < 0)
-    {
-        reader_version = detect_coulomb_reader_version(dir_path, vq_fprefix);
-    }
-    lib_printf_root("Coulomb reader (%s): %s\n", vq_fprefix.c_str(),
-                    reader_version == 1 ? "binary v1" : "legacy");
-
-    if (reader_version == 1)
-    {
-        return read_Vq_row_v1(ctx,
-            dir_path, vq_fprefix, threshold, local_atpair, is_cut_coulomb,
-            use_shrink_basis);
-    }
-    if (reader_version != 0)
-    {
-        throw std::logic_error("Unknown Coulomb reader version " +
-                               std::to_string(reader_version));
-    }
-
-    if (ctx.comm.is_root() && should_output()) cout << "Begin READ_Vq_Row" << endl;
-    const auto &basis_aux = target_coulomb_basis(ctx, use_shrink_basis);
-    std::set<int> local_I_set;
-    for(auto &lap:local_atpair)
-    {
-        local_I_set.insert(lap.first);
-        local_I_set.insert(lap.second);
-    }
-
-    size_t vq_save = 0;
-    size_t vq_discard = 0;
     atom_mapping<std::map<int, std::shared_ptr<ComplexMatrix>>>::pair_t_old coulomb;
-    struct dirent *ptr;
-    DIR *dir;
-    dir = opendir(dir_path.c_str());
-    std::vector<string> files;
-    bool binary;
-    bool binary_checked = false;
-
-    //map<Vector3_Order<double>, ComplexMatrix> Vq_full;
-    profiler.start("handle_Vq_row_file");
-    while ((ptr = readdir(dir)) != NULL)
-    {
-        string fm(ptr->d_name);
-        if (is_legacy_coulomb_filename(fm, vq_fprefix))
+    // A read can fail on some processes only. All processes must stop then. Legacy matrices
+    // are stored after this step, so a bad legacy file leaves no matrix on any process.
+    librpa_int::collective_all_stage(ctx.comm, "Coulomb input", [&] {
+        if (reader_version < 0)
         {
-            string file_path = dir_path + fm;
-            if (!binary_checked)
-            {
-                binary = check_coulomb_file_binary(file_path);
-                binary_checked = true;
-                if (ctx.comm.myid == 0)
-                {
-                    const char *info = binary ? "Unformatted binary" : "ASCII format";
-                    if (should_output()) cout << info << " V files detected" << endl;
-                }
-            }
+            reader_version = detect_coulomb_reader_version(dir_path, vq_fprefix);
+        }
+        lib_printf_root("Coulomb reader (%s): %s\n", vq_fprefix.c_str(),
+                        reader_version == 1 ? "binary v1" : "legacy");
+
+        if (reader_version == 1)
+        {
+            read_Vq_row_v1(ctx, dir_path, vq_fprefix, threshold, local_atpair, is_cut_coulomb,
+                           use_shrink_basis);
+            return;
+        }
+        if (reader_version != 0)
+        {
+            throw std::logic_error("Unknown Coulomb reader version " +
+                                   std::to_string(reader_version));
+        }
+
+        if (ctx.comm.is_root() && should_output()) cout << "Begin READ_Vq_Row" << endl;
+        const auto &basis_aux = target_coulomb_basis(ctx, use_shrink_basis);
+        profiler.start("handle_Vq_row_file");
+        const auto files = librpa_int::discover_files(dir_path, vq_fprefix, ".txt");
+        const bool binary = !files.empty() && check_coulomb_file_binary(files.front());
+        if (!files.empty() && ctx.comm.is_root() && should_output())
+            cout << (binary ? "Unformatted binary" : "ASCII format") << " V files detected" << endl;
+        for (const auto &file_path : files)
+        {
             const int status = handle_Vq_row_file(file_path, threshold, coulomb, local_atpair,
-                                                  binary, basis_aux);
+                                                  binary, basis_aux, ctx.state.n_kpoints);
             if (status != 0)
                 throw std::runtime_error("Failed to read Coulomb matrix file " + file_path +
                                          ": code " + std::to_string(status));
         }
-    }
-    profiler.stop("handle_Vq_row_file");
+        profiler.stop("handle_Vq_row_file");
+    });
+    if (reader_version == 1) return 0;
 
     // MYZ: now the map coulomb contains the complete atom-pair matrix.
     // Call the API to parse the data.
@@ -1497,9 +1477,6 @@ size_t read_Vq_row(ReaderContext &ctx, const string &dir_path, const string &vq_
 
     // cout << "FINISH coulomb files reading!" << endl;
 
-    closedir(dir);
-    dir = NULL;
-
     // ofstream fs;
     // std::stringstream ss;
     // ss<<"out_coulomb_rank_"<<para_mpi.get_myid()<<".txt";
@@ -1518,7 +1495,7 @@ size_t read_Vq_row(ReaderContext &ctx, const string &dir_path, const string &vq_
 
     // }
     // fs.close();
-    return vq_discard;
+    return 0;
 }
 
 } // namespace librpa::reader

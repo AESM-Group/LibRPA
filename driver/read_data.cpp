@@ -1036,7 +1036,8 @@ static void read_band_meanfield_data_local(const string &dir_path)
 
 void read_band_meanfield_data(const string &dir_path)
 {
-    // Each k-point group reads its own files, so a bad file fails in one group only
+    // With distributed input, each k-point group reads its own files, so a bad file fails in
+    // one group only
     librpa_int::collective_all_stage(librpa_int::global::mpi_comm_global_h,
                                      "Band mean-field input",
                                      [&] { read_band_meanfield_data_local(dir_path); });
@@ -1594,7 +1595,7 @@ size_t read_Cs_evenly_distribute(const std::string &dir_path, double threshold, 
 {
     auto ctx = driver_reader_context();
     size_t cs_discard = 0;
-    // Only the process that owns a block checks its dimensions
+    // Only the process that keeps a block of a legacy file checks its dimensions
     librpa_int::collective_all_stage(ctx.comm, "LRI coefficient input", [&] {
         cs_discard = librpa::reader::read_Cs_evenly_distribute(
             ctx, dir_path, threshold, myid, nprocs, keyword, reader_version);

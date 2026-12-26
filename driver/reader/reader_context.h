@@ -1,4 +1,7 @@
 #pragma once
+#include <algorithm>
+#include <cstdlib>
+#include <istream>
 #include <string>
 #include <vector>
 
@@ -40,6 +43,18 @@ struct ReaderContext
     Options opts;
     librpa_int::MpiCommHandler comm;
 };
+
+// Read one complete number. Fortran programs can write the exponent with D.
+inline bool read_number(std::istream &input, double &value)
+{
+    std::string token;
+    if (!(input >> token)) return false;
+    std::replace(token.begin(), token.end(), 'D', 'E');
+    std::replace(token.begin(), token.end(), 'd', 'e');
+    char *end = nullptr;
+    value = std::strtod(token.c_str(), &end);
+    return end == token.c_str() + token.size();
+}
 
 inline bool reader_switch(LibrpaSwitch value) { return value == LIBRPA_SWITCH_ON; }
 

@@ -360,34 +360,24 @@ int target_from_source(const int ik_source, const int n_source_kpoints,
     return source_to_target_ik->at(static_cast<std::size_t>(ik_source));
 }
 
-int read_binary_v1_file_kblacs_2d(
-    const std::string &file_path, librpa_int::MeanField &mf, const WfcShape &shape,
-    const librpa_int::KPointBlacsParallelContext &kblacs_ctxt,
-    const librpa_int::ArrayDesc &desc_wfc,
-    const std::vector<int> *source_to_target_ik, std::vector<int> &target_hits_local)
+// Read the header and the block index, and check that the file holds every block. This runs
+// the same collective steps in a k-point group for each error, so the caller can combine
+// the results of all processes. MPI does not report a short read as an error.
+bool read_binary_v1_index(MPI_File file, const librpa_int::MpiCommHandler &comm,
+                          const WfcShape &shape, std::vector<KpointBlock> &blocks)
 {
-    MPI_File file = MPI_FILE_NULL;
-    if (MPI_File_open(kblacs_ctxt.comm_blacs_h.comm, const_cast<char *>(file_path.c_str()),
-                      MPI_MODE_RDONLY, MPI_INFO_NULL, &file) != MPI_SUCCESS)
-        return 1;
-
     std::array<std::int32_t, 6> header{};
     int io_error = 0;
-    if (kblacs_ctxt.comm_blacs_h.is_root())
+    if (comm.is_root())
     {
         MPI_Status status;
         if (MPI_File_read_at(file, 0, header.data(), static_cast<int>(sizeof(header)), MPI_BYTE,
                              &status) != MPI_SUCCESS)
             io_error = 1;
     }
-    MPI_Bcast(&io_error, 1, MPI_INT, 0, kblacs_ctxt.comm_blacs_h.comm);
-    MPI_Bcast(header.data(), static_cast<int>(sizeof(header)), MPI_BYTE, 0,
-              kblacs_ctxt.comm_blacs_h.comm);
-    if (io_error)
-    {
-        MPI_File_close(&file);
-        return 1;
-    }
+    MPI_Bcast(&io_error, 1, MPI_INT, 0, comm.comm);
+    MPI_Bcast(header.data(), static_cast<int>(sizeof(header)), MPI_BYTE, 0, comm.comm);
+    if (io_error) return false;
 
     const auto marker = header[0];
     const auto kind_raw = header[1];
@@ -399,13 +389,10 @@ int read_binary_v1_file_kblacs_2d(
         kind_raw != EIGENVEC_V1_KIND_COMPLEX_DOUBLE || nkpoints_file < 0 ||
         nspins_file != shape.nspin || nstates_file != shape.nband ||
         nbasis_wfc_file != shape.nao * shape.nsoc)
-    {
-        MPI_File_close(&file);
-        return 1;
-    }
+        return false;
 
-    std::vector<KpointBlock> blocks(static_cast<std::size_t>(nkpoints_file));
-    if (kblacs_ctxt.comm_blacs_h.is_root())
+    blocks.resize(static_cast<std::size_t>(nkpoints_file));
+    if (comm.is_root())
     {
         MPI_Offset offset = static_cast<MPI_Offset>(sizeof(header));
         MPI_Status status;
@@ -422,13 +409,40 @@ int read_binary_v1_file_kblacs_2d(
             offset += sizeof(block.ik) + sizeof(block.offset);
         }
     }
-    MPI_Bcast(&io_error, 1, MPI_INT, 0, kblacs_ctxt.comm_blacs_h.comm);
+    MPI_Bcast(&io_error, 1, MPI_INT, 0, comm.comm);
     if (!blocks.empty())
         MPI_Bcast(blocks.data(), static_cast<int>(blocks.size() * sizeof(KpointBlock)), MPI_BYTE, 0,
-                  kblacs_ctxt.comm_blacs_h.comm);
+                  comm.comm);
+    if (io_error) return false;
+
+    MPI_Offset file_size = 0;
+    if (MPI_File_get_size(file, &file_size) != MPI_SUCCESS) return false;
+    const MPI_Offset block_bytes = static_cast<MPI_Offset>(shape.nband) * shape.nao *
+                                   shape.nspin * shape.nsoc * sizeof(std::complex<double>);
+    return std::all_of(blocks.begin(), blocks.end(), [&](const KpointBlock &block) {
+        return block.offset >= 0 && block.offset <= file_size &&
+               block_bytes <= file_size - block.offset;
+    });
+}
+
+int read_binary_v1_file_kblacs_2d(
+    const std::string &file_path, librpa_int::MeanField &mf, const WfcShape &shape,
+    const librpa_int::KPointBlacsParallelContext &kblacs_ctxt,
+    const librpa_int::ArrayDesc &desc_wfc,
+    const std::vector<int> *source_to_target_ik, std::vector<int> &target_hits_local)
+{
+    MPI_File file = MPI_FILE_NULL;
+    std::vector<KpointBlock> blocks;
+    const bool opened =
+        MPI_File_open(kblacs_ctxt.comm_blacs_h.comm, const_cast<char *>(file_path.c_str()),
+                      MPI_MODE_RDONLY, MPI_INFO_NULL, &file) == MPI_SUCCESS;
+    int io_error =
+        opened && read_binary_v1_index(file, kblacs_ctxt.comm_blacs_h, shape, blocks) ? 0 : 1;
+    // All k-point groups must stop before one of them starts to read the wave functions
+    MPI_Allreduce(MPI_IN_PLACE, &io_error, 1, MPI_INT, MPI_MAX, kblacs_ctxt.comm_global_h.comm);
     if (io_error)
     {
-        MPI_File_close(&file);
+        if (opened) MPI_File_close(&file);
         return 1;
     }
 
@@ -440,18 +454,6 @@ int read_binary_v1_file_kblacs_2d(
                         desc_wfc.m_loc() == 0 ? 0 : desc_wfc.indx_l2g_r(0)};
     const MPI_Offset component_bytes =
         static_cast<MPI_Offset>(shape.nband) * shape.nao * sizeof(std::complex<double>);
-    const MPI_Offset block_bytes = component_bytes * shape.nspin * shape.nsoc;
-    MPI_Offset file_size = 0;
-    MPI_File_get_size(file, &file_size);
-
-    // MPI does not report a short read as an error. Check the extent of every block here,
-    // before the ownership filter, so that all k-point groups reject the same file.
-    for (const auto &block : blocks)
-        if (block.offset < 0 || block.offset + block_bytes > file_size)
-        {
-            MPI_File_close(&file);
-            return 1;
-        }
 
     for (const auto &block : blocks)
     {

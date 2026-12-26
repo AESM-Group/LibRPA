@@ -1,5 +1,6 @@
-// Truncated or inconsistent input must fail on every process and leave no partial data.
-// Each case also reads a correct file, so that a reader that rejects everything fails.
+// Truncated or inconsistent input must fail on every process. The Coulomb cases also check
+// that no process stores a matrix. Each case also reads a correct file, so that a reader that
+// rejects everything fails.
 #include <array>
 #include <cassert>
 #include <complex>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,13 @@
 
 namespace fs = std::filesystem;
 using Complex = std::complex<double>;
+
+// The test replaces this MPI function, so that it can fail on one process only.
+static bool fail_file_size = false;
+extern "C" int MPI_File_get_size(MPI_File file, MPI_Offset *size)
+{
+    return fail_file_size ? MPI_ERR_IO : PMPI_File_get_size(file, size);
+}
 
 namespace
 {
@@ -72,24 +81,33 @@ void check(const std::string &name, const std::function<void()> &read, const std
 
 const std::vector<Complex> wfc{{1.0, 0.1}, {2.0, 0.2}, {3.0, 0.3}, {4.0, 0.4}};
 
-// Binary v1 file with a complete index. The last of the two k-point blocks can be short.
+// Binary v1 file with a complete index. In a bad file, the last of the two blocks is short
+// or its offset is too large to add the block size.
 void check_scf_eigenvectors(const bool valid)
 {
-    const auto dir = make_dir(valid ? "scf-good" : "scf-short", [&](const fs::path &path) {
-        std::ofstream out(path / "KS_eigenvector_1.dat", std::ios::binary);
-        // marker, kind, k-points, spins, states, basis functions
-        put(out, std::array<std::int32_t, 6>{-12345679, 28, 2, 1, 2, 2});
-        const std::int64_t start = 6 * 4 + 2 * (4 + 8), bytes = 4 * sizeof(Complex);
-        for (int ik = 0; ik != 2; ++ik)
-        {
-            put(out, std::int32_t{ik + 1});
-            put(out, std::int64_t{start + ik * bytes});
-        }
-        for (int i = 0; i != (valid ? 8 : 7); ++i) put(out, wfc[i % 4]);
-    });
-    check("SCF eigenvectors", [&] {
-        if (read_eigenvector(dir) != 0) throw std::runtime_error("nonzero return code");
-    }, valid ? "" : "nonzero return code");
+    const auto read = [&](const std::string &name, const int n_values, const std::int64_t last) {
+        const auto dir = make_dir(name, [&](const fs::path &path) {
+            std::ofstream out(path / "KS_eigenvector_1.dat", std::ios::binary);
+            // marker, kind, k-points, spins, states, basis functions
+            put(out, std::array<std::int32_t, 6>{-12345679, 28, 2, 1, 2, 2});
+            for (int ik = 0; ik != 2; ++ik)
+            {
+                put(out, std::int32_t{ik + 1});
+                put(out, ik == 0 ? std::int64_t{48} : last);
+            }
+            for (int i = 0; i != n_values; ++i) put(out, wfc[i % 4]);
+        });
+        check(name, [&] {
+            if (read_eigenvector(dir) != 0) throw std::runtime_error("nonzero return code");
+        }, valid ? "" : "nonzero return code");
+    };
+    if (valid) return read("scf-good", 8, 112);
+    read("scf-short", 7, 112);
+    read("scf-offset", 8, std::numeric_limits<std::int64_t>::max());
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    fail_file_size = comm.myid == comm.nprocs - 1;
+    read("scf-size-query", 8, 112);
+    fail_file_size = false;
 }
 
 // One raw file for each band k-point. The second file can be short.
@@ -109,46 +127,113 @@ void check_band_eigenvectors(const bool valid)
           valid ? "" : "shorter than expected");
 }
 
-void check_coulomb(const bool binary, const bool valid)
+using Writer = std::function<void(std::ofstream &)>;
+
+// Only process 0 needs the matrix. The other processes can read another directory.
+void check_coulomb(const std::string &name, const Writer &write, const std::string &reason,
+                   const std::string &other_dir = "")
 {
-    const std::string name = std::string(binary ? "coulomb-binary" : "coulomb-text") +
-                             (valid ? "-good" : "-short");
-    const auto dir = make_dir(name, [&](const fs::path &path) {
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    auto dir = make_dir(name, [&](const fs::path &path) {
         std::ofstream out(path / "coulomb_mat_0.txt", std::ios::binary);
-        if (binary)
-        {
-            // k-points in total and in this file; basis size, row and column ranges, k-point
-            put(out, std::array<std::int32_t, 8>{2, 1, 1, 1, 1, 1, 1, 1});
-            put(out, 0.5);
-            put(out, 0.75);
-            if (valid) put(out, 0.0);
-        }
-        else
-            // No newline after the last value
-            out << "2\n1 1 1 1 1\n1 0.5\n" << (valid ? "0.75 0.0" : "\n");
+        write(out);
     });
+    std::vector<librpa_int::atpair_t> pairs;
+    if (comm.is_root())
+        pairs.push_back({0, 0});
+    else if (!other_dir.empty())
+        dir = other_dir;
     auto &vq = librpa_int::api::get_dataset_instance(driver::h)->vq;
     vq.clear();
-    check(name, [&] { read_Vq_row(dir, "coulomb_mat_", 0.0, {{0, 0}}, false); },
-          valid ? "" : "Failed to read Coulomb matrix file");
-    if (valid)
+    check(name, [&] { read_Vq_row(dir, "coulomb_mat_", 0.0, pairs, false, -1); }, reason);
+    if (reason.empty() && comm.is_root())
         assert(vq.at(0).at(0).size() == 1 &&
                (*vq.at(0).at(0).begin()->second)(0, 0) == Complex(0.75, 0.0));
     else
         assert(vq.empty());
 }
 
-// The record can declare two auxiliary functions, while the basis has one.
+void check_coulomb(const bool valid)
+{
+    const auto text = [](const int ik, const std::string &values) -> Writer {
+        return [=](std::ofstream &out) {
+            out << "2\n1 1 1 1 1\n" << ik << " 0.5\n" << values;
+        };
+    };
+    const auto binary = [](const int ik, const bool complete) -> Writer {
+        return [=](std::ofstream &out) {
+            // k-points in total and in this file; basis size, row and column ranges, k-point
+            put(out, std::array<std::int32_t, 8>{2, 1, 1, 1, 1, 1, 1, ik});
+            put(out, 0.5);
+            put(out, 0.75);
+            if (complete) put(out, 0.0);
+        };
+    };
+    const auto binary_v1 = [](const int ik) -> Writer {
+        return [=](std::ofstream &out) {
+            // marker, k-point, basis size, real values, atoms, blocks; basis size of the atom
+            put(out, std::array<std::int32_t, 7>{-20129433, ik, 1, 0, 1, 1, 1});
+            put(out, std::int32_t{0});
+            put(out, std::int64_t{40});
+            put(out, 0.75);
+        };
+    };
+    if (valid)
+    {
+        // No newline after the last value
+        check_coulomb("coulomb-text", text(1, "0.75 0.0"), "");
+        check_coulomb("coulomb-exponent", text(1, "7.5D-1 0.0d+0\n"), "");
+        check_coulomb("coulomb-binary", binary(1, true), "");
+        check_coulomb("coulomb-v1", binary_v1(1), "");
+        return;
+    }
+    const std::string reason = "Failed to read Coulomb matrix file";
+    check_coulomb("coulomb-text-short", text(1, "0.75\n"), reason);
+    check_coulomb("coulomb-text-number", text(1, "0.75 1e-"), reason);
+    check_coulomb("coulomb-text-index", text(3, "0.75 0.0\n"), reason);
+    check_coulomb("coulomb-binary-short", binary(1, false), reason);
+    check_coulomb("coulomb-binary-index", binary(3, true), reason);
+    check_coulomb("coulomb-v1-index", binary_v1(3), "k-point index out of range");
+    // The process that needs the matrix has a correct file
+    if (librpa_int::global::mpi_comm_global_h.nprocs > 1)
+        check_coulomb("coulomb-other-process", text(1, "0.75 0.0\n"), reason,
+                      (root / "coulomb-text-short").string() + "/");
+}
+
+// A bad record can declare two auxiliary functions, while the basis has one, or can end early.
 void check_lri_coefficients(const bool valid)
 {
-    const auto dir = make_dir(valid ? "lri-good" : "lri-size", [&](const fs::path &path) {
-        std::ofstream(path / "Cs_data_0.txt")
-            << "1 1\n1 1 0 0 0 2 2 " << (valid ? "1\n1 2 3 4\n" : "2\n1 2 3 4 5 6 7 8\n");
-    });
-    const auto &comm = librpa_int::global::mpi_comm_global_h;
-    check("LRI coefficients",
-          [&] { read_Cs_evenly_distribute(dir, 0.0, comm.myid, comm.nprocs); },
-          valid ? "" : "auxiliary dimension is inconsistent");
+    const auto read = [](const std::string &name, const Writer &write, const std::string &reason) {
+        const auto dir = make_dir(name, [&](const fs::path &path) {
+            std::ofstream out(path / "Cs_data_0.txt", std::ios::binary);
+            write(out);
+        });
+        const auto &comm = librpa_int::global::mpi_comm_global_h;
+        check(name, [&] { read_Cs_evenly_distribute(dir, 0.0, comm.myid, comm.nprocs); }, reason);
+        check(name, [&] { read_Cs(dir, 0.0, {{0, 0}}); }, reason);
+    };
+    const auto text = [](const std::string &record) -> Writer {
+        return [=](std::ofstream &out) { out << "1 1\n" << record; };
+    };
+    const auto binary = [](const int n_values) -> Writer {
+        return [=](std::ofstream &out) {
+            // atoms, cells, records; atoms, cell, and basis sizes of the record
+            put(out, std::array<std::int32_t, 11>{1, 1, 1, 1, 1, 0, 0, 0, 2, 2, 1});
+            for (int i = 0; i != n_values; ++i) put(out, 1.0 + i);
+        };
+    };
+    if (valid)
+    {
+        read("lri-text", text("1 1 0 0 0 2 2 1\n1 2 3 4\n"), "");
+        read("lri-binary", binary(4), "");
+        return;
+    }
+    read("lri-size", text("1 1 0 0 0 2 2 2\n1 2 3 4 5 6 7 8\n"),
+         "auxiliary dimension is inconsistent");
+    const std::string reason = "Incomplete LRI coefficient record";
+    read("lri-text-short", text("1 1 0 0 0 2 2 1\n1 2 3\n"), reason);
+    read("lri-text-header", text("1 1 0 0 0 2 2 1\n1 2 3 4\n1 1\n"), reason);
+    read("lri-binary-short", binary(3), reason);
 }
 
 }  // namespace
@@ -186,8 +271,7 @@ int main(int argc, char **argv)
             h.set_band_kvec(2, std::vector<double>{0, 0, 0, 0.5, 0, 0}.data());
             check_scf_eigenvectors(valid);
             check_band_eigenvectors(valid);
-            check_coulomb(false, valid);
-            check_coulomb(true, valid);
+            check_coulomb(valid);
             check_lri_coefficients(valid);
             h.free();
         }

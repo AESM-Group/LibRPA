@@ -106,8 +106,12 @@
 
 - The driver now stops on truncated or inconsistent input files that it used to
   accept or that could make it hang: binary eigenvectors and band eigenvectors
-  read with `use_kpara_scf_eigvec = t`, legacy Coulomb matrices, and LRI
-  coefficients distributed for LibRI. All MPI processes report the failure.
+  read with `use_kpara_scf_eigvec = t`, legacy Coulomb matrices, and legacy LRI
+  coefficients. All MPI processes report the failure. A Coulomb file with a
+  k-point index outside the k-point list is an error.
+
+- The driver no longer treats the temporary `.locktest.` files of Open MPI as
+  input files. With several k-point groups, this could stop a run.
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that
