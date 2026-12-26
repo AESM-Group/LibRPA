@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -10,6 +12,8 @@
 #include <vector>
 
 #include "../api/hartree_input.h"
+#include "../api/instance_manager.h"
+#include "../api/qsgw_helper.h"
 #include "../core/hartree.h"
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
@@ -411,6 +415,7 @@ void check_qsgw_hartree_inner_api_contracts(const MpiCommHandler& comm)
 
     LibrpaOptions opts;
     librpa_init_options(&opts);
+    std::strcpy(opts.output_dir, ".");
     opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
     opts.nfreq = 6;
     opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
@@ -621,6 +626,301 @@ void check_qsgw_hartree_inner_api_contracts(const MpiCommHandler& comm)
                     "Retried task Hartree output differed from clean handler");
         }
         require(max_h_signal > 1.0e-4, "Inner Hartree API contract control had zero Hartree shift");
+    }
+
+    // 3. Post-QSGW lazy EXX/G0W0 getters (both band-k and k-grid) must rebuild from the
+    //    updated live MeanField/mf_band instead of reusing entering-state projections onto
+    //    the initial DFT eigenvectors, including after checkpoint restoration.
+    auto make_band_handler = [&]()
+    {
+        auto h = make_handler();
+        const double wg_closed[4] = {2.0, 0.0, 2.0, 0.0};
+        const double ekb_closed[4] = {-0.6, 0.4, -0.5, 0.5};
+        librpa_set_wg_ekb_efermi(h.get(), 1, 2, 2, wg_closed, ekb_closed, 0.0);
+        const double kfrac_band[3] = {0.23, 0.0, 0.0};
+        librpa_set_band_kvec(h.get(), 1, kfrac_band);
+        const double band_occ[2] = {2.0, 0.0};
+        const double band_eig[2] = {-0.55, 0.45};
+        librpa_set_band_occ_eigval(h.get(), 1, 1, 2, band_occ, band_eig);
+        const double phi = 0.41;
+        const double cb = std::cos(phi), sb = std::sin(phi);
+        const double band_wfc_ri[8] = {cb, 0.0, sb, 0.0, -sb, 0.0, cb, 0.0};
+        librpa_set_wfc_band_packed(h.get(), 0, 0, 2, 2, band_wfc_ri);
+        return h;
+    };
+    const std::array<double, 8> vxc_band_data{{-0.26, 0.0, 0.33, -0.07, 0.33, 0.07, -0.11, 0.0}};
+    LibrpaQsgwMatrix vxc_band_view{0, 0, 2, 1, vxc_band_data.data()};
+    LibrpaQsgwInput band_input = input;
+    band_input.n_vxc_band = 1;
+    band_input.vxc_band = &vxc_band_view;
+
+    struct PostRunProjections
+    {
+        std::array<double, 2> vexx_band{};
+        std::array<double, 2> sigc_band_re{};
+        std::array<double, 2> sigc_band_im{};
+        std::array<double, 4> vexx_grid{};
+        std::array<double, 4> sigc_grid_re{};
+        std::array<double, 4> sigc_grid_im{};
+    };
+    const auto evaluate_projections_band_first = [&](LibrpaHandler* handler)
+    {
+        PostRunProjections out;
+        const int ik_band[1] = {0};
+        const double zero_vxc_band[2] = {0.0, 0.0};
+        // Query band-k getters BEFORE kgrid getters so stale is_band_calc_done = true
+        // cannot be masked by librpa_get_exx_pot_kgrid / librpa_get_g0w0_sigc_kgrid.
+        librpa_get_exx_pot_band_k(handler, &opts, 1, 1, ik_band, 0, 2, out.vexx_band.data());
+        librpa_get_g0w0_sigc_band_k(handler, &opts, 1, 1, ik_band, 0, 2, zero_vxc_band,
+                                    out.vexx_band.data(), out.sigc_band_re.data(),
+                                    out.sigc_band_im.data());
+        const int ik_grid[2] = {0, 1};
+        const double zero_vxc_grid[4] = {0.0, 0.0, 0.0, 0.0};
+        librpa_get_exx_pot_kgrid(handler, &opts, 1, 2, ik_grid, 0, 2, out.vexx_grid.data());
+        librpa_get_g0w0_sigc_kgrid(handler, &opts, 1, 2, ik_grid, 0, 2, zero_vxc_grid,
+                                   out.vexx_grid.data(), out.sigc_grid_re.data(),
+                                   out.sigc_grid_im.data());
+        return out;
+    };
+    const auto clone_live_state_to_fresh_handler = [&](LibrpaHandler* source_handler)
+    {
+        const auto src = api::get_dataset_instance(source_handler);
+        auto fresh = make_band_handler();
+        double wg_fresh[4]{}, ekb_fresh[4]{};
+        for (int k = 0; k < 2; ++k)
+            for (int b = 0; b < 2; ++b)
+            {
+                wg_fresh[k * 2 + b] = src->mf.get_weight()[0](k, b) * 2.0;
+                ekb_fresh[k * 2 + b] = src->mf.get_eigenvals()[0](k, b);
+            }
+        librpa_set_wg_ekb_efermi(fresh.get(), 1, 2, 2, wg_fresh, ekb_fresh, src->mf.get_efermi());
+        for (int k = 0; k < 2; ++k)
+        {
+            const auto& wfc = src->mf.get_eigenvectors().at(0).at(0).at(k);
+            double wfc_ri[8]{};
+            for (int i = 0; i < 4; ++i)
+            {
+                wfc_ri[2 * i] = wfc.c[i].real();
+                wfc_ri[2 * i + 1] = wfc.c[i].imag();
+            }
+            librpa_set_wfc_packed(fresh.get(), 0, k, 2, 2, wfc_ri);
+        }
+        const double kfrac_band[3] = {0.23, 0.0, 0.0};
+        librpa_reset_band_data(fresh.get());
+        librpa_set_band_kvec(fresh.get(), 1, kfrac_band);
+        double band_occ_fresh[2]{}, band_eig_fresh[2]{};
+        for (int b = 0; b < 2; ++b)
+        {
+            band_occ_fresh[b] = src->mf_band.get_weight()[0](0, b);
+            band_eig_fresh[b] = src->mf_band.get_eigenvals()[0](0, b);
+        }
+        librpa_set_band_occ_eigval(fresh.get(), 1, 1, 2, band_occ_fresh, band_eig_fresh);
+        {
+            const auto& bwfc = src->mf_band.get_eigenvectors().at(0).at(0).at(0);
+            double bwfc_ri[8]{};
+            for (int i = 0; i < 4; ++i)
+            {
+                bwfc_ri[2 * i] = bwfc.c[i].real();
+                bwfc_ri[2 * i + 1] = bwfc.c[i].imag();
+            }
+            librpa_set_wfc_band_packed(fresh.get(), 0, 0, 2, 2, bwfc_ri);
+        }
+        return fresh;
+    };
+    const auto assert_projections_match_oracle =
+        [&](const PostRunProjections& actual, const PostRunProjections& oracle,
+            const PostRunProjections& entering_dft)
+    {
+        double max_oracle_err = 0.0;
+        double min_channel_shift = 1.0e9;
+        auto check_vec = [&](const auto& a, const auto& b, const auto& dft, bool require_shift)
+        {
+            double shift = 0.0;
+            for (std::size_t i = 0; i < a.size(); ++i)
+            {
+                require(std::isfinite(a[i]) && std::isfinite(b[i]),
+                        "Post-QSGW lazy EXX/G0W0 projection produced nonfinite value");
+                max_oracle_err = std::max(max_oracle_err, std::abs(a[i] - b[i]));
+                shift = std::max(shift, std::abs(a[i] - dft[i]));
+            }
+            if (require_shift) min_channel_shift = std::min(min_channel_shift, shift);
+        };
+        check_vec(actual.vexx_band, oracle.vexx_band, entering_dft.vexx_band, true);
+        check_vec(actual.sigc_band_re, oracle.sigc_band_re, entering_dft.sigc_band_re, true);
+        check_vec(actual.sigc_band_im, oracle.sigc_band_im, entering_dft.sigc_band_im, false);
+        check_vec(actual.vexx_grid, oracle.vexx_grid, entering_dft.vexx_grid, true);
+        check_vec(actual.sigc_grid_re, oracle.sigc_grid_re, entering_dft.sigc_grid_re, true);
+        check_vec(actual.sigc_grid_im, oracle.sigc_grid_im, entering_dft.sigc_grid_im, false);
+        require(max_oracle_err < 1.0e-12,
+                "Post-QSGW lazy EXX/G0W0 getter reused stale cached projections");
+        require(min_channel_shift > 1.0e-4,
+                "Post-QSGW projection control did not move away from entering DFT state");
+    };
+
+    const std::string ckpt_path =
+        "test_hartree_post_run_ckpt_np" + std::to_string(comm.nprocs) + ".bin";
+    if (comm.is_root()) std::remove(ckpt_path.c_str());
+    comm.barrier();
+
+    PostRunProjections entering_dft_proj;
+    {
+        auto h_dft = make_band_handler();
+        entering_dft_proj = evaluate_projections_band_first(h_dft.get());
+    }
+    {
+        auto h_step1 = make_band_handler();
+        // Pre-populate entering-state band projections before QSGW starts.
+        (void)evaluate_projections_band_first(h_step1.get());
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.min_iterations = 1;
+        controls.max_iterations = 1;
+        controls.export_hamiltonian = 0;
+        controls.output_qp = 0;
+        controls.checkpoint_file = ckpt_path.c_str();
+        controls.update_hartree = 1;
+        controls.hartree_inner = 1;
+        std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+            librpa_create_qsgw_task(h_step1.get(), &opts, &controls), librpa_delete_qsgw_task);
+        librpa_prepare_qsgw_task(task.get());
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &band_input : nullptr);
+        librpa_run_qsgw_task(task.get());
+
+        const auto ds1 = api::get_dataset_instance(h_step1.get());
+        require(!ds1->p_exx && !ds1->p_g0w0 && !ds1->p_chi0 && !ds1->is_band_calc_done,
+                "Completed QSGW task left stale compute objects or is_band_calc_done armed");
+        auto h_oracle1 = clone_live_state_to_fresh_handler(h_step1.get());
+        assert_projections_match_oracle(evaluate_projections_band_first(h_step1.get()),
+                                        evaluate_projections_band_first(h_oracle1.get()),
+                                        entering_dft_proj);
+    }
+    {
+        // Checkpoint restore onto a handler carrying pre-populated band caches must also
+        // invalidate stale compute objects and produce clean post-run projections.
+        auto h_resumed = make_band_handler();
+        (void)evaluate_projections_band_first(h_resumed.get());
+        {
+            const auto ds_pre = api::get_dataset_instance(h_resumed.get());
+            require(ds_pre->p_exx && ds_pre->p_g0w0,
+                    "Pre-restore handler expected populated compute objects");
+        }
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.min_iterations = 1;
+        controls.max_iterations = 2;
+        controls.export_hamiltonian = 0;
+        controls.output_qp = 0;
+        controls.restart_file = ckpt_path.c_str();
+        controls.checkpoint_file = "none";
+        controls.update_hartree = 1;
+        controls.hartree_inner = 1;
+        std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+            librpa_create_qsgw_task(h_resumed.get(), &opts, &controls), librpa_delete_qsgw_task);
+        librpa_prepare_qsgw_task(task.get());
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &band_input : nullptr);
+        librpa_run_qsgw_task(task.get());
+
+        const auto ds2 = api::get_dataset_instance(h_resumed.get());
+        require(!ds2->p_exx && !ds2->p_g0w0 && !ds2->p_chi0 && !ds2->is_band_calc_done,
+                "Resumed QSGW task left stale compute objects or is_band_calc_done armed");
+        auto h_oracle2 = clone_live_state_to_fresh_handler(h_resumed.get());
+        assert_projections_match_oracle(evaluate_projections_band_first(h_resumed.get()),
+                                        evaluate_projections_band_first(h_oracle2.get()),
+                                        entering_dft_proj);
+    }
+    comm.barrier();
+    if (comm.is_root()) std::remove(ckpt_path.c_str());
+
+    // 4. A rank-local band-diagonalization failure (whether on root or on a non-root rank)
+    //    must propagate collectively across all MPI ranks without hanging, roll back both
+    //    grid and band live MeanFields, and leave compute caches invalidated.
+    if (comm.nprocs >= 2)
+    {
+        class InjectBandDiagFailure final : public qsgw::TaskExtension
+        {
+        public:
+            explicit InjectBandDiagFailure(int target_rank) : target_rank_(target_rank) {}
+            void initialize(qsgw::TaskContext& ctx, const LibrpaOptions&, int) override
+            {
+                if (ctx.comm_h.myid == target_rank_)
+                    ctx.mf_band.get_eigenvectors()[0][0].erase(0);
+            }
+            bool wants_response(int) const override { return false; }
+            void evaluate_response(qsgw::TaskContext&, const LibrpaOptions&, const Chi0QMap&, int,
+                                   int) override
+            {
+            }
+            void state_updated(qsgw::TaskContext&, int) override {}
+            void read_checkpoint(qsgw::TaskContext&, const std::string&, int) override {}
+            void write_checkpoint(const qsgw::TaskContext&, const std::string&, int) const override
+            {
+            }
+            void evaluate_final(qsgw::TaskContext&, const LibrpaOptions&, int) override {}
+
+        private:
+            int target_rank_;
+        };
+
+        for (const int failing_rank : {0, comm.nprocs - 1})
+        {
+            auto h_fail = make_band_handler();
+            const auto ds_fail = api::get_dataset_instance(h_fail.get());
+            const double e0_before = ds_fail->mf.get_eigenvals()[0](0, 0);
+            const double eb_before = ds_fail->mf_band.get_eigenvals()[0](0, 0);
+            std::array<cplxdb, 4> wfc_before{}, bwfc_before{};
+            for (int i = 0; i < 4; ++i)
+            {
+                wfc_before[i] = ds_fail->mf.get_eigenvectors().at(0).at(0).at(0).c[i];
+                bwfc_before[i] = ds_fail->mf_band.get_eigenvectors().at(0).at(0).at(0).c[i];
+            }
+
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.min_iterations = 1;
+            controls.max_iterations = 1;
+            controls.export_hamiltonian = 0;
+            controls.output_qp = 0;
+            controls.checkpoint_file = "none";
+            controls.update_hartree = 1;
+            controls.hartree_inner = 1;
+            std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+                librpa_create_qsgw_task(h_fail.get(), &opts, &controls), librpa_delete_qsgw_task);
+            librpa_prepare_qsgw_task(task.get());
+            librpa_set_qsgw_input(task.get(), comm.is_root() ? &band_input : nullptr);
+            api::qsgw_task_instance(task.get())
+                .set_extension(std::make_shared<InjectBandDiagFailure>(failing_rank));
+
+            int local_threw = 0;
+            try
+            {
+                librpa_run_qsgw_task(task.get());
+            }
+            catch (const std::exception&)
+            {
+                local_threw = 1;
+            }
+            int all_threw = 0;
+            MPI_Allreduce(&local_threw, &all_threw, 1, MPI_INT, MPI_MIN, comm.comm);
+            require(all_threw == 1,
+                    "Rank-local QSGW band diagonalization failure did not propagate collectively");
+            require(!ds_fail->p_exx && !ds_fail->p_g0w0 && !ds_fail->p_chi0 &&
+                        !ds_fail->is_band_calc_done,
+                    "Failed QSGW band diagonalization left stale compute objects armed");
+            require(std::abs(ds_fail->mf.get_eigenvals()[0](0, 0) - e0_before) == 0.0 &&
+                        std::abs(ds_fail->mf_band.get_eigenvals()[0](0, 0) - eb_before) == 0.0,
+                    "Failed QSGW band diagonalization did not roll back grid/band eigenvalues");
+            const auto& wfc_after = ds_fail->mf.get_eigenvectors().at(0).at(0).at(0);
+            for (int i = 0; i < 4; ++i)
+                require(std::abs(wfc_after.c[i] - wfc_before[i]) == 0.0,
+                        "Failed QSGW band diagonalization did not roll back grid eigenvectors");
+            if (comm.myid != failing_rank)
+            {
+                const auto& bwfc_after = ds_fail->mf_band.get_eigenvectors().at(0).at(0).at(0);
+                for (int i = 0; i < 4; ++i)
+                    require(std::abs(bwfc_after.c[i] - bwfc_before[i]) == 0.0,
+                            "Failed QSGW band diagonalization mutated band eigenvectors");
+            }
+        }
     }
 }
 

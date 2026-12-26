@@ -118,14 +118,17 @@ def check_independent_hartree_field(directory, state=1):
 def verify_solution(directory, coefficients, keep=None):
     error, signal = check_projection(directory, coefficients)
     print(directory.name, "projection_Ha", error, "path_signal_Ha", signal)
-    eigenvalues = np.loadtxt(directory / "qsgw_eigenvalues.dat")
-    fermi = np.loadtxt(directory / "qsgw_iterations.dat")[:, 4]
+    eigenvalues = np.atleast_2d(np.loadtxt(directory / "qsgw_eigenvalues.dat"))
+    fermi = np.atleast_2d(np.loadtxt(directory / "qsgw_iterations.dat"))[:, 4]
+    if (eigenvalues.ndim != 2 or eigenvalues.shape[1] != 9
+            or not np.isfinite(eigenvalues).all() or not np.isfinite(fermi).all()):
+        raise AssertionError("Malformed or nonfinite QSGW eigenvalue/iteration trace")
     with (directory / "qsgw_qp.csv").open() as stream:
         qp = list(csv.DictReader(stream))
     peak = 0.
     change = 0.
     subtraction = 0.
-    count = 0
+    seen_qp = set()
     for channel in (0, 1):
         matrices = matrix_trace(directory, channel)
         # The entering Hartree potential must be removed from the static
@@ -133,7 +136,14 @@ def verify_solution(directory, coefficients, keep=None):
         for row in qp:
             if row["channel"] != ("grid", "band")[channel]:
                 continue
-            t, k, b = int(row["state_index"]), int(row["kpoint"])-1, int(row["band"])-1
+            if int(row["solver_info"]) != 0:
+                raise AssertionError("QP root failure")
+            t, update = int(row["state_index"]), int(row["gw_update"])
+            spin, k, b = int(row["spin"]), int(row["kpoint"])-1, int(row["band"])-1
+            qp_key = (t, update, channel, spin, k, b)
+            if qp_key in seen_qp:
+                raise AssertionError(f"Duplicate QP entry: {qp_key}")
+            seen_qp.add(qp_key)
             h0 = matrices[0, "h0", 0, k]
             h = h0 if t == 0 else matrices[t, "mixed_h", 0, k]
             u = np.eye(10) if t == 0 else matrices[t, "rotation_u", 0, k]
@@ -142,7 +152,6 @@ def verify_solution(directory, coefficients, keep=None):
             value = float(row["vstatic_eV"])
             np.testing.assert_allclose(expected, value, atol=6e-11, rtol=0, equal_nan=False)
             subtraction = max(subtraction, abs(expected-value))
-            count += 1
         for state in (1, 2):
             for k in range(3):
                 # Reconstruct the operator with the output density. The
@@ -151,9 +160,13 @@ def verify_solution(directory, coefficients, keep=None):
                             + matrices[state, "exx", 0, k] + matrices[state, "vc", 0, k]
                             + matrices[state, "delta_vh_updated", 0, k])
                 if keep is not None:
-                    previous = eigenvalues[(eigenvalues[:, 0] == state-1)
-                                           & (eigenvalues[:, 1] == channel)
-                                           & (eigenvalues[:, 3] == k), -1]
+                    prev_rows = eigenvalues[(eigenvalues[:, 0] == state-1)
+                                            & (eigenvalues[:, 1] == channel)
+                                            & (eigenvalues[:, 2] == 0)
+                                            & (eigenvalues[:, 3] == k)]
+                    if prev_rows.shape != (10, 9) or not np.array_equal(prev_rows[:, 7].astype(int), np.arange(10)):
+                        raise AssertionError("Incomplete entering eigenvalue block")
+                    previous = prev_rows[:, -1]
                     limit = np.count_nonzero(previous < fermi[state-1]) + keep
                     if previous.size != 10 or not 0 < limit < 10:
                         raise AssertionError("Expected a partial active window")
@@ -166,10 +179,16 @@ def verify_solution(directory, coefficients, keep=None):
                 if state == 1:
                     change = max(change, float(np.max(abs(actual - matrices[state, "raw_h", 0, k]))))
                 rows = eigenvalues[(eigenvalues[:, 0] == state) & (eigenvalues[:, 1] == channel)
-                                   & (eigenvalues[:, 3] == k)]
+                                   & (eigenvalues[:, 2] == 0) & (eigenvalues[:, 3] == k)]
+                if rows.shape != (10, 9) or not np.array_equal(rows[:, 7].astype(int), np.arange(10)):
+                    raise AssertionError("Incomplete updated eigenvalue block")
                 np.testing.assert_allclose(np.linalg.eigvalsh(actual)*EV,
                                            rows[:, -1], atol=1e-8, rtol=0, equal_nan=False)
-    if count != 2 * 2 * 3 * 10:
+    expected_qp = {
+        (t, t + 1, ch, 1, k, b)
+        for t in (0, 1) for ch in (0, 1) for k in range(3) for b in range(10)
+    }
+    if seen_qp != expected_qp:
         raise AssertionError("Incomplete QP trace")
     grid_matrices = matrix_trace(directory, 0)
     expected_hr = {

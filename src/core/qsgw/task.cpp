@@ -749,6 +749,21 @@ void Task::run()
     ran_ = true;
     using namespace librpa_int::global;
     const auto& dataset = dataset_;
+    struct ScopedComputeInvalidator
+    {
+        TaskContext& ctx;
+        ~ScopedComputeInvalidator() noexcept
+        {
+            try
+            {
+                if (ctx.invalidate_compute_objects) ctx.invalidate_compute_objects();
+            }
+            catch (...)
+            {
+            }
+            ctx.is_band_calc_done = false;
+        }
+    } invalidate_on_exit{*dataset};
     const auto& opts = options_;
     const bool compute_band = dataset->mf_band.get_n_kpoints() > 0;
     const bool update_head = enabled(opts.replace_w_head) &&
@@ -915,8 +930,8 @@ void Task::run()
         {
             broadcast_checkpoint_meanfield(dataset->mf_band, dataset->comm_h);
             broadcast_spin_k_matrix_map(current_band_hamiltonian, 0, dataset->comm_h);
-            dataset->is_band_calc_done = true;
         }
+        dataset->invalidate_compute_objects();
     }
 
     std::ostringstream qp_output;
@@ -1580,17 +1595,25 @@ void Task::run()
             if (accepted) break;
         }
         if (compute_band) broadcast_spin_k_matrix_map(mixed_band_hamiltonian, 0, dataset->comm_h);
-        current_hamiltonian = mixed_hamiltonian;
-        if (compute_band) current_band_hamiltonian = mixed_band_hamiltonian;
         std::optional<FixedBasisDiagonalizationResult> band_diagonalization;
         if (compute_band)
         {
-            band_diagonalization = diagonalize_in_reference_basis(dataset->mf_band, *band_reference,
-                                                                  mixed_band_hamiltonian);
-            dataset->mf_band.get_efermi() = occupations.chemical_potential;
-            dataset->is_band_calc_done = true;
+            collective_all_stage(
+                dataset->comm_h, "QSGW band diagonalization",
+                [&]
+                {
+                    band_diagonalization = diagonalize_in_reference_basis(
+                        dataset->mf_band, *band_reference, mixed_band_hamiltonian);
+                    dataset->mf_band.get_efermi() = occupations.chemical_potential;
+                });
         }
+        current_hamiltonian = mixed_hamiltonian;
+        if (compute_band) current_band_hamiltonian = mixed_band_hamiltonian;
         update_committed = true;
+        // Projections stored on p_exx/p_g0w0 were built for the entering state in the
+        // initial reference basis; drop them so subsequent public getters rebuild lazily
+        // against the advanced live mean fields.
+        dataset->invalidate_compute_objects();
         // Publish only the Hamiltonian actually diagonalized at the accepted trial.
         export_hamiltonian(iteration, current_hamiltonian);
         if (controls_.qsgw_output_qp && dataset->comm_h.is_root())
@@ -1694,6 +1717,28 @@ void Task::run()
         extension_->evaluate_final(*dataset, opts, completed_iterations);
         collective_root_stage(dataset->comm_h, "QSGW final numerical trace",
                               [&] { flush_traces(true); });
+    }
+    else if (update_head && completed_iterations > starting_iteration)
+    {
+        collective_all_stage(
+            dataset->comm_h, "QSGW final head/wing velocity",
+            [&]
+            {
+                if (controls_.qsgw_headwing_velocity == "current_hr")
+                {
+                    auto velocity = compute_live_headwing_velocity(
+                        reference, dataset->mf, current_hamiltonian, *ao_operators,
+                        dataset->pbc.kfrac_list, dataset->pbc.period, dataset->pbc.latvec);
+                    dataset->velocity_matrix = std::move(velocity.velocity);
+                }
+                else
+                {
+                    dataset->velocity_matrix = reference_velocity;
+                    if (controls_.qsgw_headwing_velocity == "rotate_reference")
+                        align_velocity_to_reference_wfc(reference, dataset->mf,
+                                                        dataset->velocity_matrix);
+                }
+            });
     }
 
     if (dataset->comm_h.is_root())
