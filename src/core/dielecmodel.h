@@ -14,6 +14,7 @@
 #include "../mpi/base_blacs.h"
 #include "../mpi/kpoint_blacs_parallel_context.h"
 #include "atomic_basis.h"
+#include "gamma_cell_quad.h"
 #include "symmetry_context.h"
 #include "meanfield.h"
 #include "pbc.h"
@@ -258,18 +259,37 @@ private:
     size_t n_nonsingular;
     // Lebedev-Laikov angular grid; qw has absorbed 4Pi.
     std::vector<double> qx_leb, qy_leb, qz_leb, qw_leb;
-    // gamma reciprocal lattice vector, (27-1)*3
-    std::vector<Vector3_Order<double>> g_enclosing_gamma;
     std::vector<double> q_gamma;
+    mutable GammaCellQuadrature voronoi_quad_;
+    mutable bool voronoi_quad_ready_ = false;
     double vol_gamma = 0.0;
     double strict_2d_pw_to_auxiliary_scale_ = 0.0;
+
+    const GammaCellQuadrature &get_voronoi_quadrature() const;
 
 public:
     bool use_2d_dielectric = false;
     bool use_soc = false;
     bool debug = false;
-    //! Normalize only the angular Gamma-cell average, preserving its vacuum limit.
-    bool normalize_gamma_cell_weights = false;
+    //! 3D Gamma-cell quadrature selection (normalized Lebedev, raw Lebedev, or Voro++ Voronoi).
+    LibrpaGammaCellQuad gamma_cell_quad = LIBRPA_GAMMA_QUAD_LEBEDEV_NORM;
+    //! Normalize the finite Gamma-cell quadrature weights by their numerical
+    //! sum so every constant (vacuum, isotropic screening, metallic limit) is
+    //! integrated exactly with the same measure for both head and wing terms.
+    bool normalize_gamma_cell_weights = true;
+    void set_gamma_cell_quad(const LibrpaGammaCellQuad method) noexcept
+    {
+        gamma_cell_quad = method;
+        normalize_gamma_cell_weights = (method != LIBRPA_GAMMA_QUAD_LEBEDEV_RAW);
+    }
+    LibrpaGammaCellQuad effective_gamma_cell_quad() const noexcept
+    {
+        if (gamma_cell_quad == LIBRPA_GAMMA_QUAD_VORONOI)
+            return LIBRPA_GAMMA_QUAD_VORONOI;
+        if (!normalize_gamma_cell_weights || gamma_cell_quad == LIBRPA_GAMMA_QUAD_LEBEDEV_RAW)
+            return LIBRPA_GAMMA_QUAD_LEBEDEV_RAW;
+        return LIBRPA_GAMMA_QUAD_LEBEDEV_NORM;
+    }
     //! Set before init/cal_head: omit pairs whose two original KS endpoints are selected.
     void set_excluded_band_pairs(const HeadwingBandSelection &selection);
 
@@ -470,10 +490,7 @@ public:
 
     // Lebedev-Laikov quadrature
     void get_Leb_points();
-    void get_g_enclosing_gamma();
-    void get_g_enclosing_gamma_2d();
     void calculate_q_gamma();
-    void calculate_q_gamma_2d();
     // Apply this object's head tensor and Gamma-cell quadrature to the raw
     // pointer kernel. The caller supplies Y, weighted wing, layout and storage.
     void rewrite_eps_abf_space(

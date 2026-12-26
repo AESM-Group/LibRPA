@@ -56,6 +56,7 @@ It also includes selected standard CMake options for reference, but does not cov
 | [`LIBDDLA_PATH`](#libddla-path)                             | path              | empty      |
 | [`SCALAPACK_DIR`](#scalapack-dir)                           | string            | empty      |
 | [`LIBRPA_USE_ELPA`](#librpa-use-elpa) | bool | `OFF` |
+| [`LIBRPA_USE_VORO`](#librpa-use-voro) | bool | `ON` |
 | [`LIBRPA_USE_EXTERNAL_ELPA`](#librpa-use-external-elpa) | bool (deprecated) | unset |
 | [`ELPA_PATH`](#elpa-path) | path | empty |
 | [`EXTERNAL_ELPA_DIR`](#external-elpa-dir) | path (deprecated) | unset |
@@ -72,6 +73,8 @@ It also includes selected standard CMake options for reference, but does not cov
 | [`EXTERNAL_GREENX_DIR`](#external-greenx-dir) | path (deprecated) | unset |
 | [`ELPA_SOURCE_DIR`](#elpa-source-dir) | path | empty |
 | [`LIBDDLA_SOURCE_DIR`](#libddla-source-dir) | path | empty |
+| [`VORO_SOURCE_DIR`](#voro-source-dir) | path | empty |
+| [`VORO_PATH`](#voro-path) | path | empty |
 | [`BUILD_SHARED_LIBS`](#build-shared-libs) | bool | `OFF` in a standalone build |
 | [`CMAKE_BUILD_TYPE`](#cmake-build-type) | string | empty |
 | [`CMAKE_INSTALL_PREFIX`](#cmake-install-prefix) | path | source `install/` (standalone) |
@@ -852,3 +855,25 @@ cmake -B build -DMKLROOT= \
 You can use this option to specify BLAS libraries, or leave it unset to let CMake detect them.
 A nonempty `MKLROOT` still takes precedence.
 Make sure the selected libraries also provide a complete, compatible LAPACK setup, as described in {ref}`Installation <install-build>`.
+
+(librpa-use-voro)=
+### `LIBRPA_USE_VORO`
+
+Enable [Voro++](https://github.com/chr1shr/voro) support for exact 3D Voronoi
+polyhedron face quadrature (`gamma_cell_quad = voronoi`). The default is `ON`.
+Set `-DLIBRPA_USE_VORO=OFF` to build without Voro++; `lebedev_norm` and
+`lebedev_raw` remain available, while requesting `gamma_cell_quad = voronoi`
+raises a runtime error.
+
+(voro-source-dir)=
+### `VORO_SOURCE_DIR`
+
+Path to an external Voro++ source tree (containing `src/voro++.hh` and
+`src/cell.cc`) to compile as a static library instead of preparing the managed
+archive. Mutually exclusive with `VORO_PATH`.
+
+(voro-path)=
+### `VORO_PATH`
+
+Installation prefix of a prebuilt Voro++ package (CMake config or
+`include/` + `lib/`). Mutually exclusive with `VORO_SOURCE_DIR`.

@@ -562,6 +562,26 @@ typedef struct
     //! Experimental
     LibrpaSwitch use_2d_dielectric;
 
+    //! Quadrature method for the 3D Gamma-point Wigner-Seitz cell average.
+    /*!
+     * Available driver values: `lebedev_norm` (default), `lebedev_raw`, `voronoi`.
+     * - `lebedev_norm`: 3D Lebedev angular grid with weights normalized by their
+     *   numerical cell volume sum so every constant integrand is exact.
+     * - `lebedev_raw`: unnormalized 3D Lebedev angular weights
+     *   \f$w_j q_{\max,j}^3 / (3 V_\Gamma)\f$.
+     * - `voronoi`: exact 3D Wigner-Seitz Voronoi polyhedron face triangulation via
+     *   Voro++ with symmetric positive-weight triangle quadrature (requires
+     *   `LIBRPA_USE_VORO=ON`).
+     *
+     * Strict 2D calculations retain their separate analytic planar radial average.
+     *
+     * @par Default
+     * LIBRPA_GAMMA_QUAD_LEBEDEV_NORM
+     * @par Status
+     * Experimental
+     */
+    LibrpaGammaCellQuad gamma_cell_quad;
+
     //! First regular Coulomb-eigenbasis channel used by RPA head/wing correction.
     //! Zero uses channel 1 in the current analytic 3D/2D head/wing path.
     //! Minus one is reserved for Sternheimer finite-part Coulomb input and keeps

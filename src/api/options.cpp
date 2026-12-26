@@ -134,6 +134,7 @@ void librpa_init_options(LibrpaOptions *opts)
     opts->replace_w_head = LIBRPA_SWITCH_OFF;
     opts->option_dielect_func = 0;
     opts->use_2d_dielectric = LIBRPA_SWITCH_OFF;
+    opts->gamma_cell_quad = LIBRPA_GAMMA_QUAD_LEBEDEV_NORM;
     opts->rpa_headwing_body_start = 0;
     opts->rpa_headwing_mode[0] = '\0';
     std::strncpy(opts->rpa_headwing_mode, "qavg", LIBRPA_MAX_STRLEN);

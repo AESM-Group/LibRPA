@@ -11,6 +11,7 @@ LibRPA uses the following third-party components as selected by the build config
 - [LibComm (`12457e7`)](https://github.com/abacusmodeling/LibComm/tree/12457e7ebd2092dfb6b5d6d0e1fd956c1eb12c53): LGPL-3.0
 - [LibDDLA (0.0.7)](https://github.com/userchba/LibDDLA/tree/0a65e570d3d3bc70e4d53a7e992b2de60abc884c): LGPL-3.0
 - [ELPA (2026.02.002)](https://elpa.mpcdf.mpg.de/): LGPL-3.0
+- [Voro++ (0.5.0)](https://github.com/chr1shr/voro/tree/d894604cd6da130d35185fc7a4df0b1a39c0f8d2): BSD-3-Clause
 
 For the complete license texts and the exact pinned versions, please
 refer to the repository `LICENSE` file, the project `README`, and the

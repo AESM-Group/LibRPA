@@ -458,6 +458,7 @@ std::string format_runtime_options(const librpa::Options &opts) noexcept
 
     for (const auto &[k, v] : str_params) ss << k << " = " << v << endl;
     ss << "anacon_method = " << get_anacon_string(opts.anacon_method) << endl;
+    ss << "gamma_cell_quad = " << get_gamma_cell_quad_string(opts.gamma_cell_quad) << endl;
 
     for (const auto &[k, v] : int_params) ss << k << " = " << v << endl;
 
@@ -487,6 +488,22 @@ std::string get_anacon_string(LibrpaAnalyContMethod method) noexcept
     if (method == LIBRPA_ANACON_PADE) return "pade";
     if (method == LIBRPA_ANACON_AAA) return "aaa";
     if (method == LIBRPA_ANACON_RIDGE) return "ridge";
+    return "unset";
+}
+
+LibrpaGammaCellQuad get_gamma_cell_quad(const std::string &method)
+{
+    if (method == "lebedev_norm") return LIBRPA_GAMMA_QUAD_LEBEDEV_NORM;
+    if (method == "lebedev_raw") return LIBRPA_GAMMA_QUAD_LEBEDEV_RAW;
+    if (method == "voronoi") return LIBRPA_GAMMA_QUAD_VORONOI;
+    throw std::runtime_error("gamma_cell_quad must be lebedev_norm, lebedev_raw or voronoi");
+}
+
+std::string get_gamma_cell_quad_string(LibrpaGammaCellQuad method) noexcept
+{
+    if (method == LIBRPA_GAMMA_QUAD_LEBEDEV_NORM) return "lebedev_norm";
+    if (method == LIBRPA_GAMMA_QUAD_LEBEDEV_RAW) return "lebedev_raw";
+    if (method == LIBRPA_GAMMA_QUAD_VORONOI) return "voronoi";
     return "unset";
 }
 

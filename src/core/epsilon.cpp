@@ -3292,11 +3292,10 @@ WcFreqQResult compute_Wc_freq_q_impl(
                     else
 #endif
                     {
-                        // The ordinary rewrite returns the retained inverse in
-                        // ABF space, with zero filtered channels. Add their thin
-                        // projector F, then subtract I: eps_inv + F - I =
-                        // eps_inv - U_r * U_r^H. The strict 2D rewrite above already
-                        // returns the complete Wc average and needs no subtraction.
+                        // Add the filtered projector F and subtract I to remove
+                        // the retained projector. For unnormalized 3D weights
+                        // the rewrite has already matched the bare head to
+                        // the same quadrature. Strict 2D bypasses this step.
                         const int n_filtered = n_abf - as_int(n_nonsingular);
                         if (n_filtered > 0)
                         {

@@ -946,6 +946,9 @@ std::string format_runtime_options(const librpa::Options &opts) noexcept;
 LibrpaAnalyContMethod get_anacon_method(const std::string &method);
 std::string get_anacon_string(LibrpaAnalyContMethod method) noexcept;
 
+LibrpaGammaCellQuad get_gamma_cell_quad(const std::string &method);
+std::string get_gamma_cell_quad_string(LibrpaGammaCellQuad method) noexcept;
+
 LibrpaTimeFreqGrid get_tfgrid_type(const std::string& grid_str);
 
 std::string get_tfgrid_string(const LibrpaTimeFreqGrid& grid_type) noexcept;

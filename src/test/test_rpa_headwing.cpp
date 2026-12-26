@@ -30,6 +30,7 @@
 #include "../core/qpoint_view.h"
 #include "../core/qsgw/headwing_velocity.h"
 #include "../math/la_connector.h"
+#include "../math/lebedev_laikov.h"
 #include "../io/global_io.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../mpi/base_blacs.h"
@@ -924,6 +925,254 @@ void test_rpa_headwing_gamma_cell_volume_uses_reciprocal_lattice()
                          vol_3d / 64.0, 1e-14);
     require_double_close(librpa_int::rpa_headwing_gamma_cell_volume(pbc, true),
                          vol_2d / 64.0, 1e-14);
+}
+
+void test_gamma_cell_quadrature_in_rotated_and_sheared_bases(const BlacsCtxtHandler &blacs_h)
+{
+    // The same rectangular mesh, with spacings 1, 1/5, 3/4 along rotated
+    // axes, in two different bases. In the sheared basis the shortest
+    // y vector has coefficients (-3,1,0), outside the nearest index shell.
+    const double c = 0.8, s = 0.6;
+    const Matrix3 rotation(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0);
+    const auto grid = librpa_int::lebedev_laikov::grid(5810);
+    const AtomicBasis basis({1});
+    MeanField mf(1, 1, 2, 1);
+    mf.get_eigenvals()[0](0, 0) = -0.5;
+    mf.get_eigenvals()[0](0, 1) = 0.5;
+    mf.get_weight()[0](0, 0) = 2.0;
+    mf.get_weight()[0](0, 1) = 0.0;
+    librpa_int::velocity_matrix_t velocity;
+    librpa_int::initialize_velocity_matrix(velocity, 1, 1, 2);
+    for (bool planar : {false, true})
+        for (bool shear : {false, true})
+        {
+            PeriodicBoundaryData pbc;
+            pbc.set_period(2, 3, planar ? 1 : 4);
+            pbc.G = Matrix3(2.0, 0.0, 0.0, shear ? 9.0 : 0.0, 0.6, 0.0,
+                            shear && !planar ? -4.0 : 0.0, shear && !planar ? 1.6 : 0.0, 3.0)
+                    * rotation;
+            pbc.latvec = pbc.G.Inverse().Transpose();
+            diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, basis, {0.5},
+                             1, 2, 1, 1, pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+            model.use_2d_dielectric = planar;
+            model.init(0.0, {});
+            model.cal_head();
+            model.init_wing(0.0, {});
+            model.set_0_wing();
+            librpa_int::RpaHeadwingSettings settings;
+            settings.use_2d_dielectric = planar;
+            const auto input = model.get_sternheimer_rpa_headwing_input(0, settings);
+            assert(input.strict_2d_radial == planar);
+            assert(input.directions.size() == (planar ? 5000 : grid.weights.size()));
+            for (std::size_t i = 0; i < input.directions.size(); ++i)
+            {
+                const auto &point = input.directions[i];
+                const auto &u = point.direction;
+                const double x = c * u[0] + s * u[1], y = -s * u[0] + c * u[1];
+                const double radius = 0.5 / std::max({std::abs(x), 5.0 * std::abs(y),
+                                                       std::abs(u[2]) / 0.75});
+                // Strict 2D exports physical radii. 3D folds the radius
+                // into the weight for a box of volume 1 * 0.2 * 0.75.
+                const double actual = planar ? point.qmax / librpa_int::TWO_PI :
+                    std::cbrt(point.weight * 3.0 * 0.15 /
+                              (2.0 * librpa_int::TWO_PI * grid.weights[i]));
+                assert(std::isfinite(actual));
+                require_double_close(actual, radius, 1e-12);
+            }
+        }
+}
+
+void test_gamma_cell_voronoi_quadrature(const BlacsCtxtHandler &blacs_h)
+{
+    auto make_pbc = [](const Matrix3 &latvec, int nx, int ny, int nz)
+    {
+        PeriodicBoundaryData pbc;
+        pbc.latvec = latvec;
+        pbc.G = latvec.Inverse().Transpose();
+        pbc.set_period(nx, ny, nz);
+        return pbc;
+    };
+
+    // Silicon FCC primitive cell, h-BN hexagonal cell, orthorhombic, and sheared triclinic.
+    const double a_si = 5.431;
+    const Matrix3 lat_si(0.0, 0.5 * a_si, 0.5 * a_si,
+                         0.5 * a_si, 0.0, 0.5 * a_si,
+                         0.5 * a_si, 0.5 * a_si, 0.0);
+    const double a_bn = 2.504, c_bn = 6.661;
+    const Matrix3 lat_hbn(a_bn, 0.0, 0.0,
+                          -0.5 * a_bn, 0.5 * std::sqrt(3.0) * a_bn, 0.0,
+                          0.0, 0.0, c_bn);
+    const Matrix3 lat_cubic(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    const Matrix3 lat_triclinic(3.1, 0.7, -0.4,
+                                1.2, 2.8, 0.9,
+                                -0.6, 1.5, 4.3);
+
+    const PeriodicBoundaryData pbc_si = make_pbc(lat_si, 4, 4, 4);
+    const PeriodicBoundaryData pbc_hbn = make_pbc(lat_hbn, 4, 4, 2);
+    const PeriodicBoundaryData pbc_rect = make_pbc(lat_cubic, 2, 1, 1);
+    const PeriodicBoundaryData pbc_tri = make_pbc(lat_triclinic, 3, 2, 4);
+
+    if (!librpa_int::has_voronoi_gamma_cell_quadrature())
+    {
+        bool threw = false;
+        try
+        {
+            (void)librpa_int::build_voronoi_gamma_cell_quadrature(pbc_si);
+        }
+        catch (const std::runtime_error &e)
+        {
+            threw = std::string(e.what()).find("LIBRPA_USE_VORO=ON") != std::string::npos;
+        }
+        assert(threw);
+        if (blacs_h.myid == 0)
+            std::cout << "Gamma-cell Voronoi disabled check (LIBRPA_USE_VORO=OFF): PASS" << std::endl;
+        return;
+    }
+
+    auto lebedev_raw_volume_ratio = [](const PeriodicBoundaryData &pbc)
+    {
+        const auto grid = librpa_int::lebedev_laikov::grid(5810);
+        const auto planes = librpa_int::gamma_cell_planes(pbc, false);
+        const double vol = librpa_int::rpa_headwing_gamma_cell_volume(pbc, false);
+        double sum = 0.0;
+        for (std::size_t i = 0; i < grid.weights.size(); ++i)
+        {
+            const librpa_int::Vector3<double> u(grid.x[i], grid.y[i], grid.z[i]);
+            double inv_r = 0.0;
+            for (const auto &pl : planes) inv_r = std::max(inv_r, std::abs(u * pl));
+            const double r = 1.0 / inv_r;
+            sum += (grid.weights[i] * 2.0 * librpa_int::TWO_PI) * (r * r * r) / (3.0 * vol);
+        }
+        return sum;
+    };
+
+    // 1. Exact volume ratio = 1, unit directions, positive weights, centrosymmetry,
+    // and scale invariance across 1e-4..1e+4.
+    const std::vector<std::pair<std::string, PeriodicBoundaryData>> cases{
+        {"cubic", make_pbc(lat_cubic, 1, 1, 1)},
+        {"Si_fcc_4x4x4", pbc_si},
+        {"hBN_hex_4x4x2", pbc_hbn},
+        {"rect_2x1x1", pbc_rect},
+        {"triclinic_3x2x4", pbc_tri},
+        {"triclinic_scaled_1e-4", make_pbc(lat_triclinic * 1.0e-4, 3, 2, 4)},
+        {"triclinic_scaled_1e+4", make_pbc(lat_triclinic * 1.0e+4, 3, 2, 4)},
+    };
+    for (const auto &[name, pbc] : cases)
+    {
+        const auto vq = librpa_int::build_voronoi_gamma_cell_quadrature(pbc);
+        assert(!vq.rho.empty());
+        assert(vq.qx.size() == vq.rho.size() && vq.qy.size() == vq.rho.size() &&
+               vq.qz.size() == vq.rho.size());
+        double wsum = 0.0, mx = 0.0, my = 0.0, mz = 0.0;
+        for (std::size_t i = 0; i < vq.rho.size(); ++i)
+        {
+            assert(vq.rho[i] > 0.0);
+            const double norm = std::sqrt(vq.qx[i] * vq.qx[i] + vq.qy[i] * vq.qy[i] +
+                                          vq.qz[i] * vq.qz[i]);
+            require_double_close(norm, 1.0, 1e-14);
+            wsum += vq.rho[i];
+            mx += vq.rho[i] * vq.qx[i];
+            my += vq.rho[i] * vq.qy[i];
+            mz += vq.rho[i] * vq.qz[i];
+        }
+        require_double_close(wsum, 1.0, 1e-13);
+        require_double_close(vq.raw_volume_ratio, 1.0, 1e-13);
+        assert(std::abs(mx) < 1e-13 && std::abs(my) < 1e-13 && std::abs(mz) < 1e-13);
+        if (blacs_h.myid == 0 && (name == "Si_fcc_4x4x4" || name == "hBN_hex_4x4x2"))
+        {
+            const double leb_ratio = lebedev_raw_volume_ratio(pbc);
+            std::cout << "Gamma-cell volume ratio [" << name << "]: Lebedev-5810="
+                      << leb_ratio << " Voronoi=" << vq.raw_volume_ratio
+                      << " (npts=" << vq.rho.size() << ")" << std::endl;
+        }
+    }
+
+    // 2. Rotational & improper-rotation invariance (< 1e-13) and subdivision convergence (< 1e-7)
+    // on anisotropic dielectric tensors.
+    auto eval_inv_head = [](const librpa_int::GammaCellQuadrature &q, const Matrix3 &L)
+    {
+        double avg = 0.0;
+        for (std::size_t i = 0; i < q.rho.size(); ++i)
+        {
+            const double ux = q.qx[i], uy = q.qy[i], uz = q.qz[i];
+            const double lx = L.e11 * ux + L.e12 * uy + L.e13 * uz;
+            const double ly = L.e21 * ux + L.e22 * uy + L.e23 * uz;
+            const double lz = L.e31 * ux + L.e32 * uy + L.e33 * uz;
+            const double denom = ux * lx + uy * ly + uz * lz;
+            avg += q.rho[i] / denom;
+        }
+        return avg;
+    };
+
+    const double th = 0.73, ph = 1.19;
+    const Matrix3 Rz(std::cos(th), -std::sin(th), 0.0,
+                     std::sin(th), std::cos(th), 0.0,
+                     0.0, 0.0, 1.0);
+    const Matrix3 Rx(1.0, 0.0, 0.0,
+                     0.0, std::cos(ph), -std::sin(ph),
+                     0.0, std::sin(ph), std::cos(ph));
+    const Matrix3 R = Rz * Rx;
+    const Matrix3 R_improper = R * (-1.0);
+    const Matrix3 L_aniso = Rz * Matrix3(12.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 2.0) * Rz.Transpose();
+
+    for (const auto &pbc : {pbc_hbn, pbc_tri})
+    {
+        const auto q3 = librpa_int::build_voronoi_gamma_cell_quadrature(pbc, 3);
+        const auto q4 = librpa_int::build_voronoi_gamma_cell_quadrature(pbc, 4);
+        const double v3 = eval_inv_head(q3, L_aniso);
+        const double v4 = eval_inv_head(q4, L_aniso);
+        require_double_close(v3, v4, 1e-7);
+
+        // Rotate both lattice row vectors (G_rot = G * R^T) and tensor (L_rot = R * L * R^T)
+        for (const auto &Q : {R, R_improper})
+        {
+            PeriodicBoundaryData pbc_rot;
+            pbc_rot.G = pbc.G * Q.Transpose();
+            pbc_rot.latvec = pbc_rot.G.Inverse().Transpose();
+            pbc_rot.set_period(pbc.period.x, pbc.period.y, pbc.period.z);
+            const auto q_rot = librpa_int::build_voronoi_gamma_cell_quadrature(pbc_rot, 3);
+            const Matrix3 L_rot = Q * L_aniso * Q.Transpose();
+            const double v_rot = eval_inv_head(q_rot, L_rot);
+            require_double_close(v_rot, v3, 1e-13);
+        }
+    }
+
+    // 3. End-to-end diele_func wiring for all three quadrature modes via Sternheimer RPA input.
+    const AtomicBasis basis({1});
+    MeanField mf(1, 1, 2, 1);
+    mf.get_eigenvals()[0](0, 0) = -0.5;
+    mf.get_eigenvals()[0](0, 1) = 0.5;
+    mf.get_weight()[0](0, 0) = 2.0;
+    mf.get_weight()[0](0, 1) = 0.0;
+    librpa_int::velocity_matrix_t velocity;
+    librpa_int::initialize_velocity_matrix(velocity, 1, 1, 2);
+
+    diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, basis, {0.5},
+                     1, 2, 1, 1, pbc_hbn, librpa_int::global::mpi_comm_global_h, blacs_h);
+    model.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_VORONOI);
+    assert(model.effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_VORONOI);
+    model.init(0.0, {});
+    model.cal_head();
+    model.init_wing(0.0, {});
+    model.set_0_wing();
+
+    librpa_int::RpaHeadwingSettings settings;
+    settings.use_2d_dielectric = false;
+    const auto st_voronoi = model.get_sternheimer_rpa_headwing_input(0, settings);
+    double st_wsum = 0.0;
+    for (const auto &d : st_voronoi.directions) st_wsum += d.weight;
+    require_double_close(st_wsum, 1.0, 1e-13);
+
+    model.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_LEBEDEV_RAW);
+    assert(model.effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_LEBEDEV_RAW);
+    assert(!model.normalize_gamma_cell_weights);
+    model.set_gamma_cell_quad(LIBRPA_GAMMA_QUAD_LEBEDEV_NORM);
+    assert(model.effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_LEBEDEV_NORM);
+    assert(model.normalize_gamma_cell_weights);
+
+    if (blacs_h.myid == 0)
+        std::cout << "Gamma-cell Voronoi quadrature checks (volume, symmetry, rotation, convergence, modes): PASS"
+                  << std::endl;
 }
 
 void test_strict_2d_headwing_prefactors_use_inplane_area()
@@ -3856,6 +4105,17 @@ void test_abf_space_wing_rewrite_matches_coulomb_basis(const BlacsCtxtHandler &b
     run_abf_case(blacs_h, n, 1, U, sqrtV, chi0, zero_wing_mu, head, q3d, rho3d, 1e-10);
     run_abf_case(blacs_h, n, 2, U, sqrtV, chi0, zero_wing_mu, head, q3d, rho3d, 1e-10);
 
+    // Normalize the six weights (which sum to 4 pi / 3 != 1) so both head and
+    // wing-induced body contributions share the same unit-sum angular measure.
+    {
+        const double raw_sum = std::accumulate(rho3d.begin(), rho3d.end(), 0.0);
+        std::vector<double> rho3d_norm = rho3d;
+        for (auto &w : rho3d_norm) w /= raw_sum;
+        for (const int retained : {n, n - 1})
+            run_abf_case(blacs_h, n, 2, U, sqrtV, chi0, wing_mu, head,
+                         q3d, rho3d_norm, 1e-10, retained);
+    }
+
     // Wing with a deliberately large component parallel to x1 in each
     // Cartesian column. The Direct-Z path (A = D*Z, no explicit projection)
     // must still match the Coulomb-basis reference because D*x1 = 0.
@@ -5560,6 +5820,8 @@ int main(int argc, char *argv[])
         test_rpa_trace_log_average_uses_directional_head_and_wing();
         test_rpa_headwing_regular_body_start_channel();
         test_rpa_headwing_gamma_cell_volume_uses_reciprocal_lattice();
+        test_gamma_cell_quadrature_in_rotated_and_sheared_bases(blacs_h);
+        test_gamma_cell_voronoi_quadrature(blacs_h);
         test_strict_2d_headwing_prefactors_use_inplane_area();
         test_strict_2d_auxiliary_normalization_is_computed_from_basis_metadata();
         test_strict_2d_gamma_cell_uses_physical_reciprocal_measure();

@@ -28,6 +28,12 @@
 
 ### Added
 
+- Added `gamma_cell_quad = lebedev_norm|lebedev_raw|voronoi` (`LibrpaGammaCellQuad`,
+  default `lebedev_norm`) to select the 3D Gamma-point Wigner-Seitz cell quadrature
+  method while retaining all three implementations, together with optional Voro++
+  0.5.0 integration (`LIBRPA_USE_VORO=ON` by default, supporting managed archive
+  preparation, `VORO_SOURCE_DIR`, `VORO_PATH`, and parent targets `VORO::voro++` /
+  `voro::voro`) for exact Voronoi polyhedron face quadrature.
 - Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
   bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
   basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,
@@ -103,6 +109,28 @@
   removed by hand.
 
 ### Fixed
+
+- Normalized the 3D optical Gamma-cell Lebedev quadrature weights by the
+  numerical cell volume for both head and wing-induced body contributions
+  (unifying 3D GW with normalized cRPA while retaining the raw volume ratio
+  diagnostic). Builds through `1c8e8773` using unnormalized weights could
+  produce nonzero correlation at zero response (up to 1.9746e-4 in a
+  rectangular two-point option-3 test) and volume-ratio errors in isotropic
+  screening. See the
+  [normalized quadrature formula](docs/theory/gw/gamma_cell.md#normalizing-the-3d-angular-quadrature-weights).
+
+- Corrected the 3D optical Gamma-cell radii. Builds through `1c8e8773`
+  could transpose the reciprocal mesh or miss cell faces on skew meshes.
+  In a rectangular control a joint 90-degree rotation of the lattice and
+  dielectric tensor changed the normalized average from 0.314779 to
+  0.152433. See [Gamma-cell geometry](docs/theory/gw/gamma_cell.md).
+
+- Corrected the strict-2D optical Gamma-cell radii. Builds through
+  `1c8e8773` could use transposed mesh vectors or miss faces outside
+  the first index shell in rotated or skew cells. For a mesh with rows
+  (1, 0) and (3, 0.2) at unit periods, the old radius along +x was
+  4.42 instead of 0.5 in internal reciprocal units.
+  See [planar geometry](docs/theory/gw/gamma_cell_2d.md).
 
 - Fixed Wc cleanup in spinor GW. After both time signs and all spinor
   channels finish, LibRPA calls `free_Ws` on the complex LibRI object that

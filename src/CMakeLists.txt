@@ -27,6 +27,11 @@ set_target_properties(rpa_lib PROPERTIES
 
 target_link_libraries(rpa_lib PRIVATE ${LIBRPA_GREENX_TARGET})
 
+if(LIBRPA_VORO_TARGET)
+  target_link_libraries(rpa_lib PRIVATE ${LIBRPA_VORO_TARGET})
+  target_compile_definitions(rpa_lib PRIVATE LIBRPA_USE_VORO)
+endif()
+
 if(LIBRPA_ELPA_TARGET)
   # Public LibRPA headers include ELPA declarations, so consumers need the
   # selected ELPA target's include directories as part of the interface.
@@ -123,6 +128,7 @@ list(APPEND lib_sources
         api/export_chi0_symmetry.cpp
         core/coulmat.cpp
         core/dielecmodel.cpp
+        core/gamma_cell_quad.cpp
         core/epsilon.cpp
         core/exx.cpp
         core/hartree.cpp

@@ -5,6 +5,9 @@ input_dir = ../dataset
 fn_vxc_scf = vxc_out.txt
 nfreq = 6
 n_params_anacon = 6
+# Fixed damping cycles at path point 9, band 24. Require finite roots.
+use_qpe_adaptive_damp = true
+qpe_solver_thres = 1e-9
 option_dielect_func = 3
 replace_w_head = t
 parallel_routing = libri

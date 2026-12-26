@@ -743,6 +743,7 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     {
         pds->p_headwing->configure_strict_2d_coulomb_head(false);
     }
+    pds->p_headwing->set_gamma_cell_quad(driver::opts.gamma_cell_quad);
     pds->p_headwing->use_soc = mf.get_n_spinor() > 1;
     // Native ABACUS band_out stores IBZ occupations carrying the k-star multiplicity;
     // the PyATB velocity bundle and FHI-aims store the uniform occupation at every point.

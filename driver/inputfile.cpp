@@ -816,6 +816,7 @@ void parse_inputfile_to_params(const std::string &fn)
             "option_dielect_func must be 0, 1, 2, 3, 4, 5, or 53");
 
     _parse_switch(opts, use_2d_dielectric);
+    _parse_string_post(opts, gamma_cell_quad, get_gamma_cell_quad);
     _parse_switch(opts, output_gw_sigc_ks_kf);
     if (flag != 0)  // backward-compatible
     {

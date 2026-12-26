@@ -27,6 +27,7 @@ set(LIBRPA_DRIVER_NAME         "chi0_main.exe")
 option(LIBRPA_USE_LIBRI            "Use LibRI for tensor contraction in LibRPA" ON)
 option(LIBRPA_USE_LIBRI_GPU        "Use GPU tensor contractions in LibRI" OFF)
 option(LIBRPA_USE_ELPA             "Use ELPA for distributed eigensolvers" OFF)
+option(LIBRPA_USE_VORO             "Use Voro++ for exact 3D Voronoi Gamma-cell quadrature" ON)
 option(LIBRPA_ENABLE_TEST          "Flag to build LibRPA tests" ON)
 option(LIBRPA_ENABLE_DRIVER        "Flag to build LibRPA driver executable" ON)
 option(LIBRPA_ENABLE_FORTRAN_BIND  "Flag to build LibRPA Fotran binding" OFF)
@@ -50,6 +51,8 @@ set(GREENX_SOURCE_DIR "${GREENX_SOURCE_DIR}" CACHE PATH "External greenX source 
 set(GREENX_PATH "${GREENX_PATH}" CACHE PATH "Prebuilt greenX installation prefix")
 set(ELPA_SOURCE_DIR "${ELPA_SOURCE_DIR}" CACHE PATH "External ELPA source tree to build")
 set(ELPA_PATH "${ELPA_PATH}" CACHE PATH "External ELPA installation prefix")
+set(VORO_SOURCE_DIR "${VORO_SOURCE_DIR}" CACHE PATH "External Voro++ source tree")
+set(VORO_PATH "${VORO_PATH}" CACHE PATH "Prebuilt Voro++ installation prefix")
 
 # Deprecation stops
 if(LIBRPA_USE_CMAKE_INC)
@@ -525,6 +528,7 @@ if(LIBRPA_ENABLE_DRIVER OR LIBRPA_DDLA_TARGET)
 endif()
 
 include(ResolveGreenX)
+include(ResolveVoro)
 message(STATUS "Third-party sources: ${LIBRPA_THIRDPARTY_SUMMARY}")
 
 function(librpa_keep_cxx_includes_explicit)
