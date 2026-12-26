@@ -1049,7 +1049,7 @@ static void _set_aux_coulomb_k_atom_pair(const librpa_int::Vector3_Order<double>
         }
     }
 
-    if (!(vq_ptr->get_max_abs() < vq_threshold))  // Keep a NaN block.
+    if (!(vq_ptr->get_max_abs() < vq_threshold))  // Retain the block if the computed maximum is NaN.
     {
         coulomb_mat[I][J][qvec] = vq_ptr;
     }
