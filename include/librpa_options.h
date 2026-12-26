@@ -515,7 +515,8 @@ typedef struct
      * - 53: analytic head and wing correction along the Gamma s-submatrix
      *   head direction, projected onto the retained Coulomb space and normalized.
      *   Requires auxiliary l-shell metadata and the ScaLAPACK Wc path.
-     *   Supported for three-dimensional G0W0 and G0W0 band calculations only.
+     *   Supported for three-dimensional G0W0, G0W0 band and QSGW calculations.
+     * QSGW wings require current_hr or rotate_reference velocity.
      *
      * The standalone driver selects the velocity source with `option_velocity`:
      * `pyatb` reads an external velocity matrix, `native` differentiates the

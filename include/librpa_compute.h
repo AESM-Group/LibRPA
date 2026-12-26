@@ -298,8 +298,9 @@ void librpa_get_g0w0_spectral_function_band_k(
     double *sigc_band);
 
 /** Collective velocity computation and setter; optional analytic head/wing
- * preparation reuses the ordinary numerical API. Options use API values 3/4,
- * with a numerical option. Optical preparation requires replace_w_head enabled.
+ * preparation reuses the ordinary numerical API. Options use API values 3, 4,
+ * or 53 (option 53 requires use_2d_dielectric = LIBRPA_SWITCH_OFF even when
+ * prepare_optical == 0). Optical preparation requires replace_w_head enabled.
  * Options 3 and 53 consume the analytic wing through the shared Wc implementation.
  * Input is borrowed only for this call; input structures are in librpa_input.h.
  */

@@ -1,3 +1,4 @@
+#include "../src/utils/gw_options.h"
 #include "inputfile.h"
 
 #include <librpa_enums.h>
@@ -293,15 +294,13 @@ static void validate_input_parameters()
     }
     if (task == "g0w0" || task == "g0w0_band" || task == "crpa")
     {
+        if (const char* error = librpa_int::gw_optics_error(driver::opts))
+            throw std::runtime_error(error);
         if (params.option_velocity != "pyatb" && params.option_velocity != "native")
             throw std::runtime_error("option_velocity must be pyatb or native");
         if (params.option_velocity == "native")
         {
-            // Every analytic head/wing option differentiates the same real-space
-            // operators, so all three accept the native source.
-            if (driver::opts.replace_w_head != LIBRPA_SWITCH_ON ||
-                (driver::opts.option_dielect_func != 3 && driver::opts.option_dielect_func != 4 &&
-                 driver::opts.option_dielect_func != 53))
+            if (!librpa_int::gw_optics(driver::opts).head)
                 throw std::runtime_error(
                     "option_velocity = native requires replace_w_head and "
                     "option_dielect_func = 3, 4, or 53");
@@ -399,6 +398,10 @@ static void validate_input_parameters()
         if (driver::opts.use_kpara_scf_eigvec == LIBRPA_SWITCH_ON)
             throw std::runtime_error(
                 "QSGW fixed-basis iteration requires replicated SCF wavefunctions; set use_kpara_scf_eigvec = false");
+        if (driver::opts.read_sigc_mat_rf == LIBRPA_SWITCH_ON)
+            throw std::runtime_error(
+                "QSGW requires live self-energy updates; read_sigc_mat_rf is unsupported "
+                "(use qsgw_restart_file to continue a QSGW checkpoint)");
         if (params.qsgw_vxc_basis != "state" && params.qsgw_vxc_basis != "nao")
             throw std::runtime_error("qsgw_vxc_basis must be state or nao");
         if (params.qsgw_mixer != "none" && params.qsgw_mixer != "linear")
@@ -424,17 +427,12 @@ static void validate_input_parameters()
             !std::isfinite(params.qsgw_convergence_tolerance_ev))
             throw std::runtime_error(
                 "qsgw_convergence_tolerance_ev must be finite and positive");
-        if (driver::opts.replace_w_head == LIBRPA_SWITCH_ON &&
-            driver::opts.option_dielect_func != 3 && driver::opts.option_dielect_func != 4)
-            throw std::runtime_error(
-                "QSGW analytic head/wing requires option_dielect_func = 3 or 4");
+        if (const char* error = librpa_int::qsgw_optics_error(driver::opts, params.qsgw_headwing_velocity))
+            throw std::runtime_error(error);
         if (params.qsgw_headwing_velocity != "reference" &&
             params.qsgw_headwing_velocity != "rotate_reference" &&
             params.qsgw_headwing_velocity != "current_hr")
             throw std::runtime_error("Unsupported qsgw_headwing_velocity convention");
-        if (driver::opts.replace_w_head == LIBRPA_SWITCH_ON &&
-            driver::opts.option_dielect_func == 3 && params.qsgw_headwing_velocity == "reference")
-            throw std::runtime_error("QSGW wings require rotate_reference or current_hr velocity");
         if (params.qsgw_headwing_velocity == "current_hr" &&
             (params.qsgw_fn_sr.empty() || params.qsgw_fn_rr.empty()))
             throw std::runtime_error("QSGW current_hr velocity requires qsgw_fn_sr and qsgw_fn_rr");
@@ -809,9 +807,8 @@ void parse_inputfile_to_params(const std::string &fn)
             "(or 4, or 53) with option_velocity = native for G0W0/cRPA, or with "
             "qsgw_headwing_velocity = current_hr for QSGW");
     if (opts.option_dielect_func != 0 && opts.option_dielect_func != 1 &&
-        opts.option_dielect_func != 2 && opts.option_dielect_func != 3 &&
-        opts.option_dielect_func != 4 && opts.option_dielect_func != 5 &&
-        opts.option_dielect_func != 53)
+        opts.option_dielect_func != 2 && opts.option_dielect_func != 5 &&
+        !librpa_int::gw_optics(opts.option_dielect_func).head)
         throw std::runtime_error(
             "option_dielect_func must be 0, 1, 2, 3, 4, 5, or 53");
 

@@ -9,11 +9,17 @@ Coulomb inputs. Numerical trajectories do not establish material convergence.
 import argparse
 import json
 from pathlib import Path
+import re
 import tarfile
 
 import numpy as np
 
 from verify_qsgw_restart import compare, run, stage_input
+
+
+S_HEAD_PATTERN = re.compile(
+    r"Gamma s-head projection: retained norm = ([0-9.eE+-]+), discarded norm = ([0-9.eE+-]+)"
+)
 
 
 TRACE_DTYPE = [
@@ -118,6 +124,7 @@ def main():
     parser.add_argument("--case", choices=("aims-rotate", "native-current"), required=True)
     parser.add_argument("--dataset", type=Path)
     parser.add_argument("--ranks", type=int, default=2)
+    parser.add_argument("--option", choices=("3", "53"), default="3")
     parser.add_argument("--mpiexec", default="mpirun")
     args = parser.parse_args()
     if args.case == "native-current" and args.dataset is None:
@@ -136,7 +143,7 @@ def main():
         dataset = args.dataset.resolve()
         template = source / "manual/Si_k444_live_headwing/librpa.in"
         controls = {"qsgw_headwing_velocity": "current_hr"}
-    controls.update(option_dielect_func="3", replace_w_head="true",
+    controls.update(option_dielect_func=args.option, replace_w_head="true",
                     qsgw_write_iteration_matrices="true",
                     qsgw_convergence_tolerance_ev="1e-15")
     continuous, initial, resumed, repeated = (
@@ -148,7 +155,7 @@ def main():
             settings["qsgw_restart_file"] = str(initial / "librpa.d/qsgw_checkpoint.bin")
         stage_input(template, dataset, directory, settings)
         run(args.binary.resolve(), args.mpiexec, args.ranks, directory)
-    report = {"case": args.case}
+    report = {"case": args.case, "option": args.option}
     # Compare continuations of the identical checkpoint before the independent
     # continuous trajectory, so map variability is not mistaken for data loss.
     comparisons = (
@@ -169,6 +176,51 @@ def main():
         (root / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({name: report[name]}, indent=2), flush=True)
     report["feedback"] = compare_feedback(continuous, resumed, initial)
+    s_head_records = {}
+    for label, directory, expected_updates in (
+        ("continuous", continuous, 3),
+        ("initial", initial, 1),
+        ("resumed", resumed, 2),
+        ("repeated", repeated, 2),
+    ):
+        log_text = (directory / "run.log").read_text()
+        matches = [
+            (float(ret), float(disc)) for ret, disc in S_HEAD_PATTERN.findall(log_text)
+        ]
+        if args.option == "53":
+            assert len(matches) == expected_updates, (
+                label,
+                len(matches),
+                expected_updates,
+            )
+            for ret, disc in matches:
+                assert np.isfinite(ret) and ret > 0.0, (label, ret)
+                assert np.isfinite(disc) and disc >= 0.0, (label, disc)
+        else:
+            assert len(matches) == 0, (label, matches)
+        s_head_records[label] = [
+            {"retained_norm": ret, "discarded_norm": disc} for ret, disc in matches
+        ]
+    if args.option == "53":
+        np.testing.assert_allclose(
+            [m["retained_norm"] for m in s_head_records["continuous"][:1]],
+            [m["retained_norm"] for m in s_head_records["initial"]],
+            rtol=0,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            [m["retained_norm"] for m in s_head_records["continuous"][1:]],
+            [m["retained_norm"] for m in s_head_records["resumed"]],
+            rtol=0,
+            atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            [m["retained_norm"] for m in s_head_records["resumed"]],
+            [m["retained_norm"] for m in s_head_records["repeated"]],
+            rtol=0,
+            atol=1e-12,
+        )
+    report["s_head_projection"] = s_head_records
     (root / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), flush=True)
 

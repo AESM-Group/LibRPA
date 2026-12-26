@@ -28,6 +28,11 @@
 
 ### Added
 
+- Unified analytic head/wing optical selection (`option_dielect_func = 3, 4, 53`,
+  `replace_w_head`, and `use_2d_dielectric` checks) across G0W0, QSGW, the
+  standalone driver, and public APIs, and enabled three-dimensional option 53
+  for QSGW with `current_hr` or `rotate_reference` velocity. Existing defaults
+  are unchanged.
 - Added `output_chi0_rf` and `output_chi0_static` (default off) to export the
   bare chi0 of `task = rpa` and single-shot `task = g0w0` in the full auxiliary
   basis, also with `use_shrink_abfs = t`: at the grid node of smallest |omega|,

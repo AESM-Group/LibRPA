@@ -13,13 +13,16 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <valarray>
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
 #include <ddla/ddla_vector.h>
 #endif
 
 #include "librpa.h"
+#include "../api/dataset_helper.h"
 #include "../api/instance_manager.h"
 #include "../core/chi0.h"
 #include "../core/coulmat.h"
@@ -5510,6 +5513,295 @@ void test_native_optical_uses_handler_communicator()
     require_condition(std::isfinite(maximum) && maximum < 1e-12,
                       "Native head/wing mixed independent handler communicators");
 }
+
+void test_public_api_optical_validation()
+{
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    const double lat[9] = {6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 12.0};
+    const double gx = librpa_int::TWO_PI / 6.0, gz = librpa_int::TWO_PI / 12.0;
+    const double rec[9] = {gx, 0.0, 0.0, 0.0, gx, 0.0, 0.0, 0.0, gz};
+
+    auto make_minimal_handler = [&]()
+    {
+        librpa::Handler handler(MPI_COMM_WORLD);
+        handler.set_scf_dimension(1, 1, 2, 2, 1);
+        handler.set_ao_basis_wfc({2}, {{0, 0}});
+        handler.set_ao_basis_aux({2}, {{0, 0}});
+        handler.set_latvec_and_G(lat, rec);
+        handler.set_atoms({0}, {0.0, 0.0, 0.0});
+        handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        const double wg[2] = {2.0, 0.0}, ekb[2] = {-0.5, 0.5};
+        const std::complex<double> wfc[4] = {1.0, 0.0, 0.0, 1.0};
+        handler.set_wg_ekb_efermi(1, 1, 2, wg, ekb, 0.0);
+        handler.set_wfc_packed(0, 0, 2, 2, wfc);
+        return handler;
+    };
+
+    const auto expect_throw = [&](auto &&fn, const char *needle)
+    {
+        int local_ok = 0;
+        try
+        {
+            fn();
+        }
+        catch (const std::exception &e)
+        {
+            const std::string msg = e.what();
+            if (msg.find(needle) != std::string::npos ||
+                msg.find("failed on another rank") != std::string::npos)
+                local_ok = 1;
+        }
+        int all_ok = 0;
+        comm.allreduce(&local_ok, &all_ok, 1, MPI_MIN);
+        require_condition(all_ok == 1, "Expected collective public API rejection did not occur");
+    };
+
+    // 1) librpa_prepare_native_velocity rejects option 53 + 2D for BOTH prepare_optical=0 and 1,
+    //    even when replace_w_head == OFF.
+    for (int prep : {0, 1})
+    {
+        auto h = make_minimal_handler();
+        librpa::Options opts;
+        opts.option_dielect_func = 53;
+        opts.use_2d_dielectric = LIBRPA_SWITCH_ON;
+        opts.replace_w_head = prep ? LIBRPA_SWITCH_ON : LIBRPA_SWITCH_OFF;
+        expect_throw(
+            [&] {
+                librpa_prepare_native_velocity(
+                    const_cast<LibrpaHandler *>(h.get_c_handler()), &opts, nullptr, prep);
+            },
+            "requires use_2d_dielectric=false");
+    }
+
+    // 2) librpa_build_g0w0_sigma rejects replace_w_head=ON + option 53 + use_2d_dielectric=ON.
+    {
+        auto h = make_minimal_handler();
+        librpa::Options opts;
+        opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+        opts.replace_w_head = LIBRPA_SWITCH_ON;
+        opts.option_dielect_func = 53;
+        opts.use_2d_dielectric = LIBRPA_SWITCH_ON;
+        expect_throw(
+            [&] { librpa_build_g0w0_sigma(const_cast<LibrpaHandler *>(h.get_c_handler()), &opts); },
+            "requires use_2d_dielectric=false");
+    }
+
+    // 3) librpa_prepare_qsgw_task enforces shared optical rules + read_sigc_mat_rf rejection.
+    const auto check_qsgw_prepare_reject =
+        [&](int opt_df, LibrpaSwitch use_2d, LibrpaSwitch read_sigc, const char *vel,
+            const char *needle)
+    {
+        auto h = make_minimal_handler();
+        librpa::Options opts;
+        opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+        opts.replace_w_head = LIBRPA_SWITCH_ON;
+        opts.option_dielect_func = opt_df;
+        opts.use_2d_dielectric = use_2d;
+        opts.read_sigc_mat_rf = read_sigc;
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.update_hartree = 0;
+        controls.export_hamiltonian = 0;
+        controls.velocity_mode = vel;
+        auto task = h.create_qsgw_task(opts, controls);
+        expect_throw([&] { librpa_prepare_qsgw_task(task.get()); }, needle);
+    };
+    check_qsgw_prepare_reject(3, LIBRPA_SWITCH_OFF, LIBRPA_SWITCH_OFF, "reference", "QSGW wings");
+    check_qsgw_prepare_reject(53, LIBRPA_SWITCH_OFF, LIBRPA_SWITCH_OFF, "reference", "QSGW wings");
+    check_qsgw_prepare_reject(5, LIBRPA_SWITCH_OFF, LIBRPA_SWITCH_OFF, "current_hr",
+                              "QSGW requires an analytic head");
+    check_qsgw_prepare_reject(53, LIBRPA_SWITCH_ON, LIBRPA_SWITCH_OFF, "current_hr",
+                              "requires use_2d_dielectric=false");
+    check_qsgw_prepare_reject(4, LIBRPA_SWITCH_OFF, LIBRPA_SWITCH_ON, "reference",
+                              "read_sigc_mat_rf is unsupported");
+
+    // Valid QSGW optical/checkpoint combinations must pass prepare().
+    for (const auto &[opt_df, vel, restart] :
+         std::vector<std::tuple<int, const char *, const char *>>{
+             {3, "rotate_reference", "none"},
+             {53, "rotate_reference", "none"},
+             {53, "current_hr", "none"},
+             {4, "reference", "qsgw_checkpoint.bin"}})
+    {
+        auto h = make_minimal_handler();
+        librpa::Options opts;
+        opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+        opts.replace_w_head = LIBRPA_SWITCH_ON;
+        opts.option_dielect_func = opt_df;
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.update_hartree = 0;
+        controls.export_hamiltonian = 0;
+        controls.velocity_mode = vel;
+        controls.restart_file = restart;
+        auto task = h.create_qsgw_task(opts, controls);
+        librpa_prepare_qsgw_task(task.get());
+    }
+}
+
+void test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip()
+{
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    const double lat[9] = {6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 6.0};
+    const double gx = librpa_int::TWO_PI / 6.0;
+    const double rec[9] = {gx, 0.0, 0.0, 0.0, gx, 0.0, 0.0, 0.0, gx};
+
+    auto run_sign_case = [&](bool flip_bundle_sign, bool mark_has_ref_wfc)
+    {
+        constexpr int nb = 3;  // 3 states give emin=1.0, emax=3.0 (R=3 > 1 for 6-pt minimax)
+        librpa::Handler handler(MPI_COMM_WORLD);
+        handler.set_scf_dimension(1, 1, nb, nb, 1);
+        handler.set_ao_basis_wfc({nb}, {{0, 0, 0}});
+        handler.set_ao_basis_aux({2}, {{0, 0}});
+        handler.set_latvec_and_G(lat, rec);
+        handler.set_atoms({0}, {0.0, 0.0, 0.0});
+        handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        const double wg[nb] = {2.0, 0.0, 0.0}, ekb[nb] = {-0.6, 0.4, 2.4};
+        const std::complex<double> wfc[nb * nb] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+        handler.set_wg_ekb_efermi(1, 1, nb, wg, ekb, 0.0);
+        handler.set_wfc_packed(0, 0, nb, nb, wfc);
+
+        auto ds = librpa_int::api::get_dataset_instance(handler);
+        librpa_int::initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
+        if (comm.is_root())
+        {
+            std::vector<double> cs(nb * nb * 2, 0.0);
+            for (int i = 0; i != nb; ++i)
+                for (int j = 0; j != nb; ++j)
+                {
+                    cs[(i * nb + j) * 2 + 0] = i == j ? 0.05 : 0.04;
+                    cs[(i * nb + j) * 2 + 1] = i == j ? 0.02 : -0.025;
+                }
+            const int origin[3] = {0, 0, 0};
+            handler.set_lri_coeff(LIBRPA_ROUTING_LIBRI, 0, 0, nb, nb, 2, origin, cs.data());
+        }
+        if (std::find(ds->atpairs_local.begin(), ds->atpairs_local.end(),
+                      librpa_int::atpair_t{0, 0}) != ds->atpairs_local.end())
+        {
+            const std::complex<double> vq[4] = {1.6, 0.2, 0.2, 1.1};
+            handler.set_aux_bare_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+            handler.set_aux_cut_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+        }
+
+        const double off_sign = flip_bundle_sign ? -1.0 : 1.0;
+        librpa_int::initialize_velocity_matrix(ds->velocity_matrix, 1, 1, nb);
+        for (int dir = 0; dir != 3; ++dir)
+        {
+            auto &v = ds->velocity_matrix[0][0][dir];
+            v(0, 0) = 0.11 * (dir + 1);  // non-zero diagonal preserved when interband_velocity == 0
+            v(1, 1) = -0.07 * (dir + 1);
+            v(2, 2) = 0.05 * (dir + 1);
+            v(0, 1) = std::complex<double>(0.0, -0.04 * (dir + 1) * off_sign);
+            v(1, 0) = std::conj(v(0, 1));
+        }
+
+        MeanField bundle_mf = ds->mf;
+        if (flip_bundle_sign) bundle_mf.get_eigenvectors()[0][0][0](1, 1) = -1.0;
+
+        librpa::Options opts;
+        opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+        opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+        opts.nfreq = 6;
+        opts.replace_w_head = LIBRPA_SWITCH_ON;
+        opts.option_dielect_func = 53;
+        opts.use_shrink_abfs = LIBRPA_SWITCH_OFF;
+        opts.use_shrink_chi = LIBRPA_SWITCH_OFF;
+
+        LibrpaQsgwControls controls;
+        librpa_init_qsgw_controls(&controls);
+        controls.min_iterations = 1;
+        controls.max_iterations = 1;
+        controls.cut_mode = 0;
+        controls.update_hartree = 0;
+        controls.export_hamiltonian = 0;
+        controls.output_qp = 0;
+        controls.output_matrices = 1;
+        controls.interband_velocity = 0;
+        controls.velocity_mode = "rotate_reference";
+        controls.checkpoint_file = "none";
+
+        auto task = handler.create_qsgw_task(opts, controls);
+        ds->p_headwing = std::make_unique<diele_func>(
+            bundle_mf, ds->velocity_matrix, ds->pbc.kfrac_list, ds->basis_wfc, ds->basis_aux,
+            std::vector<double>{0.5}, nb, nb, 1, 2, ds->pbc, ds->comm_h, ds->blacs_h);
+        ds->p_headwing->has_reference_wfc = mark_has_ref_wfc;
+        librpa_prepare_qsgw_task(task.get());
+
+        std::vector<double> vxc_ri(nb * nb * 2, 0.0);
+        for (int i = 0; i != nb; ++i)
+            for (int j = 0; j != nb; ++j)
+                vxc_ri[2 * (i * nb + j)] = i == j ? -0.20 + 0.05 * i : 0.03;
+        const LibrpaQsgwMatrix vxc_view{0, 0, nb, 1, vxc_ri.data()};
+        LibrpaQsgwInput input{};
+        input.n_vxc = 1;
+        input.vxc = &vxc_view;
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+
+        std::string trace;
+        librpa_set_qsgw_output_sink(
+            task.get(),
+            [](const LibrpaQsgwOutput *event, void *ctx) -> int
+            {
+                if (event && event->kind == LIBRPA_QSGW_MATRICES && event->text)
+                    static_cast<std::string *>(ctx)->append(event->text, event->text_size);
+                return 0;
+            },
+            &trace);
+        librpa_run_qsgw_task(task.get());
+        return trace;
+    };
+
+    const std::string base_txt = run_sign_case(false, false);
+    const std::string aligned_txt = run_sign_case(true, true);
+    const std::string unaligned_txt = run_sign_case(true, false);
+
+    int ok = 1;
+    if (comm.is_root())
+    {
+        auto extract = [](const std::string &txt, const std::string &comp)
+        {
+            std::map<std::tuple<int, int, int>, std::complex<double>> vals;
+            std::istringstream in(txt);
+            std::string line;
+            while (std::getline(in, line))
+            {
+                if (line.empty() || line[0] == '#') continue;
+                std::istringstream ls(line);
+                int iter = 0, ch = 0, sp = 0, kp = 0, fi = 0, r = 0, c = 0;
+                std::string name;
+                double freq = 0.0, re = 0.0, im = 0.0;
+                if (!(ls >> iter >> ch >> name >> sp >> kp >> fi >> freq >> r >> c >> re >> im))
+                    continue;
+                if (iter == 1 && name == comp) vals[{fi, r, c}] = {re, im};
+            }
+            return vals;
+        };
+        const auto v_base = extract(base_txt, "head_velocity_0");
+        const auto v_aligned = extract(aligned_txt, "head_velocity_0");
+        const auto w_base = extract(base_txt, "wing_auxiliary");
+        const auto w_aligned = extract(aligned_txt, "wing_auxiliary");
+        const auto w_unaligned = extract(unaligned_txt, "wing_auxiliary");
+        const auto h_base = extract(base_txt, "mixed_h");
+        const auto h_aligned = extract(aligned_txt, "mixed_h");
+
+        if (v_base.empty() || w_base.empty() || h_base.empty() ||
+            std::abs(v_aligned.at({-1, 0, 0}) - 0.11) > 1e-13)
+            ok = 0;
+        double max_diff_aligned = 0.0, max_diff_unaligned = 0.0;
+        for (const auto &[key, val] : w_base)
+        {
+            max_diff_aligned = std::max(max_diff_aligned, std::abs(val - w_aligned.at(key)));
+            max_diff_unaligned = std::max(max_diff_unaligned, std::abs(val - w_unaligned.at(key)));
+        }
+        for (const auto &[key, val] : h_base)
+            max_diff_aligned = std::max(max_diff_aligned, std::abs(val - h_aligned.at(key)));
+        if (!(max_diff_aligned < 1e-12) || !(max_diff_unaligned > 1e-4)) ok = 0;
+    }
+    int all_ok = 0;
+    comm.allreduce(&ok, &all_ok, 1, MPI_MIN);
+    require_condition(all_ok == 1,
+                      "QSGW rotate_reference failed to align sign-flipped bundle wavefunctions");
+}
 #endif
 
 int main(int argc, char *argv[])
@@ -5546,6 +5838,8 @@ int main(int argc, char *argv[])
 #ifdef LIBRPA_USE_LIBRI
         test_velocity_setters_invalidate_native_headwing_frame();
         test_native_optical_uses_handler_communicator();
+        test_public_api_optical_validation();
+        test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip();
 #endif
         test_headwing_body_inverse_uses_identity_solve(blacs_h);
         test_replace_rpa_response_headwing_replaces_only_singular_channels(blacs_h);

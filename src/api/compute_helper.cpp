@@ -1,3 +1,4 @@
+#include "../utils/gw_options.h"
 #include "compute_helper.h"
 
 #include <librpa_enums.h>
@@ -209,13 +210,15 @@ void librpa_prepare_native_velocity(LibrpaHandler *h, const LibrpaOptions *p_opt
         {
             if (!p_opts)
                 throw LIBRPA_INVALID_ARGUMENT("Native velocity requires numerical options");
-            if (p_opts->option_dielect_func != 3 && p_opts->option_dielect_func != 4 &&
-                p_opts->option_dielect_func != 53)
+            if (!librpa_int::gw_optics(p_opts->option_dielect_func).head)
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Native velocity API options must use numerical values 3/4/53");
             if (prepare_optical && p_opts->replace_w_head != LIBRPA_SWITCH_ON)
                 throw LIBRPA_INVALID_ARGUMENT(
                     "Native optical preparation requires replace_w_head enabled");
+            if (const char *error = librpa_int::gw_optics_error(p_opts->option_dielect_func,
+                                                                p_opts->use_2d_dielectric))
+                throw LIBRPA_INVALID_ARGUMENT(error);
         });
     const auto &opts = *p_opts;
     // A cached full-BZ frame belongs to the inputs that built it. Drop it before
@@ -425,8 +428,7 @@ void librpa_prepare_native_velocity(LibrpaHandler *h, const LibrpaOptions *p_opt
     // Preserve the numerical grid/head/wing lifecycle behind the public API.
     initialize_ds_global_ddla(*ds, opts);
     initialize_ds_tfgrids(*ds, opts);
-    initialize_ds_headwing(*ds, opts,
-                           opts.option_dielect_func == 3 || opts.option_dielect_func == 53);
+    initialize_ds_headwing(*ds, opts, gw_optics(opts).wing);
     comm.bcast(coulomb_normalization.data(), 2, 0);
     collective_all_stage(
         comm, "Native head/wing Coulomb normalization",

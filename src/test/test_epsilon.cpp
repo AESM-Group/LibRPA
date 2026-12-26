@@ -12,6 +12,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <valarray>
 #include <vector>
 
@@ -2079,9 +2080,174 @@ void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool
     }
     // The filtered eigenvector starts inside a block, rather than at its edge.
     verify_gamma_wc_retained_identity(blacs_h, true, false, 3, 2, false, gpu);
+    for (const bool filtered : {false, true})
+        for (const int block_size : {1, 2})
+            verify_gamma_wc_retained_identity(blacs_h, filtered, false, 53, block_size, false, gpu);
+    for (const int block_size : {1, 2})
+        verify_gamma_wc_retained_identity(blacs_h, true, true, 53, block_size, false, gpu, true);
     // Exercise wing scratch larger than the full matrix, including empty MPI owners.
     for (int n : {1, 2})
         verify_gamma_wc_retained_identity(blacs_h, false, false, 3, 1, false, gpu, false, n);
+}
+
+void test_wc_shifted_gamma_representative_option53(const BlacsCtxtHandler &blacs_h)
+{
+    constexpr int n = 4;
+    const Matz eigenvectors({{{0.5, 0.0}, {0.5, 0.0}, {0.5, 0.0}, {0.5, 0.0}},
+                             {{0.5, 0.0}, {-0.5, 0.0}, {0.5, 0.0}, {-0.5, 0.0}},
+                             {{0.5, 0.0}, {0.0, 0.5}, {-0.5, 0.0}, {0.0, -0.5}},
+                             {{0.5, 0.0}, {0.0, -0.5}, {-0.5, 0.0}, {0.0, 0.5}}},
+                            MAJOR::ROW);
+    const auto adjoint = transpose(eigenvectors, true);
+    Matz diagonal(n, n, MAJOR::ROW), cut_diag(n, n, MAJOR::ROW), resp_ch(n, n, MAJOR::ROW);
+    diagonal(0, 0) = 4.0;
+    diagonal(1, 1) = 1.69;
+    diagonal(2, 2) = 0.81;
+    diagonal(3, 3) = 0.36;
+    cut_diag(0, 0) = 2.25;
+    cut_diag(1, 1) = 1.21;
+    cut_diag(2, 2) = 0.64;
+    cut_diag(3, 3) = 0.25;
+    resp_ch(0, 0) = -0.12;
+    resp_ch(1, 1) = -0.07;
+    resp_ch(2, 2) = -0.09;
+    resp_ch(3, 3) = -0.05;
+    resp_ch(1, 2) = {0.015, -0.008};
+    resp_ch(2, 1) = std::conj(resp_ch(1, 2));
+    const auto bare = eigenvectors * diagonal * adjoint;
+    const auto cut = eigenvectors * cut_diag * adjoint;
+    const auto response = eigenvectors * resp_ch * adjoint;
+
+    auto run_case = [&](bool shifted_gamma, bool apply_headwing)
+    {
+        PeriodicBoundaryData pbc;
+        pbc.set_latvec({2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+        // Lattice constant a_x = 2.0 Bohr => G_x = PI Bohr^-1 (0.5 in internal 2*pi units).
+        if (!shifted_gamma)
+        {
+            pbc.set_irreducible_kgrids_kvec(
+                2, 1, 1, {0.0, 0.0, 0.0, 0.5 * PI, 0.0, 0.0},
+                {{{0.0, 0.0, 0.0}}, {{0.25, 0.0, 0.0}}});
+        }
+        else
+        {
+            pbc.set_irreducible_kgrids_kvec(
+                2, 1, 1, {PI, 0.0, 0.0, 0.5 * PI, 0.0, 0.0},
+                {{{0.5, 0.0, 0.0}}, {{0.25, 0.0, 0.0}}});
+            assert(!is_gamma_point(pbc.klist.at(0)));
+            assert(is_gamma_point(pbc.klist.at(0), pbc));
+        }
+
+        AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
+        aux_basis.set_l_shells({{0, 1}});
+        MeanField mf(1, 2, 2, 2);
+        for (int ik = 0; ik != 2; ++ik)
+        {
+            mf.get_eigenvals()[0](ik, 0) = -0.6;
+            mf.get_eigenvals()[0](ik, 1) = 0.6;
+            mf.get_weight()[0](ik, 0) = 1.0;
+            mf.get_weight()[0](ik, 1) = 0.0;
+        }
+        TFGrids grids(2);
+        grids.generate_evenspaced_tf(0.2, 0.25, 0.25, 0.1);
+        KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD,
+                                        2);
+        ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+        desc_wfc.init(2, 2, 1, 1, 0, 0);
+        desc_aux.init(n, n, 1, 1, 0, 0);
+        const SymmetryContext context;
+        Chi0 chi0(mf, wfc_basis, aux_basis, pbc, context, grids, kctx, desc_wfc, false, false);
+        atpair_k_cplx_mat_t bare_blocks, cut_blocks;
+        using ResponseMap = std::map<
+            double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+        auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+        if (blacs_h.myid == 0)
+        {
+            for (std::size_t iq = 0; iq != pbc.klist.size(); ++iq)
+            {
+                const auto &q = pbc.klist[iq];
+                const double q_scale = iq == 0 ? 1.0 : 0.85;
+                auto &v = bare_blocks[0][0][q];
+                auto &vc = cut_blocks[0][0][q];
+                v = std::make_shared<ComplexMatrix>(n, n);
+                vc = std::make_shared<ComplexMatrix>(n, n);
+                for (int i = 0; i != n; ++i)
+                    for (int j = 0; j != n; ++j)
+                    {
+                        (*v)(i, j) = q_scale * bare(i, j);
+                        (*vc)(i, j) = q_scale * cut(i, j);
+                    }
+                for (const auto freq : grids.get_freq_nodes())
+                {
+                    auto &chi = response_blocks[freq][q][0][0];
+                    chi.create(n, n);
+                    const double f_scale = q_scale / (1.0 + 0.3 * grids.get_freq_index(freq));
+                    for (int i = 0; i != n; ++i)
+                        for (int j = 0; j != n; ++j) chi(i, j) = f_scale * response(i, j);
+                }
+            }
+        }
+        velocity_matrix_t velocity;
+        initialize_velocity_matrix(velocity, 1, 2, 2);
+        for (int ik = 0; ik != 2; ++ik)
+            for (int dir = 0; dir != 3; ++dir)
+            {
+                velocity[0][ik][dir](0, 1) = {0.0, -0.18 * (dir + 1)};
+                velocity[0][ik][dir](1, 0) = {0.0, +0.18 * (dir + 1)};
+            }
+        diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis,
+                            grids.get_freq_nodes(), 2, 2, 1, n, pbc, global::mpi_comm_global_h,
+                            blacs_h);
+        headwing.init(0.0, bare_blocks);
+        headwing.cal_head();
+        headwing.init_wing(0.0, bare_blocks);
+        headwing.set_0_wing();
+        auto wc = compute_Wc_freq_q(
+            chi0, bare_blocks, cut_blocks, 0.5, apply_headwing, 53,
+            apply_headwing ? headwing.get_head_vec() : std::vector<double>{},
+            apply_headwing ? &headwing : nullptr, blacs_h, desc_aux, false, ".", false,
+            "scalapack", "scalapack");
+        assert(wc.real_q.empty() && !wc.complex_q.empty());
+        auto copy_q = wc.complex_q;
+        auto wr = FT_Wc_freq_q(global::mpi_comm_global_h, copy_q, pbc, true);
+        return std::make_tuple(std::move(pbc), std::move(wc.complex_q), std::move(wr));
+    };
+
+    const auto [pbc_ref, wc_ref, wr_ref] = run_case(false, true);
+    const auto [pbc_shift, wc_shift, wr_shift] = run_case(true, true);
+    const auto [pbc_nohw, wc_nohw, wr_nohw] = run_case(true, false);
+    (void)pbc_nohw;
+    (void)wr_nohw;
+
+    double local_err = 0.0, local_effect = 0.0;
+    for (const auto &[freq, by_q_ref] : wc_ref)
+    {
+        for (std::size_t iq = 0; iq != pbc_ref.klist.size(); ++iq)
+        {
+            const auto &t_ref = by_q_ref.at(pbc_ref.klist[iq]);
+            const auto &t_shift = wc_shift.at(freq).at(pbc_shift.klist[iq]);
+            const auto &t_nohw = wc_nohw.at(freq).at(pbc_shift.klist[iq]);
+            for (std::size_t idx = 0; idx != t_ref.size(); ++idx)
+            {
+                local_err = std::max(local_err, std::abs(t_ref.ptr()[idx] - t_shift.ptr()[idx]));
+                if (iq == 0)
+                    local_effect =
+                        std::max(local_effect, std::abs(t_shift.ptr()[idx] - t_nohw.ptr()[idx]));
+            }
+        }
+        for (const auto &r : pbc_ref.Rlist)
+        {
+            const auto &r_ref = wr_ref.at(freq).at(r);
+            const auto &r_shift = wr_shift.at(freq).at(r);
+            for (std::size_t idx = 0; idx != r_ref.size(); ++idx)
+                local_err = std::max(local_err, std::abs(r_ref.ptr()[idx] - r_shift.ptr()[idx]));
+        }
+    }
+    double max_err = 0.0, max_effect = 0.0;
+    MPI_Allreduce(&local_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(&local_effect, &max_effect, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    assert(max_effect > 1e-3);
+    assert(max_err < 1e-12);
 }
 
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
@@ -2210,6 +2376,7 @@ int main(int argc, char *argv[])
         }
 #endif
         test_gamma_wc_retained_identity(blacs_h);
+        test_wc_shifted_gamma_representative_option53(blacs_h);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (argc > 1 && std::string(argv[1]) == "--headwing-gpu")
         {

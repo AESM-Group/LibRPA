@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../../src/utils/gw_options.h"
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/mpi/collective_stage.h"
@@ -259,8 +260,8 @@ void driver::task_qsgw()
     read_Vq_row(driver_params.input_dir, driver_params.prefix_coul_cut, opts.vq_threshold,
                 local_atpair, true, driver_params.version_coul_reader,
                 get_bool(opts.use_shrink_abfs));
-    const bool update_head = get_bool(opts.replace_w_head) &&
-                             (opts.option_dielect_func == 3 || opts.option_dielect_func == 4);
+    const bool update_head = librpa_int::gw_optics(opts).head;
+    // This read supplies the reference velocity. Build the wing in the live frame.
     if (update_head && driver_params.qsgw_headwing_velocity != "current_hr")
         read_headwing_input(driver_params.input_dir, false);
 
