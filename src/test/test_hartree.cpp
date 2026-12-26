@@ -1,14 +1,23 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "../../include/librpa.h"
 #include "../api/hartree_input.h"
 #include "../core/hartree.h"
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
+#include "../utils/constants.h"
 
 using namespace librpa_int;
 
@@ -352,6 +361,264 @@ void check_even_mesh(const MpiCommHandler& comm)
     }
 }
 
+void check_qsgw_hartree_output_sink(const MpiCommHandler& comm)
+{
+    auto make_handler = [&]()
+    {
+        std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> h(
+            librpa_create_handler(comm.comm), librpa_destroy_handler);
+        librpa_set_scf_dimension(h.get(), 2, 2, 2, 2, 1);
+        const double wg[8] = {1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0};
+        const double ekb[8] = {-0.6, 0.4, -0.5, 0.5, -0.7, 0.3, -0.55, 0.45};
+        librpa_set_wg_ekb_efermi(h.get(), 2, 2, 2, wg, ekb, 0.0);
+        for (int spin = 0; spin < 2; ++spin)
+            for (int k = 0; k < 2; ++k)
+            {
+                const double theta = 0.25 + 0.17 * spin + 0.11 * k;
+                const double c = std::cos(theta), s = std::sin(theta);
+                const double wfc_ri[8] = {c, 0.0, s, 0.0, -s, 0.0, c, 0.0};
+                librpa_set_wfc_packed(h.get(), spin, k, 2, 2, wfc_ri);
+            }
+        const std::size_t nbs[1] = {2};
+        librpa_set_ao_basis_wfc(h.get(), 1, nbs);
+        librpa_set_ao_basis_aux(h.get(), 1, nbs);
+        librpa_set_basis_convention(h.get(), -1, 0, LIBRPA_ANGULAR_ORDER_NATURAL,
+                                    LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M);
+        const double L = 4.0;
+        const double G = two_pi / L;
+        const double lat[9] = {L, 0, 0, 0, L, 0, 0, 0, L};
+        const double rec[9] = {G, 0, 0, 0, G, 0, 0, 0, G};
+        librpa_set_latvec_and_G(h.get(), lat, rec);
+        const int types[1] = {0};
+        const double pos[3] = {0.0, 0.0, 0.0};
+        librpa_set_atoms(h.get(), 1, types, pos);
+        const double kvecs[6] = {0.0, 0.0, 0.0, 0.5 * G, 0.0, 0.0};
+        const double kweights[2] = {0.5, 0.5};
+        librpa_set_kgrids_kvec(h.get(), 2, 1, 1, 2, kvecs, kweights);
+        if (comm.is_root())
+        {
+            const int r0[3] = {0, 0, 0};
+            const double cs[8] = {0.8, 0.15, 0.2, 0.5, 0.2, 0.5, 0.3, 0.7};
+            librpa_set_lri_coeff(h.get(), LIBRPA_ROUTING_LIBRI, 0, 0, 2, 2, 2, r0, cs, 0);
+            const double v_re[4] = {2.5, 0.3, 0.3, 1.8};
+            const double v_im[4] = {0.0, 0.0, 0.0, 0.0};
+            for (int ik = 0; ik < 2; ++ik)
+            {
+                librpa_set_aux_bare_coulomb_k_atom_pair(h.get(), ik, 0, 0, 2, 2, v_re, v_im, 0.0);
+                librpa_set_aux_cut_coulomb_k_atom_pair(h.get(), ik, 0, 0, 2, 2, v_re, v_im, 0.0);
+            }
+        }
+        return h;
+    };
+
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.nfreq = 6;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.replace_w_head = LIBRPA_SWITCH_OFF;
+
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.min_iterations = 1;
+    controls.max_iterations = 1;
+    controls.export_hamiltonian = 0;
+    controls.output_qp = 0;
+    controls.update_hartree = 1;
+    controls.checkpoint_file = "none";
+
+    // Off-diagonal Vxc rotates the KS states on iteration 1, generating a nonzero Delta V_H.
+    const std::array<std::array<double, 8>, 4> vxc_data{{
+        {-0.30, 0.0, 0.25, 0.08, 0.25, -0.08, -0.10, 0.0},
+        {-0.28, 0.0, 0.22, -0.06, 0.22, 0.06, -0.12, 0.0},
+        {-0.35, 0.0, 0.31, 0.09, 0.31, -0.09, -0.08, 0.0},
+        {-0.32, 0.0, 0.27, -0.05, 0.27, 0.05, -0.09, 0.0},
+    }};
+    const double metric_ri[8] = {2.5, 0.0, 0.3, 0.0, 0.3, 0.0, 1.8, 0.0};
+    const double cs[8] = {0.8, 0.15, 0.2, 0.5, 0.2, 0.5, 0.3, 0.7};
+    LibrpaQsgwMatrix vxc_views[4];
+    for (int s = 0; s < 2; ++s)
+        for (int k = 0; k < 2; ++k)
+            vxc_views[2 * s + k] = {s, k, 2, 1, vxc_data[2 * s + k].data()};
+    LibrpaQsgwLriBlock lri_block{0, 0, {0, 0, 0}, 2, 2, 2, cs};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 4;
+    input.vxc = vxc_views;
+    input.vxc_in_ao_basis = 0;
+    input.hartree_n_aux = 2;
+    input.hartree_coulomb_q0_ri = metric_ri;
+    input.n_hartree_lri_blocks = 1;
+    input.hartree_lri_blocks = &lri_block;
+
+    // 1. Verify header, per-(spin,k) append boundaries, order, spin metadata, and diagnostics.
+    struct RecordedEvent
+    {
+        int iteration, spin, append;
+        std::string text;
+    };
+    std::vector<RecordedEvent> events;
+    {
+        auto h = make_handler();
+        std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+            librpa_create_qsgw_task(h.get(), &opts, &controls), librpa_delete_qsgw_task);
+        librpa_prepare_qsgw_task(task.get());
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+        librpa_set_qsgw_output_sink(
+            task.get(),
+            [](const LibrpaQsgwOutput* ev, void* ctx) -> int
+            {
+                if (ev->kind == LIBRPA_QSGW_HARTREE)
+                    static_cast<std::vector<RecordedEvent>*>(ctx)->push_back(
+                        {ev->iteration, ev->spin, ev->append, std::string(ev->text, ev->text_size)});
+                return 0;
+            },
+            &events);
+        librpa_run_qsgw_task(task.get());
+    }
+    if (comm.is_root())
+    {
+        // 1 header + 2 phases (entering state 0, updated state 1) x 2 spins x 2 k points = 9 events.
+        require(events.size() == 9, "Expected header plus one Hartree callback per (spin, k) block");
+        require(events[0].append == 0 && events[0].spin == 0 &&
+                    events[0].text.rfind("state_index,phase,channel,spin,kpoint,", 0) == 0,
+                "First Hartree callback must be the CSV header");
+        bool saw_nonzero_updated = false;
+        const std::array<std::pair<int, std::string>, 2> phases{{{0, "entering"}, {1, "updated"}}};
+        std::size_t idx = 1;
+        for (const auto& [expected_state, expected_phase] : phases)
+            for (int expected_spin = 0; expected_spin < 2; ++expected_spin)
+                for (int expected_k = 0; expected_k < 2; ++expected_k, ++idx)
+                {
+                    const auto& ev = events[idx];
+                    require(ev.append == 1, "Hartree k-block event must append");
+                    require(ev.iteration == expected_state, "Hartree event iteration mismatch");
+                    require(ev.spin == expected_spin,
+                            "Hartree callback event.spin must match zero-based spin channel");
+                    std::istringstream ss(ev.text);
+                    std::string line;
+                    int rows = 0;
+                    double rec_am = 0.0, rec_af2 = 0.0, rec_km = 0.0, rec_kf2 = 0.0, rec_kd = 0.0;
+                    double rep_am = -1, rep_af = -1, rep_km = -1, rep_kf = -1, rep_kd = -1;
+                    while (std::getline(ss, line))
+                    {
+                        if (line.empty()) continue;
+                        ++rows;
+                        std::vector<std::string> cols;
+                        std::istringstream ls(line);
+                        std::string cell;
+                        while (std::getline(ls, cell, ',')) cols.push_back(cell);
+                        require(cols.size() == 24, "Hartree CSV row must have 24 fields");
+                        require(std::stoi(cols[0]) == expected_state && cols[1] == expected_phase &&
+                                    cols[2] == "grid",
+                                "Hartree CSV state/phase/channel mismatch");
+                        require(std::stoi(cols[3]) == ev.spin + 1,
+                                "Hartree CSV spin disagrees with callback event.spin + 1");
+                        require(std::stoi(cols[4]) == expected_k + 1, "Hartree CSV k-point order mismatch");
+                        const int i = std::stoi(cols[6]), j = std::stoi(cols[7]);
+                        const double re = std::stod(cols[8]), im = std::stod(cols[9]);
+                        const double re_ev = std::stod(cols[10]), im_ev = std::stod(cols[11]);
+                        require(std::abs(re_ev - re * HA2EV) < 1e-12 &&
+                                    std::abs(im_ev - im * HA2EV) < 1e-12,
+                                "Hartree CSV entry eV conversion mismatch");
+                        const double mag = std::hypot(re, im);
+                        if (cols[5] == "ao")
+                        {
+                            rec_am = std::max(rec_am, mag);
+                            rec_af2 += mag * mag;
+                        }
+                        else if (cols[5] == "ks")
+                        {
+                            rec_km = std::max(rec_km, mag);
+                            rec_kf2 += mag * mag;
+                            if (i == j) rec_kd = std::max(rec_kd, mag);
+                        }
+                        const double am = std::stod(cols[12]), af = std::stod(cols[13]);
+                        const double km = std::stod(cols[14]), kf = std::stod(cols[15]);
+                        const double kd = std::stod(cols[16]);
+                        require(std::abs(std::stod(cols[17]) - am * HA2EV) < 1e-12 &&
+                                    std::abs(std::stod(cols[18]) - af * HA2EV) < 1e-12 &&
+                                    std::abs(std::stod(cols[19]) - km * HA2EV) < 1e-12 &&
+                                    std::abs(std::stod(cols[20]) - kf * HA2EV) < 1e-12 &&
+                                    std::abs(std::stod(cols[21]) - kd * HA2EV) < 1e-12,
+                                "Hartree CSV diagnostic eV conversion mismatch");
+                        if (rep_am < 0)
+                        {
+                            rep_am = am;
+                            rep_af = af;
+                            rep_km = km;
+                            rep_kf = kf;
+                            rep_kd = kd;
+                        }
+                        else
+                        {
+                            require(am == rep_am && af == rep_af && km == rep_km && kf == rep_kf &&
+                                        kd == rep_kd,
+                                    "Hartree CSV diagnostics changed within one k block");
+                        }
+                    }
+                    // 1 summary + 4 ao + 4 ks = 9 rows for a 2x2 grid block.
+                    require(rows == 9, "Unexpected row count in single Hartree k block");
+                    require(std::abs(rec_am - rep_am) < 1e-12 &&
+                                std::abs(std::sqrt(rec_af2) - rep_af) < 1e-12 &&
+                                std::abs(rec_km - rep_km) < 1e-12 &&
+                                std::abs(std::sqrt(rec_kf2) - rep_kf) < 1e-12 &&
+                                std::abs(rec_kd - rep_kd) < 1e-12,
+                            "Hartree CSV cached diagnostics do not match matrix entries");
+                    if (expected_state == 1 && rec_am > 1e-5) saw_nonzero_updated = true;
+                }
+        require(saw_nonzero_updated, "Updated Hartree block should be nonzero in sink test");
+    }
+
+    // 2. Verify a delayed close failure on a small append stops subsequent appends
+    //    and propagates collectively to every rank.
+    struct FailingSink
+    {
+        int hartree_appends = 0;
+        bool use_dev_full = false;
+    } failing{0, std::filesystem::exists("/dev/full")};
+    int local_caught = 0;
+    try
+    {
+        auto h = make_handler();
+        std::unique_ptr<LibrpaQsgwTask, decltype(&librpa_delete_qsgw_task)> task(
+            librpa_create_qsgw_task(h.get(), &opts, &controls), librpa_delete_qsgw_task);
+        librpa_prepare_qsgw_task(task.get());
+        librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+        librpa_set_qsgw_output_sink(
+            task.get(),
+            [](const LibrpaQsgwOutput* ev, void* ctx) -> int
+            {
+                auto& state = *static_cast<FailingSink*>(ctx);
+                if (ev->kind == LIBRPA_QSGW_HARTREE && ev->append)
+                {
+                    ++state.hartree_appends;
+                    if (state.use_dev_full)
+                    {
+                        std::ofstream file("/dev/full", std::ios::app);
+                        if (!file) return 1;
+                        file.write(ev->text, ev->text_size);
+                        file.close();
+                        return file ? 0 : 1;
+                    }
+                    return 1;
+                }
+                return 0;
+            },
+            &failing);
+        librpa_run_qsgw_task(task.get());
+    }
+    catch (const std::exception&)
+    {
+        local_caught = 1;
+    }
+    int all_caught = 0;
+    MPI_Allreduce(&local_caught, &all_caught, 1, MPI_INT, MPI_MIN, comm.comm);
+    require(all_caught == 1, "Failed Hartree append did not propagate to every MPI rank");
+    if (comm.is_root())
+        require(failing.hartree_appends == 1,
+                "Subsequent Hartree appends were not stopped after close failure");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -365,6 +632,7 @@ int main(int argc, char** argv)
     {
         const auto& comm = global::mpi_comm_global_h;
         check_even_mesh(comm);
+        check_qsgw_hartree_output_sink(comm);
         double error = 0.0;
         for (double shift : {0.0, 1.0 / 6.0})
         {
