@@ -33,6 +33,7 @@ struct CheckpointContext
     const Cs_LRI* hartree_cs_raw = nullptr;
     int hartree_bvk_remap = 0;
     const AtomPairBvKRemap<atom_t>* hartree_remap = nullptr;
+    bool hartree_inner = false;
 };
 
 IterationSummary read_qsgw_checkpoint(const std::string&, const CheckpointContext&, MeanField&,
