@@ -17,7 +17,7 @@ a build. The scheduler calls the following reusable workflows.
 
 | Workflow | What it checks |
 | :------- | :------------- |
-| `risk-tier.yml` | Compares the tier in the pull request description with the minimum tier for the changes. |
+| `risk-tier.yml` | Compares the tier in the pull request description with the minimum tier for the changes and warns when the added production code exceeds the size limits. |
 | `checks.yml` | Checks the runtime option definitions and the Fortran stub module, then runs the Python tests. |
 | `ci-oneapi.yml` | Builds LibRPA with and without LibRI and runs unit tests, driver regressions and verification scripts. |
 | `ci-gpu.yml` | Builds and installs LibRPA with CUDA and HIP and links a program against each installation. |

@@ -465,6 +465,18 @@ ctest --test-dir build_fortran -R '^test_f03_binding' --output-on-failure
    [driver guide](../user_guide/driver_usage.md). Run a small case through
    `librpa.in` and [test the computed result](#regression-tests-and-verification-scripts).
 
+### Adding cached data
+
+1. Identify the inputs on which the cached data depend and the operations
+   that can change them.
+2. When an input changes, invalidate the cached data and any results derived
+   from them. For compute objects owned by a `Dataset`, see
+   `Dataset::invalidate_compute_objects()` in `src/api/dataset.cpp`.
+3. Test the invalidation by first computing a result to populate the cache.
+   Change an input that affects the result and repeat the calculation on the
+   same handler. Compare the result with that from a fresh handler initialized
+   with the updated inputs.
+
 ### Adding a dependency
 
 Explain why the existing LibRPA utilities and dependencies are

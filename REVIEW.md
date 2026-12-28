@@ -116,8 +116,11 @@ an error in a calculation only if the calculation can produce those conditions.
 ### Scope
 
 - Do not comment on formatting handled by `clang-format`.
-- Exclude the contents of `regression_tests/testcases/` and `thirdparty/`
-  from the review.
+- Review changes to dependency manifests, build scripts and local patches
+  under `thirdparty/`. Exclude downloaded upstream sources.
+- Exclude `regression_tests/testcases/` except for inputs changed by the
+  pull request. Check which cases and verification scripts use a changed
+  input.
 
 ### Review rounds
 

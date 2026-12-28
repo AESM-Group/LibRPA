@@ -12,11 +12,10 @@ serious failure is a plausible but incorrect result.
   files or hunks relevant to the task.
 - Keep [library code](docs/develop/develop_tips.md#library-and-driver)
   independent of the driver and host-specific conventions.
-- When adding cached data, identify which inputs invalidate it. After
-  changing those inputs, check that the same handler gives the same
-  result as a fresh handler with the new inputs.
 - Follow the relevant checklist in
   [Common development tasks](docs/develop/develop_tips.md#common-development-tasks).
+- When adding cached data,
+  [check cache invalidation](docs/develop/develop_tips.md#adding-cached-data).
 - After changing `binding/fortran/librpa_f03.f90`,
   [regenerate the stub and test the binding](docs/develop/develop_tips.md#updating-the-fortran-binding).
 
@@ -35,7 +34,7 @@ Run these commands from the repository root, using a fresh build directory
 if `build` already contains another configuration.
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON
+cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLIBRPA_USE_LIBRI=ON -DLIBRPA_ENABLE_TEST=ON -DENABLE_GREENX_CTEST=OFF
 cmake --build build -j 8
 ctest --test-dir build --output-on-failure
 ```
@@ -47,9 +46,9 @@ ctest --test-dir build --output-on-failure
 
 ## Numerical evidence
 
-- Give each bug fix a test that fails without it. Choose a
-  [regression test or verification script](docs/develop/develop_tips.md#regression-tests-and-verification-scripts)
-  according to where the expected result comes from.
+- Give each bug fix a test that fails without it. Choose a test that
+  exercises the affected code. For driver calculations, see
+  [Regression tests and verification scripts](docs/develop/develop_tips.md#regression-tests-and-verification-scripts).
 - For refactors, keep existing reference values and quantify any differences
   from reordering floating-point operations. For method changes, give
   [independent evidence](docs/develop/develop_tips.md#numerical-evidence).
