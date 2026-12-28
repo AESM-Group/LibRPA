@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
 ### Breaking changes
 
 - QSGW now iterates the Hartree potential to self-consistency at fixed
@@ -796,7 +798,8 @@ Initial tagged snapshot.
 - Corrected early Green-function, response, spin, and distributed RPA-energy
   calculations.
 
-[Unreleased]: https://github.com/AESM-Group/LibRPA/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/AESM-Group/LibRPA/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/AESM-Group/LibRPA/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/AESM-Group/LibRPA/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/AESM-Group/LibRPA/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/AESM-Group/LibRPA/compare/v0.6.0...v0.7.0
