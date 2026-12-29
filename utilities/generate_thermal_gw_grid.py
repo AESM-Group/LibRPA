@@ -5,7 +5,8 @@ B maps Wc(i*nu_m) to Wc(tau_j); F maps Sigma_c(tau_j) to Sigma_c(i*omega_n).
 Both use IR reconstruction, not quadrature over the sparse frequency labels.
 The common positive-time grid is chosen for the wider fermionic Sigma support.
 No conjugate completion, real projection, RPA half weight, or bare exchange is
-included. LibRPA stores G_lib = -G_standard, so Sigma_c(tau) = G_lib(tau)*Wc(tau).
+included. With LibRPA's Green function, form Sigma_c(tau) = -G(tau)*Wc(tau)
+before applying F.
 
 File layout (row-major complex arrays are real/imaginary pairs):
   LIBRPA_THERMAL_GW_V1
@@ -34,6 +35,8 @@ def build_grid(beta, g_wmax, w_wmax, sigma_wmax, tolerance):
     summed_wmax = g_wmax + w_wmax
     # Match the C++ metadata check at decimal equality (e.g. 0.1+0.2 vs 0.3).
     support_lower_limit = summed_wmax * (1 - 64 * np.finfo(float).eps)
+    if not np.isfinite(1.0 / beta):
+        raise ValueError("require finite 1/beta")
     if (not np.isfinite(summed_wmax) or sigma_wmax < support_lower_limit
             or not np.isfinite(beta * sigma_wmax)):
         raise ValueError("require sigma_wmax >= g_wmax + w_wmax and finite beta*sigma_wmax")
