@@ -69,6 +69,8 @@ public:
 
     //! K-points where Coulomb matrices are parsed, in Cartesian coordinates
     std::vector<Vector3_Order<double>> klist_coul;
+    //! Original producer k-point table used by Coulomb index setters across IBZ expansion
+    std::vector<Vector3_Order<double>> klist_coul_input;
     //! Scalar weight of each Coulomb k-point
     std::vector<double> weight_q;
     //! Same as weight_q, but indexed directly by the Coulomb k-point
@@ -95,12 +97,14 @@ public:
     void set_irreducible_kgrids_kvec(
         int nk1, int nk2, int nk3,
         const std::vector<double> &kvecs_ibz,
-        const std::vector<std::vector<Vector3_Order<double>>> &full_kstars);
+        const std::vector<std::vector<Vector3_Order<double>>> &full_kstars,
+        const std::vector<Vector3_Order<double>> &explicit_full_klist = {});
     //! Set the mapping from loaded SCF k-points to Coulomb q-points.
     void set_kq_mapping(const std::vector<int> &map_q_ks,
                          const std::vector<int> &isymops_in = {});
 
     // Getting
+    const Vector3_Order<double> &get_coulomb_input_kpoint(int ik) const;
     int get_R_index(const Vector3_Order<int> &R) const;
     int get_k_index_full(const Vector3_Order<double> &k) const;
     int get_k_index_ibz(const Vector3_Order<double> &k) const;

@@ -256,7 +256,7 @@ void Dataset::invalidate_compute_objects()
     is_band_calc_done = false;
 }
 
-void Dataset::initialize_comm_blacs_coul()
+void Dataset::initialize_comm_blacs_coul(const bool use_shrink_basis)
 {
     using std::cout;
     using std::endl;
@@ -277,7 +277,8 @@ void Dataset::initialize_comm_blacs_coul()
     }
 
     global::profiler.start(__FUNCTION__);
-    if (!this->basis_aux.initialized())
+    const auto &target_basis = use_shrink_basis ? this->basis_aux_shrink : this->basis_aux;
+    if (!target_basis.initialized())
     {
         throw LIBRPA_RUNTIME_ERROR("Auxiliary basis must be set first");
     }
@@ -365,7 +366,7 @@ void Dataset::initialize_comm_blacs_coul()
         blacs_coul_intra_q_h.get_pcoord(myid_src, irsrc, icsrc);
         ofs_myid << "Coulomb array descriptor source pid (ir/ic): " << irsrc << " " << icsrc << endl;
         desc_coul_intra_q.reset_handler(blacs_coul_intra_q_h);
-        const int n_aux = this->basis_aux.nb_total;
+        const int n_aux = target_basis.nb_total;
         desc_coul_intra_q.init(n_aux, n_aux, mb, nb, irsrc, icsrc);
     }
 
@@ -392,33 +393,116 @@ void Dataset::initialize_comm_blacs_coul()
     global::profiler.stop(__FUNCTION__);
 }
 
-void Dataset::redistribute_coulomb_blacs2ap()
+void Dataset::redistribute_coulomb_blacs2ap(const bool require_all_bare_q,
+                                            const bool require_all_cut_q,
+                                            const bool use_shrink_basis)
 {
     using std::endl;
     using global::ofs_myid;
     using global::profiler;
 
-    // Already redistributed, or blacs data has been parsed
-    if (coul_blacs2ap_redistributed_) return;
-    initialize_comm_blacs_coul();
+    const auto check_full_q = [this](const std::size_t count, const char *label) {
+        if (count != 0 && count != this->pbc.klist_coul.size())
+            throw LIBRPA_RUNTIME_ERROR(
+                std::string(label) + " 2D Coulomb block input has " + std::to_string(count) +
+                " q-points, expected " + std::to_string(this->pbc.klist_coul.size()));
+    };
+
+    const int local_pending_bare = vq_block_loc.empty() ? 0 : 1;
+    const int local_pending_cut = vq_cut_block_loc.empty() ? 0 : 1;
+    int any_pending_bare = 0, any_pending_cut = 0;
+    comm_h.allreduce(&local_pending_bare, &any_pending_bare, 1, MPI_MAX);
+    comm_h.allreduce(&local_pending_cut, &any_pending_cut, 1, MPI_MAX);
+
+    if (!any_pending_bare && !any_pending_cut)
+    {
+        if (coul_blacs2ap_redistributed_)
+        {
+            if (require_all_bare_q) check_full_q(redistributed_vq_q_count_, "Bare");
+            if (require_all_cut_q) check_full_q(redistributed_vq_cut_q_count_, "Cut");
+        }
+        return;
+    }
+
+    auto count_pending_q = [&](const std::map<Vector3_Order<double>, Matz> &block_loc,
+                               const char *label) -> std::size_t
+    {
+        const std::size_t n_coul = this->pbc.klist_coul.size();
+        std::vector<int> present(n_coul, 0);
+        int invalid_q = 0;
+        for (const auto &[q, _] : block_loc)
+        {
+            const int idx = this->pbc.get_k_index_ibz(q);
+            if (idx < 0 || static_cast<std::size_t>(idx) >= n_coul)
+                invalid_q = 1;
+            else
+                present[static_cast<std::size_t>(idx)] = 1;
+        }
+        int any_invalid_q = 0;
+        comm_h.allreduce(&invalid_q, &any_invalid_q, 1, MPI_MAX);
+        if (any_invalid_q)
+            throw LIBRPA_RUNTIME_ERROR(
+                std::string(label) +
+                " 2D Coulomb block input contains a non-representative q-point");
+        if (n_coul > 0)
+            comm_h.allreduce(MPI_IN_PLACE, present.data(), static_cast<int>(n_coul), MPI_MAX);
+        return static_cast<std::size_t>(std::count(present.begin(), present.end(), 1));
+    };
+
+    // Validate required q-point coverage before initializing communicators or
+    // consuming source maps so a rejected call leaves pending input intact for retry.
+    const std::size_t next_bare_q_count =
+        any_pending_bare ? count_pending_q(vq_block_loc, "Bare") : redistributed_vq_q_count_;
+    const std::size_t next_cut_q_count =
+        any_pending_cut ? count_pending_q(vq_cut_block_loc, "Cut") : redistributed_vq_cut_q_count_;
+    if (require_all_bare_q) check_full_q(next_bare_q_count, "Bare");
+    if (require_all_cut_q) check_full_q(next_cut_q_count, "Cut");
+
+    const auto &target_basis = use_shrink_basis ? this->basis_aux_shrink : this->basis_aux;
+    auto &target_desc = use_shrink_basis ? this->desc_abf_shrink : this->desc_abf;
+    if (!target_basis.initialized())
+        throw LIBRPA_RUNTIME_ERROR("Selected auxiliary basis must be set before block redistribution");
+
+    // If previous blocks were already redistributed, refresh BLACS communicators
+    // for the newly arrived block input while preserving current local bounds and
+    // untouched family counts.
+    if (comm_blacs_coul_initialized_)
+    {
+        const int saved_lbrow = vq_lbrow, saved_ubrow = vq_ubrow;
+        const int saved_lbcol = vq_lbcol, saved_ubcol = vq_ubcol;
+        const std::size_t saved_bare = redistributed_vq_q_count_;
+        const std::size_t saved_cut = redistributed_vq_cut_q_count_;
+        finalize_comm_blacs_coul();
+        vq_lbrow = saved_lbrow;
+        vq_ubrow = saved_ubrow;
+        vq_lbcol = saved_lbcol;
+        vq_ubcol = saved_ubcol;
+        redistributed_vq_q_count_ = saved_bare;
+        redistributed_vq_cut_q_count_ = saved_cut;
+    }
+
+    initialize_comm_blacs_coul(use_shrink_basis);
     profiler.start(__FUNCTION__);
-    // Step 1: redistribute to global blacs_h if
-    // - some process does not have block data
-    // - there are more than one comm_coul_inter_q_h, meaning Nabs x Nabs matrix is distributed only on a subset of all processes
-    // - the shape and layout of blacs_coul_intra_q_h is different from blacs_h
-    // - the descriptor is different from the global one
-    // Otherwise, blacs_coul_intra_q_h is equivalent to blacs_h, no need to redistribute
-    const int same_shape_blacs = blacs_h.nprows == blacs_coul_intra_q_h.nprows &&
+    const int n_aux = target_basis.nb_total;
+    if (n_aux > 0 && (!target_desc.is_initialized() || target_desc.m() != n_aux ||
+                      target_desc.n() != n_aux))
+    {
+        target_desc.reset_handler(blacs_h);
+        target_desc.init_1b1p(n_aux, n_aux, 0, 0);
+    }
+    const int same_shape_blacs = comm_coul_intra_q_h.is_initialized() &&
+                                 blacs_h.nprows == blacs_coul_intra_q_h.nprows &&
                                  blacs_h.npcols == blacs_coul_intra_q_h.npcols &&
                                  blacs_h.layout == blacs_coul_intra_q_h.layout;
     int same_shape_blacs_all;
     comm_h.allreduce(&same_shape_blacs, &same_shape_blacs_all, 1, MPI_MIN);
-    const int same_desc = desc_abf.m() == desc_coul_intra_q.m() &&
-                          desc_abf.n() == desc_coul_intra_q.n() &&
-                          desc_abf.mb() == desc_coul_intra_q.mb() &&
-                          desc_abf.nb() == desc_coul_intra_q.nb() &&
-                          desc_abf.irsrc() == desc_coul_intra_q.irsrc() &&
-                          desc_abf.icsrc() == desc_coul_intra_q.icsrc();
+    const int same_desc = comm_coul_intra_q_h.is_initialized() &&
+                          target_desc.m() == desc_coul_intra_q.m() &&
+                          target_desc.n() == desc_coul_intra_q.n() &&
+                          target_desc.mb() == desc_coul_intra_q.mb() &&
+                          target_desc.nb() == desc_coul_intra_q.nb() &&
+                          target_desc.irsrc() == desc_coul_intra_q.irsrc() &&
+                          target_desc.icsrc() == desc_coul_intra_q.icsrc();
     int same_desc_all;
     comm_h.allreduce(&same_desc, &same_desc_all, 1, MPI_MIN);
 
@@ -433,20 +517,23 @@ void Dataset::redistribute_coulomb_blacs2ap()
         return;
     }
 
-    const int n_aux = basis_aux.nb_total;
     // Major for communication with p?gemr2d
     const MAJOR major_comm = MAJOR::COL;
     std::map<Vector3_Order<double>, Matz> vq_redist;
     std::map<Vector3_Order<double>, Matz> vq_cut_redist;
     if (n_comms_q_min == 0 || n_comms_q_max > 1 || !same_shape_blacs_all || !same_desc_all)
     {
-        auto mat_local = init_local_mat<cplxdb>(desc_abf, major_comm);
+        auto mat_local = init_local_mat<cplxdb>(target_desc, major_comm);
+        Matz dummy_dst(1, 1, major_comm);
         for (int i_comm_q = 0; i_comm_q < n_comms_q_max; i_comm_q++)
         {
+            const bool in_inter_q_comm = comm_coul_inter_q_h.comm != MPI_COMM_NULL;
+            const bool is_source_q_group =
+                in_inter_q_comm && comm_coul_inter_q_h.myid == i_comm_q;
             std::vector<int> desc(9, n_aux);
             desc[6] = 0;
             desc[7] = 0;
-            if (comm_coul_inter_q_h.nprocs > 0 && comm_coul_inter_q_h.myid == i_comm_q)
+            if (is_source_q_group)
             {
                 // source, copy the descriptor
                 desc = std::vector<int>(desc_coul_intra_q.desc, desc_coul_intra_q.desc + 9);
@@ -459,13 +546,13 @@ void Dataset::redistribute_coulomb_blacs2ap()
             }
             std::vector<std::pair<std::map<Vector3_Order<double>, Matz>&, std::map<Vector3_Order<double>, Matz>&>>
                 vq_src_dist_pair{ { vq_block_loc, vq_redist}, {vq_cut_block_loc, vq_cut_redist} };
-            for (auto [vq_src, vq_dst]: vq_src_dist_pair)
+            for (auto &[vq_src, vq_dst]: vq_src_dist_pair)
             {
                 // Get the number and coordinates of q-points for this communicator
-                int nq_this = vq_src.size();
-                comm_coul_inter_q_h.bcast(&nq_this, 1, i_comm_q);
+                int nq_this = is_source_q_group ? static_cast<int>(vq_src.size()) : 0;
+                if (in_inter_q_comm) comm_coul_inter_q_h.bcast(&nq_this, 1, i_comm_q);
                 // Let processes out of comm_coul know what are going to be processed
-                int pid_comm_coul_root_in_global = 0;
+                int pid_comm_coul_root_in_global = -1;
                 if (comm_coul_h.is_initialized() && comm_coul_h.myid == 0)
                     pid_comm_coul_root_in_global = comm_h.myid;
                 comm_h.allreduce(MPI_IN_PLACE, &pid_comm_coul_root_in_global, 1, MPI_MAX);
@@ -473,11 +560,10 @@ void Dataset::redistribute_coulomb_blacs2ap()
                 if (nq_this < 1) continue;
                 ofs_myid << "vq_src nq_this for i_inter_q " << i_comm_q << " = " << nq_this << endl; 
                 ofs_myid << "Array desc for source         : " << desc << endl;
-                ofs_myid << "Array desc for dest (desc_abf): " << desc_abf.info_desc() << endl;
+                ofs_myid << "Array desc for dest (target)  : " << target_desc.info_desc() << endl;
                 std::vector<double> qs(nq_this * 3);
                 std::map<int, Matz> mat_q;
-                Matz mat_comm(0, 0, major_comm);
-                if (i_comm_q == comm_coul_inter_q_h.myid)
+                if (is_source_q_group)
                 {
                     int iq = 0;
                     for (const auto &[q, mat]: vq_src)
@@ -488,47 +574,58 @@ void Dataset::redistribute_coulomb_blacs2ap()
                         mat_q[iq] = mat;
                         iq++;
                     }
+                    vq_src.clear();
                 }
                 else
                 {
-                    // Dummy matrix
+                    // Dummy matrix with non-null buffer for p?gemr2d
                     for (int iq = 0; iq < nq_this; iq++)
-                        mat_q[iq] = Matz(0, 0, major_comm);
+                        mat_q[iq] = Matz(1, 1, major_comm);
                 }
-                comm_coul_inter_q_h.bcast(qs.data(), nq_this * 3, i_comm_q);
+                if (in_inter_q_comm) comm_coul_inter_q_h.bcast(qs.data(), nq_this * 3, i_comm_q);
                 if (n_comms_q_min == 0) comm_h.bcast(qs.data(), nq_this * 3, pid_comm_coul_root_in_global);
                 ofs_myid << "broadcasting coulomb matrices on q-points: " << qs << endl; 
                 for (int iq = 0; iq < nq_this; iq++)
                 {
                     const auto &mat_lo_src = mat_q.at(iq);
-                    ScalapackConnector::pgemr2d(n_aux, n_aux, mat_lo_src.ptr(), 1, 1, desc.data(),
-                                                mat_local.ptr(), 1, 1, desc_abf.desc,
+                    const cplxdb *src_ptr =
+                        mat_lo_src.size() > 0 ? mat_lo_src.ptr() : dummy_dst.ptr();
+                    cplxdb *dst_ptr = mat_local.size() > 0 ? mat_local.ptr() : dummy_dst.ptr();
+                    ScalapackConnector::pgemr2d(n_aux, n_aux, src_ptr, 1, 1, desc.data(),
+                                                dst_ptr, 1, 1, target_desc.desc,
                                                 blacs_h.ictxt);
                     Vector3_Order<double> q{qs[iq*3], qs[iq*3+1], qs[iq*3+2]};
                     vq_dst[q] = mat_local.copy();
                     mat_q.erase(iq);
                 }
             }
-            // Do the same for cut Coulomb
-            // int nq_cut = vq_cut_block_loc.size();
         }
     }
     else
     {
         vq_redist = std::move(vq_block_loc);
         vq_cut_redist = std::move(vq_cut_block_loc);
+        vq_block_loc.clear();
+        vq_cut_block_loc.clear();
     }
-    // Till now, every process has Coulomb matrices at all q-points, but only one BLACS block
-    // Consistency check
+    // Till now, every process has Coulomb matrices at all supplied q-points, but only one BLACS block
     ofs_myid << "vq_redist size after pzgemr2d    : " << vq_redist.size() << endl;
     ofs_myid << "vq_cut_redist size after pzgemr2d: " << vq_cut_redist.size() << endl;
-    assert(vq_redist.size() == 0 || vq_redist.size() == this->pbc.klist_coul.size());
-    assert(vq_cut_redist.size() == 0 || vq_cut_redist.size() == this->pbc.klist_coul.size());
+    if (any_pending_bare)
+    {
+        vq.clear();
+        redistributed_vq_q_count_ = vq_redist.size();
+    }
+    if (any_pending_cut)
+    {
+        vq_cut.clear();
+        redistributed_vq_cut_q_count_ = vq_cut_redist.size();
+    }
 
     // Step 2: redistribute BLACS 2D layout to atom-pair layout, and copy from column-major Matz to ComplexMatrix
     IndexScheduler sched;
     ofs_myid << "atpairs_unique_all:" << this->atpairs_unique_all << endl;
-    sched.init(this->atpairs_unique_all, this->basis_aux, this->basis_aux, desc_abf, false);
+    sched.init(this->atpairs_unique_all, target_basis, target_basis, target_desc, false);
     std::vector<std::pair<std::map<Vector3_Order<double>, Matz> &, atpair_k_cplx_mat_t &>>
         vq_src_dst_pair{{vq_redist, vq}, {vq_cut_redist, vq_cut}};
     // both bare and cut coulomb
@@ -538,14 +635,14 @@ void Dataset::redistribute_coulomb_blacs2ap()
         {
             const auto &q = it_q->first;
             const auto &mat_loc = it_q->second;
-            auto IJmap = get_ap_map_from_blacs_dist_scheduler(mat_loc, sched, basis_aux, basis_aux, desc_abf);
+            auto IJmap = get_ap_map_from_blacs_dist_scheduler(mat_loc, sched, target_basis, target_basis, target_desc);
             for (auto it_ap = IJmap.begin(); it_ap != IJmap.end();)
             {
                 const auto IJ = it_ap->first;
                 const auto I = IJ.first;
-                const auto n_I = basis_aux[I];
+                const auto n_I = target_basis[I];
                 const auto J = IJ.second;
-                const auto n_J = basis_aux[J];
+                const auto n_J = target_basis[J];
                 auto &cmat_new = vq_dst[I][J][q];
                 cmat_new = std::make_shared<ComplexMatrix>(n_I, n_J);
                 const size_t n = n_I * n_J;
@@ -677,6 +774,10 @@ void Dataset::finalize_comm_blacs_coul()
     comm_coul_intra_q_h.free_comm();
     comm_coul_h.free_comm();
     comm_blacs_coul_initialized_ = false;
+    coul_blacs2ap_redistributed_ = false;
+    redistributed_vq_q_count_ = 0;
+    redistributed_vq_cut_q_count_ = 0;
+    vq_lbrow = vq_ubrow = vq_lbcol = vq_ubcol = -1;
     global::profiler.stop(__FUNCTION__);
 }
 

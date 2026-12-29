@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 #include "../core/hartree.h"
@@ -12,6 +13,7 @@ void librpa_compute_hartree_ao(LibrpaHandler* handler, const LibrpaOptions* opti
                                double* values_re, double* values_im)
 {
     auto dataset = librpa_int::api::get_dataset_instance(handler);
+    constexpr auto max_mpi_count = static_cast<std::size_t>(std::numeric_limits<int>::max());
     librpa_int::collective_all_stage(
         dataset->comm_h, "Hartree API input",
         [&]()
@@ -20,9 +22,16 @@ void librpa_compute_hartree_ao(LibrpaHandler* handler, const LibrpaOptions* opti
                 (n_kpoints && (!kpoints || !values_re || !values_im)) || n_aos <= 0 ||
                 n_aos != static_cast<int>(dataset->basis_wfc.nb_total))
                 throw std::invalid_argument("Invalid Hartree AO output dimensions or buffers");
-            if (options->use_2d_dielectric == LIBRPA_SWITCH_ON)
+            if (static_cast<std::size_t>(n_aos) > max_mpi_count / static_cast<std::size_t>(n_aos))
                 throw std::invalid_argument(
-                    "Periodic Hartree currently requires a bare three-dimensional Coulomb metric");
+                    "Hartree AO density dimensions are empty or exceed dense MPI limits");
+            const bool shrink_check = options->use_shrink_abfs == LIBRPA_SWITCH_ON;
+            const auto& aux_basis = shrink_check ? dataset->basis_aux_shrink : dataset->basis_aux;
+            if (aux_basis.n_atoms == 0 || aux_basis.nb_total == 0 ||
+                aux_basis.n_atoms > max_mpi_count / aux_basis.n_atoms ||
+                aux_basis.nb_total > max_mpi_count / aux_basis.nb_total)
+                throw std::invalid_argument(
+                    "Hartree auxiliary basis is empty or exceeds dense MPI limits");
             if (dataset->basis_convention.bloch_ratom != 0)
                 throw std::invalid_argument(
                     "Periodic Hartree requires the native RI translation convention and "

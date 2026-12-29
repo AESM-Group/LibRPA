@@ -483,6 +483,164 @@ void test_malformed_block_fails_collectively(bool gw)
 #endif
 }
 
+void test_vq_to_full_vr_c4_pshell_qsgw_expanded_matches_full_bz()
+{
+    // 2x2x1 square slab (latvec = diag(4, 4, 12)) with C4 around +z: X=(1/2,0,0) -> Y=(0,1/2,0).
+    // Real auxiliary p shell (l=1, NATURAL order: {p_y, p_z, p_x}) has unequal in-plane diagonal
+    // entries (a, c, b) = (0.6, 1.1, 1.8) at X, which must rotate to (b, c, a) = (1.8, 1.1, 0.6)
+    // at Y even after QSGW expands pbc.klist/pbc.kfrac_list to the full 4-point mesh while keeping
+    // pbc.klist_coul on the 3 IBZ representatives {Gamma, X, M}.
+    AtomicBasis basis_abf(std::vector<std::size_t>{3});
+    basis_abf.set_l_shells({{1}});
+    const std::vector<double> lat_mat{4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 12.0};
+    const double gx = TWO_PI / 4.0, gy = TWO_PI / 4.0;
+
+    PeriodicBoundaryData pbc_full;
+    pbc_full.set_latvec(lat_mat);
+    pbc_full.set_kgrids_kvec(
+        2, 2, 1,
+        {0.0, 0.0, 0.0, 0.5 * gx, 0.0, 0.0, 0.0, 0.5 * gy, 0.0, 0.5 * gx, 0.5 * gy, 0.0});
+
+    PeriodicBoundaryData pbc_expanded;
+    pbc_expanded.set_latvec(lat_mat);
+    const std::vector<double> kvecs_ibz{0.0, 0.0, 0.0, 0.5 * gx, 0.0, 0.0, 0.5 * gx, 0.5 * gy, 0.0};
+    const std::vector<std::vector<Vector3_Order<double>>> stars{
+        {{0.0, 0.0, 0.0}},
+        {{0.5 / 4.0, 0.0, 0.0}, {0.0, 0.5 / 4.0, 0.0}},
+        {{0.5 / 4.0, 0.5 / 4.0, 0.0}}};
+    pbc_expanded.set_irreducible_kgrids_kvec(2, 2, 1, kvecs_ibz, stars);
+    // Simulate QSGW Task::prepare() IBZ expansion: live KS grid is full (4 points),
+    // while klist_coul retains the 3 IBZ representatives.
+    pbc_expanded.klist = pbc_expanded.klist_full;
+    pbc_expanded.kfrac_list = pbc_expanded.kfrac_list_full;
+
+    SymmetryContext ctx;
+    ctx.set_crystal_structure(pbc_expanded.latvec, pbc_expanded.G, {{0, 0}},
+                              {{0, {0.0, 0.0, 0.0}}});
+    SymmetryOperation e_op, c4_op, c2_op, c4m_op;
+    e_op.rotation.Identity();
+    c4_op.rotation = Matrix3(0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    c2_op.rotation = Matrix3(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0);
+    c4m_op.rotation = Matrix3(0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    ctx.set_rspace_operations({e_op, c4_op, c2_op, c4m_op});
+    ctx.set_available();
+    ctx.build_periodic_mappings(pbc_expanded, pbc_expanded.Rlist);
+    ctx.build_rsh_rotations(
+        {1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 1);
+    ctx.build_kstar_member_rotations(1);
+
+    auto make_diag3 = [](double d0, double d1, double d2) {
+        auto m = std::make_shared<ComplexMatrix>(3, 3);
+        (*m)(0, 0) = d0;
+        (*m)(1, 1) = d1;
+        (*m)(2, 2) = d2;
+        return m;
+    };
+
+    atpair_k_cplx_mat_t vq_full;
+    vq_full[0][0][pbc_full.klist[0]] = make_diag3(1.5, 1.2, 1.5);  // Gamma
+    vq_full[0][0][pbc_full.klist[1]] = make_diag3(0.6, 1.1, 1.8);  // X: (a, c, b)
+    vq_full[0][0][pbc_full.klist[2]] = make_diag3(1.8, 1.1, 0.6);  // Y: rotated (b, c, a)
+    vq_full[0][0][pbc_full.klist[3]] = make_diag3(0.9, 0.7, 0.9);  // M
+
+    atpair_k_cplx_mat_t vq_ibz;
+    vq_ibz[0][0][pbc_expanded.klist_coul[0]] = make_diag3(1.5, 1.2, 1.5);  // Gamma
+    vq_ibz[0][0][pbc_expanded.klist_coul[1]] = make_diag3(0.6, 1.1, 1.8);  // X
+    vq_ibz[0][0][pbc_expanded.klist_coul[2]] = make_diag3(0.9, 0.7, 0.9);  // M
+    scale_replicated_collective_input(vq_ibz);
+
+    SymmetryContext no_symmetry;
+    const auto vr_expected = FT_Vq(global::mpi_comm_global_h, basis_abf, no_symmetry, vq_full,
+                                   pbc_full, true, false);
+    const auto vr_expanded_sym = FT_Vq(global::mpi_comm_global_h, basis_abf, ctx, vq_ibz,
+                                       pbc_expanded, true, true);
+    assert_full_vr_matches_full(vr_expanded_sym, vr_expected);
+    // Explicitly check R=0 xx and yy entries equal (1.5 + 0.6 + 1.8 + 0.9)/4 = 1.2,
+    // distinguishing rotated (1.5 + 0.6 + 1.8 + 0.9)/4 = 1.2 from conjugated
+    // (1.5 + 0.6 + 0.6 + 0.9)/4 = 0.9 and (1.5 + 1.8 + 1.8 + 0.9)/4 = 1.5.
+    const auto& r0 = *vr_expanded_sym.at(0).at(0).at({0, 0, 0});
+    assert(std::abs(r0(0, 0) - 1.2) < 1.0e-12);
+    assert(std::abs(r0(2, 2) - 1.2) < 1.0e-12);
+}
+
+void test_expanded_c4_dense_symmetry_gather_overflow_rejected()
+{
+    using namespace librpa_int;
+
+    if (global::mpi_comm_global_h.nprocs <= 1) return;
+
+    constexpr std::size_t n_sites = 512;
+    constexpr std::size_t n_aux_per_site = 96;  // total = 49152, 49152^2 = 2415919104 > INT_MAX
+    std::vector<std::size_t> nbs(n_sites, n_aux_per_site);
+    AtomicBasis basis_abf(nbs);
+    basis_abf.set_l_shells(
+        std::vector<std::vector<int>>(n_sites, std::vector<int>(n_aux_per_site, 0)));
+    const double gx = TWO_PI / 4.0;
+    const double gy = TWO_PI / 4.0;
+    const std::vector<double> lat_mat{4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 2048.0};
+
+    PeriodicBoundaryData pbc_expanded;
+    pbc_expanded.set_latvec(lat_mat);
+    const std::vector<double> kvecs_ibz{0.0, 0.0, 0.0, 0.5 * gx, 0.0, 0.0, 0.5 * gx, 0.5 * gy, 0.0};
+    const std::vector<std::vector<Vector3_Order<double>>> stars{
+        {{0.0, 0.0, 0.0}},
+        {{0.5 / 4.0, 0.0, 0.0}, {0.0, 0.5 / 4.0, 0.0}},
+        {{0.5 / 4.0, 0.5 / 4.0, 0.0}}};
+    pbc_expanded.set_irreducible_kgrids_kvec(2, 2, 1, kvecs_ibz, stars);
+    pbc_expanded.klist = pbc_expanded.klist_full;
+    pbc_expanded.kfrac_list = pbc_expanded.kfrac_list_full;
+
+    std::map<atom_t, int> atom_types;
+    std::map<atom_t, Vector3<double>> atom_coords;
+    for (atom_t i = 0; i < n_sites; ++i)
+    {
+        atom_types[i] = static_cast<int>(i);
+        atom_coords[i] = Vector3<double>(0.0, 0.0, 2.0 * static_cast<double>(i));
+    }
+    SymmetryContext ctx;
+    ctx.set_crystal_structure(pbc_expanded.latvec, pbc_expanded.G, atom_types, atom_coords);
+    SymmetryOperation e_op, c4_op, c2_op, c4m_op;
+    e_op.rotation.Identity();
+    c4_op.rotation = Matrix3(0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    c2_op.rotation = Matrix3(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0);
+    c4m_op.rotation = Matrix3(0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    ctx.set_rspace_operations({e_op, c4_op, c2_op, c4m_op});
+    ctx.set_available();
+    ctx.build_periodic_mappings(pbc_expanded, pbc_expanded.Rlist);
+    ctx.build_rsh_rotations(
+        {1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 1);
+    ctx.build_kstar_member_rotations(1);
+
+    // Only a tiny single-pair block is materialized; total basis 49152x49152 must be
+    // rejected collectively before allocating either dense matrix.
+    atpair_k_cplx_mat_t vq_ibz;
+    if (global::mpi_comm_global_h.is_root())
+    {
+        for (const auto& q : pbc_expanded.klist_coul)
+        {
+            auto blk = std::make_shared<ComplexMatrix>(
+                static_cast<int>(n_aux_per_site), static_cast<int>(n_aux_per_site));
+            (*blk)(0, 0) = 1.0;
+            vq_ibz[0][0][q] = std::move(blk);
+        }
+    }
+
+    int local_rejected = 0;
+    try
+    {
+        (void)FT_Vq(global::mpi_comm_global_h, basis_abf, ctx, vq_ibz, pbc_expanded, true, true);
+    }
+    catch (const std::exception& e)
+    {
+        const std::string msg = e.what();
+        if (msg.find("exceeds int/MPI limits") != std::string::npos ||
+            msg.find("failed on another rank") != std::string::npos)
+            local_rejected = 1;
+    }
+    int all_rejected = 0;
+    global::mpi_comm_global_h.allreduce(&local_rejected, &all_rejected, 1, MPI_MIN);
+    assert(all_rejected == 1);
+}
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -495,6 +653,8 @@ int main(int argc, char* argv[])
     test_ordered_vq_with_time_reversal();
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
+    test_vq_to_full_vr_c4_pshell_qsgw_expanded_matches_full_bz();
+    test_expanded_c4_dense_symmetry_gather_overflow_rejected();
     test_symmetry_message_on_reordered_communicator();
     test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);

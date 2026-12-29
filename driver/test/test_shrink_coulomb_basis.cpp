@@ -22,7 +22,6 @@
 #include <string>
 #include <vector>
 
-#include "../../src/api/instance_manager.h"
 #include "../../src/io/global_io.h"
 #include "../../src/mpi/global_mpi.h"
 #include "../../src/utils/constants.h"
@@ -33,20 +32,21 @@ namespace
 {
 constexpr int COULOMB_V1_MARKER = -20129433;
 
-// Write a minimal reader-v1 Coulomb file holding one atom-pair block (0, 1).
+// Write a minimal reader-v1 Coulomb file holding one atom-pair block.
 // Layout: 6 int header, per-atom Naux, block table, then the real block.
 void write_coulomb_v1(const std::filesystem::path &path,
                       const std::vector<int> &atom_naux,
-                      const std::vector<double> &block)
+                      const std::vector<double> &block,
+                      const int iq_1based = 1,
+                      const int ipair = 1)
 {
     const int natoms = static_cast<int>(atom_naux.size());
     const int naux = std::accumulate(atom_naux.begin(), atom_naux.end(), 0);
     // marker, iq, Naux, real-valued flag, natoms, nblocks
-    const int header[6] = {COULOMB_V1_MARKER, 1, naux, 0, natoms, 1};
+    const int header[6] = {COULOMB_V1_MARKER, iq_1based, naux, 0, natoms, 1};
     const std::int64_t offset = static_cast<std::int64_t>(sizeof(header)) +
                                 static_cast<std::int64_t>(natoms) * sizeof(int) +
                                 static_cast<std::int64_t>(sizeof(int) + sizeof(std::int64_t));
-    const int ipair = 1;  // packed upper triangle: (0, 0), (0, 1), (1, 1)
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char *>(header), sizeof(header));
     out.write(reinterpret_cast<const char *>(atom_naux.data()), natoms * sizeof(int));
@@ -137,6 +137,98 @@ void check_shrink_coulomb_basis_selection(const std::filesystem::path &root)
                     "large-basis " + prefix + " with shrink enabled");
     }
 }
+
+void check_hartree_dimension_bounds(const std::filesystem::path &root)
+{
+    const double lattice[9] = {4, 0, 0, 0, 1, 0, 0, 0, 1};
+    const double gx = librpa_int::TWO_PI / 4.0;
+    const double reciprocal[9] = {gx, 0, 0, 0, librpa_int::TWO_PI, 0, 0, 0, librpa_int::TWO_PI};
+    const auto dummy_dir = root / "hartree_bounds";
+    std::filesystem::create_directory(dummy_dir);
+
+    // Oversized Hartree auxiliary dimension bounds (46341 and 512x96=49152) fail before allocation.
+    for (const auto &nbs : {std::vector<std::size_t>{46341}, std::vector<std::size_t>(512, 96)})
+    {
+        librpa::Handler hb(MPI_COMM_SELF);
+        hb.set_latvec_and_G(lattice, reciprocal);
+        hb.set_scf_dimension(1, 1, 1, 1, 1);
+        hb.set_atoms(std::vector<int>(nbs.size(), 0), std::vector<double>(nbs.size() * 3, 0.0));
+        hb.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        hb.set_ao_basis_aux(nbs);
+        librpa::reader::ReaderState sb;
+        sb.n_kpoints = 1;
+        librpa::reader::ReaderContext cb{hb, sb, {}, {},
+                                         librpa_int::MpiCommHandler(MPI_COMM_SELF, true)};
+        bool rejected = false;
+        try
+        {
+            (void)librpa::reader::read_hartree_coulomb_q0(
+                cb, dummy_dir.string(), "v1_coulomb_hartree_iq_", 1, false);
+        }
+        catch (const std::invalid_argument &e)
+        {
+            rejected = std::string(e.what()).find("exceeds dense MPI limits") != std::string::npos;
+        }
+        assert(rejected);
+    }
+}
+
+void check_invalid_coulomb_v1_iq_collective(const std::filesystem::path &shared_dir)
+{
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    const auto bad_dir = shared_dir / "invalid_iq_collective";
+    if (rank == 0)
+    {
+        std::filesystem::create_directory(bad_dir);
+        write_coulomb_v1(bad_dir / "coulomb_cut_4", {1}, {0.4}, /*iq_1based=*/4, /*ipair=*/0);
+        write_coulomb_v1(bad_dir / "coulomb_mat_4", {1}, {0.5}, /*iq_1based=*/4, /*ipair=*/0);
+    }
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    const double lattice[9] = {4, 0, 0, 0, 1, 0, 0, 0, 1};
+    const double gx = librpa_int::TWO_PI / 4.0;
+    const double reciprocal[9] = {gx, 0, 0, 0, librpa_int::TWO_PI, 0, 0, 0, librpa_int::TWO_PI};
+
+    // On 2 ranks with 1 atom and 3 saved SCF representatives, only rank 0 owns pair (0, 0)
+    // while rank 1 owns no pairs; both ranks must reject iq=4 collectively without hanging.
+    for (const bool is_cut : {true, false})
+    {
+        librpa::Handler h(MPI_COMM_WORLD);
+        h.set_latvec_and_G(lattice, reciprocal);
+        h.set_scf_dimension(1, 3, 1, 1, 1);
+        h.set_atoms({0}, {0.0, 0.0, 0.0});
+        h.set_ao_basis_wfc({1});
+        h.set_ao_basis_aux({1});
+        h.set_irreducible_kgrids_kvec(
+            4, 1, 1,
+            {0.0, 0.0, 0.0, 0.25 * gx, 0.0, 0.0, 0.50 * gx, 0.0, 0.0},
+            {0.0, 0.0, 0.0, 0.25 * gx, 0.0, 0.0, 0.75 * gx, 0.0, 0.0, 0.50 * gx, 0.0, 0.0},
+            {0, 1, 1, 2});
+        librpa::reader::ReaderState state;
+        state.n_kpoints = 3;
+        librpa::reader::ReaderContext ctx{h, state, {}, {},
+                                          librpa_int::MpiCommHandler(MPI_COMM_WORLD, true)};
+        const std::vector<std::pair<librpa_int::atom_t, librpa_int::atom_t>> local_pairs =
+            (rank == 0) ? std::vector<std::pair<librpa_int::atom_t, librpa_int::atom_t>>{{0, 0}}
+                        : std::vector<std::pair<librpa_int::atom_t, librpa_int::atom_t>>{};
+        int local_rejected = 0;
+        try
+        {
+            const std::string prefix = is_cut ? "coulomb_cut" : "coulomb_mat";
+            librpa::reader::read_Vq_row(ctx, bad_dir.string(), prefix, 0.0, local_pairs, is_cut,
+                                        /*reader_version=*/1, /*use_shrink_basis=*/false);
+        }
+        catch (const std::exception &)
+        {
+            local_rejected = 1;
+        }
+        int all_rejected = 0;
+        MPI_Allreduce(&local_rejected, &all_rejected, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+        assert(all_rejected == 1);
+    }
+    MPI_Barrier(MPI_COMM_WORLD);
+}
 }  // namespace
 
 int main(int argc, char **argv)
@@ -153,6 +245,17 @@ int main(int argc, char **argv)
     assert(std::filesystem::create_directory(directory));
 
     check_shrink_coulomb_basis_selection(directory);
+    check_hartree_dimension_bounds(directory);
+
+    long long shared_stamp = static_cast<long long>(stamp);
+    MPI_Bcast(&shared_stamp, 1, MPI_LONG_LONG, 0, MPI_COMM_WORLD);
+    const auto shared_dir = std::filesystem::temp_directory_path() /
+                            ("librpa_shrink_coulomb_shared_" + std::to_string(shared_stamp));
+    if (rank == 0) assert(std::filesystem::create_directory(shared_dir));
+    MPI_Barrier(MPI_COMM_WORLD);
+    check_invalid_coulomb_v1_iq_collective(shared_dir);
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (rank == 0) std::filesystem::remove_all(shared_dir);
 
     std::filesystem::remove_all(directory);
     if (rank == 0) std::printf("shrink Coulomb basis selection: passed\n");

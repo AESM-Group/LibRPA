@@ -800,7 +800,12 @@ where
 - integer `n_aux_basis` is the total number of auxiliary basis functions.
 - integer `row_start`, `row_end`, `col_start` and `col_end` mark the submatrix of the full Coulomb matrix
   that this block contain.
-- integer `i_k_point` is the index of k-point of the current Coulomb matrix, in the full k-point list.
+- integer `i_k_point` is the one-based index of the Coulomb representative in the original
+  producer SCF k-point list (matching zero-based `ik` in the C/C++ Coulomb setters). For
+  IBZ-only SCF inputs this indexes the original `1..N_IBZ` list even after QSGW IBZ expansion
+  replaces the live grid with the full mesh; for a full SCF list paired with an explicit
+  `kq_mapping`, it indexes the representative's position in that original full SCF list rather
+  than an expanded output index.
 - float number `k_weight` is the weight of the irreducible k-points.
 
 After the block header, there should be `(row_end-row_start+1)` times `(col_end-col_start+1)` lines
@@ -822,7 +827,7 @@ Each q-point block then contains:
 | `n_aux_basis` | `int32` | total number of auxiliary basis functions |
 | `row_start`, `row_end` | `int32` | 1-based inclusive row range |
 | `col_start`, `col_end` | `int32` | 1-based inclusive column range |
-| `i_q_point` | `int32` | 1-based q-point index in the full k-point list |
+| `i_q_point` | `int32` | 1-based representative index in the original producer SCF k-point list (0-based in API; unchanged by QSGW IBZ expansion) |
 | `q_weight` | `double` | weight of the irreducible q-point |
 | payload | `complex<double>[]` | dense row-major block values |
 
@@ -840,7 +845,7 @@ Header:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `marker` | `int32` | must be `-20129433` |
-| `i_q_point` | `int32` | 1-based q-point index in the full k-point list |
+| `i_q_point` | `int32` | 1-based representative index in the original producer SCF k-point list (0-based in API; unchanged by QSGW IBZ expansion) |
 | `n_aux_basis` | `int32` | total number of auxiliary basis functions |
 | `value_flag` | `int32` | `0` for real double payloads, `1` for complex payloads |
 | `n_atoms` | `int32` | number of atoms |

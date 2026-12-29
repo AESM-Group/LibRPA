@@ -141,7 +141,9 @@ void librpa_build_exx(LibrpaHandler* h, const LibrpaOptions *p_opts)
     // Determine the atom pairs that this process is responsible for
     initialize_ds_atpairs_local(*pds, routing);
     // Redistribute 2D Coulomb matrices to atom-pair blocks if they are parsed
-    pds->redistribute_coulomb_blacs2ap();
+    const bool need_bare = opts.use_fullcoul_exx == LIBRPA_SWITCH_ON;
+    pds->redistribute_coulomb_blacs2ap(need_bare, !need_bare,
+                                       opts.use_shrink_abfs == LIBRPA_SWITCH_ON);
 
     build_ds_exx(*pds, opts, routing, "exx_real_work");
     pds->comm_h.barrier();

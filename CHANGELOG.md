@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Allowed standalone periodic Hartree (`librpa_compute_hartree_ao`) and QSGW
+  Hartree feedback (`qsgw_update_hartree = true`) with `use_2d_dielectric = true`
+  when supplying a bare 3D periodic supercell `q = 0` (`G = 0` omitted) metric
+  matching periodic DFT Hartree (limited to neutral, symmetric slabs with zero
+  out-of-plane dipole, where vacuum convergence must still be checked). Also
+  resolved `LIBRPA_ROUTING_AUTO` to `LIBRPA_ROUTING_LIBRI` in the QSGW API,
+  supported Gamma-only, root-owned, shrunk-basis, and reloadable 2D-block
+  Hartree inputs on multi-k grids, preserved producer Coulomb `iq` indexing and
+  crystal-star Coulomb rotations across QSGW IBZ expansion, and enforced
+  dense/MPI element bounds on Hartree, EXX symmetry gather, and ownership
+  schedules.
+
 ## [0.10.0] - 2026-12-28
 
 ### Breaking changes

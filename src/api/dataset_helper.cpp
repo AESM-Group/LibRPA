@@ -177,21 +177,30 @@ static void collect_atpairs_all(Dataset &ds)
 {
     const auto &comm_h = ds.comm_h;
     const auto &atpairs_local = ds.atpairs_local;
-    const int np_this = atpairs_local.size();
+    constexpr std::size_t max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (atpairs_local.size() > max_int)
+        throw LIBRPA_RUNTIME_ERROR("Local atom-pair count exceeds MPI integer limit");
+    const int np_this = static_cast<int>(atpairs_local.size());
     std::vector<int> np_all(comm_h.nprocs, 0);
     np_all[comm_h.myid] = np_this;
-    int np_max;
+    int np_max = 0;
     comm_h.allreduce(&np_this, &np_max, 1, MPI_MAX);
     comm_h.allreduce(MPI_IN_PLACE, np_all.data(), comm_h.nprocs, MPI_SUM);
     if (np_max == 0) return;
-    std::vector<size_t> pairs_all(comm_h.nprocs * np_max * 2, 0);
-    const int st = comm_h.myid * np_max * 2;
+    const std::size_t nprocs_sz = static_cast<std::size_t>(comm_h.nprocs);
+    const std::size_t np_max_sz = static_cast<std::size_t>(np_max);
+    if (nprocs_sz == 0 || np_max_sz > max_int / 2 || nprocs_sz > max_int / (np_max_sz * 2))
+        throw LIBRPA_RUNTIME_ERROR(
+            "Padded atom-pair ownership buffer exceeds dense MPI integer limits");
+    const std::size_t total_entries = nprocs_sz * np_max_sz * 2;
+    std::vector<size_t> pairs_all(total_entries, 0);
+    const std::size_t st = static_cast<std::size_t>(comm_h.myid) * np_max_sz * 2;
     for (int ip = 0; ip < np_this; ip++)
     {
-        pairs_all[st + ip * 2] = atpairs_local[ip].first;
-        pairs_all[st + ip * 2 + 1] = atpairs_local[ip].second;
+        pairs_all[st + static_cast<std::size_t>(ip) * 2] = atpairs_local[ip].first;
+        pairs_all[st + static_cast<std::size_t>(ip) * 2 + 1] = atpairs_local[ip].second;
     }
-    comm_h.allreduce(MPI_IN_PLACE, pairs_all.data(), pairs_all.size(), MPI_SUM);
+    comm_h.allreduce(MPI_IN_PLACE, pairs_all.data(), static_cast<int>(total_entries), MPI_SUM);
     for (int pid = 0; pid < comm_h.nprocs; pid++)
     {
         if (pid == comm_h.myid)
@@ -201,16 +210,75 @@ static void collect_atpairs_all(Dataset &ds)
         }
         else
         {
-            const int np_this = np_all[pid];
+            const int np_other = np_all[pid];
             std::set<atpair_t> atpairs_this;
-            const int st = pid * np_max * 2;
-            for (int ip = 0; ip < np_this; ip++)
+            const std::size_t st_other = static_cast<std::size_t>(pid) * np_max_sz * 2;
+            for (int ip = 0; ip < np_other; ip++)
             {
-                atpairs_this.insert({pairs_all[st + ip * 2], pairs_all[st + ip * 2 + 1]});
+                atpairs_this.insert({pairs_all[st_other + static_cast<std::size_t>(ip) * 2],
+                                     pairs_all[st_other + static_cast<std::size_t>(ip) * 2 + 1]});
             }
             ds.atpairs_unique_all.emplace(pid, atpairs_this);
         }
     }
+}
+
+static std::pair<std::size_t, std::size_t> contiguous_dispatch_range(const std::size_t n,
+                                                                     const int pid,
+                                                                     const int nprocs)
+{
+    const std::size_t base = n / static_cast<std::size_t>(nprocs);
+    const std::size_t rem = n % static_cast<std::size_t>(nprocs);
+    const std::size_t p = static_cast<std::size_t>(pid);
+    const std::size_t start = p * base + std::min(p, rem);
+    const std::size_t len = base + (p < rem ? 1 : 0);
+    return {start, start + len};
+}
+
+static std::size_t count_upper_triangular_in_ranges(const std::pair<std::size_t, std::size_t> rows,
+                                                    const std::pair<std::size_t, std::size_t> cols)
+{
+    const std::size_t r0 = rows.first, r1 = rows.second;
+    const std::size_t c0 = cols.first, c1 = cols.second;
+    if (r0 >= r1 || c0 >= c1) return 0;
+    std::size_t total = 0;
+    if (r0 < c0)
+    {
+        const std::size_t w1 = std::min(r1, c0) - r0;
+        total += w1 * (c1 - c0);
+    }
+    const std::size_t a = std::max(r0, c0);
+    const std::size_t b = std::min(r1, c1);
+    if (a < b)
+    {
+        const std::size_t len = b - a;
+        // sum_{i=a}^{b-1} (c1 - i) = len * ((c1 - a) + (c1 - (b - 1))) / 2
+        const std::size_t first_term = c1 - a;
+        const std::size_t last_term = c1 - (b - 1);
+        const std::size_t s = first_term + last_term;
+        total += (len % 2 == 0) ? (len / 2) * s : len * (s / 2);
+    }
+    return total;
+}
+
+static std::size_t count_upper_triangular_tasks_local(const int natoms, const int nprows,
+                                                      const int npcols, const int myprow,
+                                                      const int mypcol)
+{
+    const std::size_t n = static_cast<std::size_t>(natoms);
+    const int rev_myprow = nprows - 1 - myprow;
+    const int rev_mypcol = npcols - 1 - mypcol;
+    const std::size_t loc = count_upper_triangular_in_ranges(
+        contiguous_dispatch_range(n, myprow, nprows),
+        contiguous_dispatch_range(n, mypcol, npcols));
+    if (myprow == rev_myprow && mypcol == rev_mypcol) return loc;
+    const std::size_t rev = count_upper_triangular_in_ranges(
+        contiguous_dispatch_range(n, rev_myprow, nprows),
+        contiguous_dispatch_range(n, rev_mypcol, npcols));
+    const std::size_t combined = loc + rev;
+    const bool flag_former =
+        (myprow < rev_myprow) || (myprow == rev_myprow && mypcol <= rev_mypcol);
+    return flag_former ? (combined / 2) : (combined - combined / 2);
 }
 
 void initialize_ds_atpairs_local(Dataset &ds, LibrpaParallelRouting routing)
@@ -218,6 +286,7 @@ void initialize_ds_atpairs_local(Dataset &ds, LibrpaParallelRouting routing)
     global::profiler.start(__FUNCTION__);
 
     ds.atpairs_local.clear();
+    ds.atpairs_unique_all.clear();
     const int n_atoms_basis_wfc = ds.basis_wfc.n_atoms;
     const int n_atoms_basis_aux = ds.basis_aux.n_atoms;
     const int n_atoms_struc = ds.atoms.size();
@@ -233,7 +302,28 @@ void initialize_ds_atpairs_local(Dataset &ds, LibrpaParallelRouting routing)
             "internal error: routing should be decided before initialize_ds_atpairs_local, not "
             "AUTO");
     }
-    else if (routing == LIBRPA_ROUTING_ATOMPAIR || routing == LIBRPA_ROUTING_LIBRI)
+
+    // Check padded ownership buffer limits in a wide type before dispatching or allocating pairs.
+    {
+        constexpr std::size_t max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+        const std::size_t n_sz = static_cast<std::size_t>(n_atoms);
+        const std::size_t local_count =
+            (routing == LIBRPA_ROUTING_ATOMPAIR || routing == LIBRPA_ROUTING_LIBRI)
+                ? count_upper_triangular_tasks_local(n_atoms, ds.blacs_h.nprows, ds.blacs_h.npcols,
+                                                     ds.blacs_h.myprow, ds.blacs_h.mypcol)
+                : (n_sz % 2 == 0 ? (n_sz / 2) * (n_sz + 1) : n_sz * ((n_sz + 1) / 2));
+        unsigned long long local_ull = static_cast<unsigned long long>(local_count);
+        unsigned long long max_ull = 0;
+        MPI_Allreduce(&local_ull, &max_ull, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, ds.comm_h.comm);
+        const std::size_t nprocs_sz = static_cast<std::size_t>(ds.comm_h.nprocs);
+        if (max_ull > max_int || nprocs_sz == 0 ||
+            (max_ull > 0 && (static_cast<std::size_t>(max_ull) > max_int / 2 ||
+                             nprocs_sz > max_int / (static_cast<std::size_t>(max_ull) * 2))))
+            throw LIBRPA_RUNTIME_ERROR(
+                "Padded atom-pair ownership buffer exceeds dense MPI integer limits");
+    }
+
+    if (routing == LIBRPA_ROUTING_ATOMPAIR || routing == LIBRPA_ROUTING_LIBRI)
     {
         auto tri_local_atpair = librpa_int::dispatch_upper_triangular_tasks(
             n_atoms, ds.blacs_h.myid, ds.blacs_h.nprows, ds.blacs_h.npcols, ds.blacs_h.myprow,

@@ -59,7 +59,8 @@ std::shared_ptr<librpa_int::CrpaTaskContext> librpa_int::api::make_crpa_task_con
             initialize_ds_global_ddla(*ds, opts);
             initialize_ds_tfgrids(*ds, opts);
             initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
-            ds->redistribute_coulomb_blacs2ap();
+            ds->redistribute_coulomb_blacs2ap(true, false,
+                                              opts.use_shrink_abfs == LIBRPA_SWITCH_ON);
             initialize_ds_chi0_qstar(*ds, opts);
         },
         [ds](const LibrpaOptions& opts, bool wing, const HeadwingBandSelection* excluded)

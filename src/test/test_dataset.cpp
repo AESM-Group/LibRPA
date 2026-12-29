@@ -234,6 +234,244 @@ static void test_redistribute_blacs2ap_np4(const std::vector<size_t> &nbs)
     assert(n_pairs == ds.atpairs_local.size());
     ds.finalize_comm_blacs_coul();
     ds.vq_block_loc.clear();
+    ds.vq.clear();
+
+    // Root-only 2D block layout (non-root ranks have MPI_COMM_NULL Coulomb subgroups),
+    // exercising both full-q and Gamma-only redistribution across all 4 ranks.
+    for (const bool gamma_only : {false, true})
+    {
+        if (ds.comm_h.myid == 0)
+        {
+            ds.vq_lbrow = 0;
+            ds.vq_ubrow = m;
+            ds.vq_lbcol = 0;
+            ds.vq_ubcol = n;
+            const int nq_supply = gamma_only ? 1 : nkpts;
+            for (int ik = 0; ik < nq_supply; ++ik)
+            {
+                Matz block(m, n, MAJOR::COL);
+                for (int r = 0; r < m; ++r)
+                    for (int c = 0; c < n; ++c)
+                        block(r, c) = std::complex<double>(1.0 + ik + 0.1 * r, 0.05 * (c - r));
+                ds.vq_block_loc[ds.pbc.klist[ik]] = std::move(block);
+            }
+        }
+        ds.redistribute_coulomb_blacs2ap(!gamma_only);
+        size_t root_only_pairs = 0;
+        const size_t expected_qs = gamma_only ? 1 : as_size(nkpts);
+        for (const auto &[I, Jqmap] : ds.vq)
+        {
+            root_only_pairs += Jqmap.size();
+            for (const auto &[J, qmap] : Jqmap)
+            {
+                assert(qmap.size() == expected_qs);
+                const auto &gmat = *qmap.at(ds.pbc.klist[0]);
+                assert(std::abs(gmat(0, 0) - std::complex<double>(1.0 + 0.1 * ds.basis_aux.get_part_range()[I],
+                                                                  0.05 * (int(ds.basis_aux.get_part_range()[J]) -
+                                                                          int(ds.basis_aux.get_part_range()[I])))) <
+                       1.0e-14);
+            }
+        }
+        assert(root_only_pairs == ds.atpairs_local.size());
+        if (gamma_only && nkpts > 1)
+        {
+            bool rejected_full_q = false;
+            try
+            {
+                ds.redistribute_coulomb_blacs2ap(true, true);
+            }
+            catch (const std::exception &)
+            {
+                rejected_full_q = true;
+            }
+            assert(rejected_full_q);
+
+            // Thread 6: Supplying complete bare and cut blocks with the same bounds after a
+            // Gamma-only redistribution must refresh the redistribution state and succeed.
+            if (ds.comm_h.myid == 0)
+            {
+                for (int ik = 0; ik < nkpts; ++ik)
+                {
+                    Matz bare_blk(m, n, MAJOR::COL), cut_blk(m, n, MAJOR::COL);
+                    for (int r = 0; r < m; ++r)
+                        for (int c = 0; c < n; ++c)
+                        {
+                            bare_blk(r, c) = std::complex<double>(2.0 + ik + 0.1 * r, 0.05 * (c - r));
+                            cut_blk(r, c) = std::complex<double>(3.0 + ik + 0.1 * r, -0.05 * (c - r));
+                        }
+                    ds.vq_block_loc[ds.pbc.klist[ik]] = std::move(bare_blk);
+                    ds.vq_cut_block_loc[ds.pbc.klist[ik]] = std::move(cut_blk);
+                }
+            }
+            ds.redistribute_coulomb_blacs2ap(true, true);
+            for (const auto &[I, Jqmap] : ds.vq)
+                for (const auto &[J, qmap] : Jqmap)
+                {
+                    assert(qmap.size() == as_size(nkpts));
+                    const auto &gmat = *qmap.at(ds.pbc.klist[0]);
+                    assert(std::abs(gmat(0, 0) -
+                                    std::complex<double>(2.0 + 0.1 * ds.basis_aux.get_part_range()[I],
+                                                         0.05 * (int(ds.basis_aux.get_part_range()[J]) -
+                                                                 int(ds.basis_aux.get_part_range()[I])))) <
+                           1.0e-14);
+                }
+            for (const auto &[I, Jqmap] : ds.vq_cut)
+                for (const auto &[J, qmap] : Jqmap)
+                    assert(qmap.size() == as_size(nkpts));
+        }
+        ds.finalize_comm_blacs_coul();
+        ds.vq_block_loc.clear();
+        ds.vq_cut_block_loc.clear();
+        ds.vq.clear();
+        ds.vq_cut.clear();
+    }
+
+    // Thread 8: Fresh-handler failed coverage check must not consume vq_block_loc.
+    if (nkpts > 1)
+    {
+        if (ds.comm_h.myid == 0)
+        {
+            ds.vq_lbrow = 0;
+            ds.vq_ubrow = m;
+            ds.vq_lbcol = 0;
+            ds.vq_ubcol = n;
+            Matz gblk(m, n, MAJOR::COL);
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < n; ++c)
+                    gblk(r, c) = std::complex<double>(4.5 + 0.1 * r, 0.02 * (c - r));
+            ds.vq_block_loc[ds.pbc.klist[0]] = std::move(gblk);
+        }
+        bool fresh_rejected = false;
+        try
+        {
+            ds.redistribute_coulomb_blacs2ap(true, true);
+        }
+        catch (const std::exception &)
+        {
+            fresh_rejected = true;
+        }
+        assert(fresh_rejected);
+        if (ds.comm_h.myid == 0) assert(ds.vq_block_loc.size() == 1);
+        // Retry with Gamma-only bare requirement must still recover the original block.
+        ds.redistribute_coulomb_blacs2ap(false, false);
+        size_t retry_pairs = 0;
+        for (const auto &[I, Jqmap] : ds.vq)
+            for (const auto &[J, qmap] : Jqmap)
+            {
+                ++retry_pairs;
+                assert(qmap.size() == 1);
+                const auto &gmat = *qmap.at(ds.pbc.klist[0]);
+                assert(std::abs(gmat(0, 0) -
+                                std::complex<double>(4.5 + 0.1 * ds.basis_aux.get_part_range()[I],
+                                                     0.02 * (int(ds.basis_aux.get_part_range()[J]) -
+                                                             int(ds.basis_aux.get_part_range()[I])))) <
+                       1.0e-14);
+            }
+        assert(retry_pairs == ds.atpairs_local.size());
+        // Thread 6: Replacing the Gamma metric on the same handler updates redistributed values.
+        if (ds.comm_h.myid == 0)
+        {
+            Matz gblk2(m, n, MAJOR::COL);
+            for (int r = 0; r < m; ++r)
+                for (int c = 0; c < n; ++c)
+                    gblk2(r, c) = std::complex<double>(9.25 + 0.1 * r, -0.02 * (c - r));
+            ds.vq_block_loc[ds.pbc.klist[0]] = std::move(gblk2);
+        }
+        ds.redistribute_coulomb_blacs2ap(false, false);
+        for (const auto &[I, Jqmap] : ds.vq)
+            for (const auto &[J, qmap] : Jqmap)
+            {
+                const auto &gmat = *qmap.at(ds.pbc.klist[0]);
+                assert(std::abs(gmat(0, 0) -
+                                std::complex<double>(9.25 + 0.1 * ds.basis_aux.get_part_range()[I],
+                                                     -0.02 * (int(ds.basis_aux.get_part_range()[J]) -
+                                                              int(ds.basis_aux.get_part_range()[I])))) <
+                       1.0e-14);
+            }
+        ds.finalize_comm_blacs_coul();
+        ds.vq_block_loc.clear();
+        ds.vq.clear();
+    }
+
+    // Thread 7: Complete cut blocks with Gamma-only bare block succeed when only cut coverage
+    // is required (both fresh and cached), while requiring full bare coverage still fails.
+    if (nkpts > 1)
+    {
+        if (ds.comm_h.myid == 0)
+        {
+            ds.vq_lbrow = 0;
+            ds.vq_ubrow = m;
+            ds.vq_lbcol = 0;
+            ds.vq_ubcol = n;
+            ds.vq_block_loc[ds.pbc.klist[0]] = Matz(m, n, MAJOR::COL).randomize();
+            for (int ik = 0; ik < nkpts; ++ik)
+                ds.vq_cut_block_loc[ds.pbc.klist[ik]] = Matz(m, n, MAJOR::COL).randomize();
+        }
+        // Fresh call requiring only complete cut blocks succeeds
+        ds.redistribute_coulomb_blacs2ap(/*require_all_bare_q=*/false, /*require_all_cut_q=*/true);
+        // Cached call requiring only complete cut blocks also succeeds
+        ds.redistribute_coulomb_blacs2ap(/*require_all_bare_q=*/false, /*require_all_cut_q=*/true);
+        // Cached call requiring complete bare blocks rejects
+        bool bare_rejected = false;
+        try
+        {
+            ds.redistribute_coulomb_blacs2ap(/*require_all_bare_q=*/true, /*require_all_cut_q=*/true);
+        }
+        catch (const std::exception &)
+        {
+            bare_rejected = true;
+        }
+        assert(bare_rejected);
+        ds.finalize_comm_blacs_coul();
+        ds.vq_block_loc.clear();
+        ds.vq_cut_block_loc.clear();
+        ds.vq.clear();
+        ds.vq_cut.clear();
+    }
+
+    // Thread 2: Shrunk auxiliary basis redistribution uses basis_aux_shrink/desc_abf_shrink
+    // rather than full basis_aux when full and shrunk dimensions differ.
+    {
+        Dataset ds_shrink(MPI_COMM_WORLD);
+        ds_shrink.basis_aux.set(std::vector<std::size_t>{3, 4});         // full: 7
+        ds_shrink.basis_aux_shrink.set(std::vector<std::size_t>{1, 2});  // shrunk: 3
+        ds_shrink.pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+        ds_shrink.pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        initialize_ds_atpairs_local(ds_shrink, LIBRPA_ROUTING_LIBRI);
+        const int ns = static_cast<int>(ds_shrink.basis_aux_shrink.nb_total);
+        ds_shrink.desc_abf_shrink.reset_handler(ds_shrink.blacs_h);
+        ds_shrink.desc_abf_shrink.init_1b1p(ns, ns, 0, 0);
+        if (ds_shrink.comm_h.myid == 0)
+        {
+            ds_shrink.vq_lbrow = 0;
+            ds_shrink.vq_ubrow = ns;
+            ds_shrink.vq_lbcol = 0;
+            ds_shrink.vq_ubcol = ns;
+            Matz sblk(ns, ns, MAJOR::COL);
+            for (int r = 0; r < ns; ++r)
+                for (int c = 0; c < ns; ++c)
+                    sblk(r, c) = std::complex<double>(5.0 + 0.3 * r, 0.1 * (c - r));
+            ds_shrink.vq_block_loc[ds_shrink.pbc.klist[0]] = std::move(sblk);
+        }
+        ds_shrink.redistribute_coulomb_blacs2ap(/*require_all_bare_q=*/false,
+                                                /*require_all_cut_q=*/false,
+                                                /*use_shrink_basis=*/true);
+        size_t shrink_pairs = 0;
+        for (const auto &[I, Jqmap] : ds_shrink.vq)
+            for (const auto &[J, qmap] : Jqmap)
+            {
+                ++shrink_pairs;
+                const auto &mat = *qmap.at(ds_shrink.pbc.klist[0]);
+                assert(static_cast<size_t>(mat.nr) == ds_shrink.basis_aux_shrink.get_atom_nb(I));
+                assert(static_cast<size_t>(mat.nc) == ds_shrink.basis_aux_shrink.get_atom_nb(J));
+                const int r0 = static_cast<int>(ds_shrink.basis_aux_shrink.get_part_range()[I]);
+                const int c0 = static_cast<int>(ds_shrink.basis_aux_shrink.get_part_range()[J]);
+                assert(std::abs(mat(0, 0) - std::complex<double>(5.0 + 0.3 * r0, 0.1 * (c0 - r0))) <
+                       1.0e-14);
+            }
+        assert(shrink_pairs == ds_shrink.atpairs_local.size());
+        ds_shrink.free();
+    }
 
     ds.free();
 }

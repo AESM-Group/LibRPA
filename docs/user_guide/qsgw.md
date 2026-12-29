@@ -721,6 +721,14 @@ grid-only checkpoint cannot acquire a band channel by adding those files.
 The reader checks dimensions, reference eigenpairs, Vxc, k coordinates/weights,
 cut policy, effective fixed mixing fraction, frequency count, head mode, and
 Hartree feedback mode.
+For IBZ-expanded grids, the expanded live mesh preserves the original producer
+full-grid coordinate order (for example `[0, 1/4, 1/2, 3/4]` with assignments
+`[0, 1, 2, 1]`), whereas earlier revisions grouped symmetry stars into a
+different order (`[0, 1/4, 3/4, 1/2]`). Because checkpoints save the expanded
+k-point sequence and validate coordinates position by position, restarting across
+an upgrade or revert on any IBZ-expanded grid whose star-grouped order differs
+from the producer full-grid order requires a fresh calculation even though the
+binary checkpoint layout is unchanged.
 The automatically selected route uses the existing effective-beta checkpoint
 check without changing the checkpoint format. Older mixed single-k molecular
 calculations can continue with the same mixer, beta, and matching Hartree

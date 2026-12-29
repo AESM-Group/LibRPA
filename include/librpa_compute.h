@@ -40,7 +40,12 @@ void librpa_get_imaginary_frequency_grids(LibrpaHandler *h, const LibrpaOptions 
  * inputs must share this orientation. Atom-position phase must be zero.
  * Requires official LibRI Hartree support and complete directed coefficients
  * loaded with LIBRPA_ROUTING_LIBRI, with unique MPI ownership of each Cs block.
- * Strict 2D is not yet supported.
+ * Only the q=0 Coulomb metric block is required on multi-k grids (via atom-pair
+ * or 2D-block setters, including subset or root-only MPI ownership).
+ * For bulk and slab calculations, supply the bare 3D periodic q=0 metric
+ * (G=0 omitted) matching periodic DFT Hartree. With use_2d_dielectric=ON,
+ * Hartree remains periodic. The host must verify that the slab is neutral
+ * and symmetric with zero out-of-plane dipole.
  *
  * @param h Handler.
  * @param p_opts Options; use_shrink_abfs selects both RI and auxiliary metric basis.
@@ -380,14 +385,23 @@ typedef int (*LibrpaQsgwOutputSink)(const LibrpaQsgwOutput *, void *user_data);
  * (update_hartree and, when enabled, hartree_inner) and cut_mode controls;
  * mismatches are rejected collectively. Creating the task also
  * drops any native head/wing full-grid frame that an earlier G0W0/cRPA task of
- * the same handler left behind: that frame belongs to the task that armed it. */
+ * the same handler left behind: that frame belongs to the task that armed it.
+ * Options must select parallel_routing = LIBRPA_ROUTING_LIBRI or
+ * LIBRPA_ROUTING_AUTO (resolved to LIBRPA_ROUTING_LIBRI), and RI coefficients
+ * must be loaded via librpa_set_lri_coeff with LIBRPA_ROUTING_LIBRI. With
+ * use_2d_dielectric = LIBRPA_SWITCH_ON and update_hartree != 0, Hartree
+ * feedback remains periodic; the host must verify that the slab is neutral
+ * and symmetric with zero out-of-plane dipole. */
 LibrpaQsgwTask *librpa_create_qsgw_task(LibrpaHandler *, const LibrpaOptions *,
                                         const LibrpaQsgwControls *);
 /** Collective preparation. If IBZ expansion is triggered, the handler's SCF
  * mean field and k grid are replaced by full-grid states and existing compute
  * objects are invalidated. Mean-field getters then expose the expanded grid.
  * Supply Vxc for the original source grid and gauge; retain its dimensions
- * before preparation if needed. */
+ * before preparation if needed. Coulomb setters (bare and cut, atom-pair and
+ * 2D-block) continue to index the original producer SCF k-point list
+ * (zero-based in the API, one-based in Coulomb files) and must address
+ * Coulomb representatives rather than expanded output grid indices. */
 void librpa_prepare_qsgw_task(LibrpaQsgwTask *);
 void librpa_set_qsgw_output_sink(LibrpaQsgwTask *, LibrpaQsgwOutputSink, void *user_data);
 void librpa_run_qsgw_task(LibrpaQsgwTask *);
