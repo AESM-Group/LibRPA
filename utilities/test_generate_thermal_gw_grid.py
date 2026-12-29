@@ -166,6 +166,9 @@ class ThermalGWGridTest(unittest.TestCase):
             self.module.build_grid(8, 1, 2, 3, 1)
         with self.assertRaises(ValueError):
             self.module.build_grid(1e308, 1, 2, 3, 1e-10)
+        # Finite beta whose reciprocal overflows must be rejected before 1/beta is used.
+        with self.assertRaises(ValueError):
+            self.module.build_grid(2.0**-1024, 1, 2, 3, 1e-10)
 
 
 if __name__ == "__main__":

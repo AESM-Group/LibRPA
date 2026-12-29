@@ -5,19 +5,19 @@ from pathlib import Path
 
 try:
     import numpy as np
-    import sparse_ir  # noqa: F401 - required by the generator under test
-    from generate_thermal_tau_grid import generate_grid
-except ImportError:  # optional dependencies of the external grid generators
+except ImportError:  # NumPy is optional
     np = None
+else:
+    from generate_thermal_tau_grid import generate_grid
 
 
-@unittest.skipUnless(np, "numpy and sparse-ir are required for grid generators")
+@unittest.skipUnless(np, "numpy is required for grid generators")
 class ThermalGridExportTest(unittest.TestCase):
     def test_library_transforms_and_file_layout(self):
         for method in ("sparse-ir", "pydlr"):
-            if method == "pydlr" and importlib.util.find_spec("pydlr") is None:
-                continue  # optional DLR backend is not installed
             with self.subTest(method=method), tempfile.TemporaryDirectory() as directory:
+                if importlib.util.find_spec(method.replace("-", "_")) is None:
+                    self.skipTest(f"{method} is unavailable")
                 output = Path(directory) / "grid.dat"
                 report = generate_grid(output, method, 8.0, 2.0, 1e-8, 16)
                 tokens = output.read_text().split()
