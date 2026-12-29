@@ -1488,15 +1488,31 @@ matrix_m<std::complex<double>> strict_2d_average_wc_coulomb_basis(
     if (!(gamma_area > 0.0) || !std::isfinite(gamma_area))
         throw std::logic_error("strict 2D Wc average requires a positive finite Gamma-cell area");
 
+    double numeric_area = 0.0;
+    for (std::size_t idir = 0; idir != qx.size(); ++idir)
+    {
+        if (!std::isfinite(weights[idir]) || weights[idir] < 0.0 ||
+            !std::isfinite(qmax[idir]) || qmax[idir] < 0.0)
+            throw std::logic_error("strict 2D Wc average received invalid quadrature geometry");
+        numeric_area += weights[idir] * qmax[idir] * qmax[idir] / (2.0 * gamma_area);
+    }
+    if (!std::isfinite(numeric_area) || !(numeric_area > 0.0))
+        throw std::logic_error("strict 2D Wc average requires a positive finite quadrature area");
+    const double effective_area = gamma_area * numeric_area;
+
     matrix_m<std::complex<double>> average(nbody + 1, nbody + 1, MAJOR::COL);
     matrix_m<std::complex<double>> body_average(nbody, nbody, MAJOR::COL);
+    for (int i = 0; i != nbody; ++i)
+        for (int j = 0; j != nbody; ++j)
+            body_average(i, j) = body_inv(i, j) - (i == j ? 1.0 : 0.0);
+
     for (std::size_t idir = 0; idir != qx.size(); ++idir)
     {
         const auto a = strict_2d_schur_coefficient(lind, qx[idir], qy[idir]);
         validate_strict_2d_screening_denominator(a, qmax[idir]);
         const auto i0 = strict_2d_radial_i0(a, qmax[idir]);
         const auto i1 = strict_2d_radial_i1(a, qmax[idir]);
-        const double area_weight = weights[idir] / gamma_area;
+        const double area_weight = weights[idir] / effective_area;
         average(0, 0) += area_weight * (-TWO_PI * a * i0);
 
         for (int i = 0; i != nbody; ++i)
@@ -1517,9 +1533,7 @@ matrix_m<std::complex<double>> strict_2d_average_wc_coulomb_basis(
             average(0, i + 1) += area_weight * (-std::sqrt(TWO_PI) * head_body * i0);
             for (int j = 0; j != nbody; ++j)
             {
-                const auto constant = body_inv(i, j) - (i == j ? 1.0 : 0.0);
-                body_average(i, j) += area_weight * (constant * qmax[idir] * qmax[idir] / 2.0 +
-                                                     bw_direction(i, 0) * wb_direction(0, j) * i1);
+                body_average(i, j) += area_weight * (bw_direction(i, 0) * wb_direction(0, j) * i1);
             }
         }
     }
@@ -2253,26 +2267,37 @@ SternheimerRpaHeadwingInput diele_func::get_sternheimer_rpa_headwing_input(
                 {{{vquad.qx[iq], vquad.qy[iq], vquad.qz[iq]}}, vquad.rho[iq], 0.0});
         }
     }
-    else
+    else if (result.strict_2d_radial)
     {
         result.directions.reserve(qw_leb.size());
         for (std::size_t ileb = 0; ileb != qw_leb.size(); ++ileb)
         {
-            if (result.strict_2d_radial)
-            {
-                result.directions.push_back({{{qx_leb[ileb], qy_leb[ileb], qz_leb[ileb]}},
-                                             qw_leb[ileb], strict_2d_physical_q(q_gamma[ileb])});
-            }
-            else
-            {
-                const double radial_weight =
-                    settings.use_2d_dielectric
-                        ? std::pow(q_gamma[ileb], 2) / (2.0 * volume)
-                        : std::pow(q_gamma[ileb], 3) / (3.0 * volume);
-                result.directions.push_back(
-                    {{{qx_leb[ileb], qy_leb[ileb], qz_leb[ileb]}},
-                     qw_leb[ileb] * radial_weight, 0.0});
-            }
+            result.directions.push_back({{{qx_leb[ileb], qy_leb[ileb], qz_leb[ileb]}},
+                                         qw_leb[ileb], strict_2d_physical_q(q_gamma[ileb])});
+        }
+    }
+    else
+    {
+        result.directions.reserve(qw_leb.size());
+        std::vector<double> weights(qw_leb.size());
+        for (std::size_t ileb = 0; ileb != qw_leb.size(); ++ileb)
+        {
+            const double radial_weight =
+                settings.use_2d_dielectric
+                    ? std::pow(q_gamma[ileb], 2) / (2.0 * volume)
+                    : std::pow(q_gamma[ileb], 3) / (3.0 * volume);
+            weights[ileb] = qw_leb[ileb] * radial_weight;
+        }
+        const double raw_weight_sum = std::accumulate(weights.begin(), weights.end(), 0.0);
+        if (!std::isfinite(raw_weight_sum) || !(raw_weight_sum > 0.0))
+            throw LIBRPA_RUNTIME_ERROR("invalid ST-RPA Gamma-cell quadrature weight");
+        const bool do_normalize =
+            (effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_LEBEDEV_NORM);
+        const double norm = do_normalize ? raw_weight_sum : 1.0;
+        for (std::size_t ileb = 0; ileb != qw_leb.size(); ++ileb)
+        {
+            result.directions.push_back(
+                {{{qx_leb[ileb], qy_leb[ileb], qz_leb[ileb]}}, weights[ileb] / norm, 0.0});
         }
     }
     return result;
@@ -3962,6 +3987,14 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
             qw_leb[ileb] * physical_qmax[ileb] * physical_qmax[ileb] / (2.0 * gamma_area);
         wc_head += -TWO_PI * a * i0_weights[ileb];
     }
+    if (!std::isfinite(numeric_area) || !(numeric_area > 0.0))
+        throw LIBRPA_RUNTIME_ERROR("invalid strict 2D Gamma-cell quadrature area");
+    for (int ileb = 0; ileb != nleb; ++ileb)
+    {
+        i0_weights[ileb] /= numeric_area;
+        i1_weights[ileb] /= numeric_area;
+    }
+    wc_head /= numeric_area;
 
     if (ifreq == 0 && mpi_comm_global_h.is_root())
     {
@@ -3981,7 +4014,7 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
         {
             const int i = desc_body.indx_l2g_r(ilo);
             const int j = desc_body.indx_l2g_c(jlo);
-            std::complex<double> value = numeric_area * (body_inv(ilo, jlo) - (i == j ? 1.0 : 0.0));
+            std::complex<double> value = body_inv(ilo, jlo) - (i == j ? 1.0 : 0.0);
             const auto bw_i0 = bw(i, 0), bw_i1 = bw(i, 1);
             const auto wb_j0 = wb(0, j), wb_j1 = wb(1, j);
             for (int ileb = 0; ileb != nleb; ++ileb)
@@ -4250,15 +4283,19 @@ std::complex<double> compute_strict_2d_rpa_chi0v_trace_log_average(
             angular_weight * strict_2d_radial_log_integral(schur_a, qmax) /
             gamma_area_physical;
     }
-    if (!std::isfinite(weight_sum) || std::abs(weight_sum - 1.0) > 1.0e-6)
+    if (!std::isfinite(weight_sum) || !(weight_sum > 0.0))
     {
         std::ostringstream oss;
-        oss << "strict 2D RPA Gamma-cell weights are not normalized: " << weight_sum;
+        oss << "strict 2D RPA Gamma-cell quadrature area must be positive and finite: "
+            << weight_sum;
         throw std::logic_error(oss.str());
     }
 
-    const auto averaged_body = weight_sum * (trace_body + logdet_body);
-    if (weight_sum_out != nullptr) *weight_sum_out = weight_sum;
+    averaged_head /= weight_sum;
+    averaged_schur_log /= weight_sum;
+    const double normalized_weight_sum = 1.0;
+    const auto averaged_body = trace_body + logdet_body;
+    if (weight_sum_out != nullptr) *weight_sum_out = normalized_weight_sum;
     if (averaged_body_out != nullptr) *averaged_body_out = averaged_body;
     if (averaged_head_out != nullptr) *averaged_head_out = averaged_head;
     if (averaged_schur_log_out != nullptr) *averaged_schur_log_out = averaged_schur_log;
@@ -4498,7 +4535,7 @@ void diele_func::rewrite_eps_abf_space(
     if (!std::isfinite(volume_ratio) || volume_ratio <= 0.0)
         throw LIBRPA_RUNTIME_ERROR("invalid optical Gamma-cell quadrature weight");
     const bool do_normalize = (quad_mode == LIBRPA_GAMMA_QUAD_LEBEDEV_NORM);
-    if (debug && ifreq == 0 && comm_h.is_root())
+    if (debug && ifreq == 0 && desc.myid() == 0)
     {
         global::lib_printf(
             "Optical Gamma-cell quadrature: method=%s points=%d volume_ratio=%.12f\n",
@@ -4665,12 +4702,20 @@ std::complex<double> diele_func::compute_rpa_trace_log_average(
         !strict_2d_average && !settings.use_2d_dielectric &&
         effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_VORONOI;
     std::vector<double> weights;
+    double raw_weight_sum = 0.0;
     if (!strict_2d_average && !use_voronoi_3d)
     {
         weights.resize(qw_leb.size());
         for (std::size_t ileb = 0; ileb != qw_leb.size(); ++ileb)
         {
             weights[ileb] = qw_leb[ileb] * std::pow(q_gamma[ileb], 3) / (3.0 * vol_gamma);
+        }
+        raw_weight_sum = std::accumulate(weights.begin(), weights.end(), 0.0);
+        if (!std::isfinite(raw_weight_sum) || !(raw_weight_sum > 0.0))
+            throw LIBRPA_RUNTIME_ERROR("invalid 3D RPA Gamma-cell quadrature weight");
+        if (effective_gamma_cell_quad() == LIBRPA_GAMMA_QUAD_LEBEDEV_NORM)
+        {
+            for (auto &value : weights) value /= raw_weight_sum;
         }
     }
 

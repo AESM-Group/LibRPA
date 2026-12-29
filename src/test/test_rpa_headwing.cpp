@@ -964,6 +964,11 @@ void test_gamma_cell_quadrature_in_rotated_and_sheared_bases(const BlacsCtxtHand
             const auto input = model.get_sternheimer_rpa_headwing_input(0, settings);
             assert(input.strict_2d_radial == planar);
             assert(input.directions.size() == (planar ? 5000 : grid.weights.size()));
+            const auto &raw_radii = model.get_gamma_cell_radii();
+            assert(raw_radii.size() == input.directions.size());
+            double weight_sum = 0.0;
+            double raw_weight_sum = 0.0;
+            std::vector<double> raw_weights(input.directions.size(), 0.0);
             for (std::size_t i = 0; i < input.directions.size(); ++i)
             {
                 const auto &point = input.directions[i];
@@ -971,15 +976,152 @@ void test_gamma_cell_quadrature_in_rotated_and_sheared_bases(const BlacsCtxtHand
                 const double x = c * u[0] + s * u[1], y = -s * u[0] + c * u[1];
                 const double radius = 0.5 / std::max({std::abs(x), 5.0 * std::abs(y),
                                                        std::abs(u[2]) / 0.75});
-                // Strict 2D exports physical radii. 3D folds the radius
-                // into the weight for a box of volume 1 * 0.2 * 0.75.
-                const double actual = planar ? point.qmax / librpa_int::TWO_PI :
-                    std::cbrt(point.weight * 3.0 * 0.15 /
-                              (2.0 * librpa_int::TWO_PI * grid.weights[i]));
-                assert(std::isfinite(actual));
-                require_double_close(actual, radius, 1e-12);
+                assert(std::isfinite(raw_radii[i]));
+                require_double_close(raw_radii[i], radius, 1e-12);
+                if (planar)
+                {
+                    require_double_close(point.qmax / librpa_int::TWO_PI, radius, 1e-12);
+                }
+                else
+                {
+                    raw_weights[i] = 2.0 * librpa_int::TWO_PI * grid.weights[i] *
+                                     std::pow(radius, 3) / (3.0 * 0.15);
+                    raw_weight_sum += raw_weights[i];
+                    weight_sum += point.weight;
+                }
+            }
+            if (!planar)
+            {
+                require_double_close(weight_sum, 1.0, 1e-12);
+                for (std::size_t i = 0; i < input.directions.size(); ++i)
+                    require_double_close(input.directions[i].weight,
+                                         raw_weights[i] / raw_weight_sum, 1e-12);
+            }
+            else
+            {
+                // Verify strict-2D trace-log average accepts the rotated/sheared
+                // rectangular cell and preserves a constant integrand exactly.
+                std::vector<double> qx(input.directions.size()), qy(input.directions.size()),
+                    aw(input.directions.size()), qmax(input.directions.size());
+                for (std::size_t i = 0; i < input.directions.size(); ++i)
+                {
+                    qx[i] = input.directions[i].direction[0];
+                    qy[i] = input.directions[i].direction[1];
+                    aw[i] = input.directions[i].weight;
+                    qmax[i] = input.directions[i].qmax;
+                }
+                matrix_m<std::complex<double>> zero_head(3, 3, MAJOR::COL);
+                matrix_m<std::complex<double>> unit_schur(3, 3, MAJOR::COL);
+                unit_schur(0, 0) = unit_schur(1, 1) = unit_schur(2, 2) = 1.0;
+                const std::complex<double> trace_body{-0.35, 0.0};
+                const std::complex<double> logdet_body = std::log(std::complex<double>(1.35, 0.0));
+                double norm_sum = 0.0;
+                const auto avg = librpa_int::compute_strict_2d_rpa_chi0v_trace_log_average(
+                    zero_head, unit_schur, trace_body, logdet_body, qx, qy, aw, qmax,
+                    input.gamma_area, &norm_sum);
+                require_double_close(norm_sum, 1.0, 1e-14);
+                assert_complex_close(avg, trace_body + logdet_body, 1e-13);
             }
         }
+
+    // Anisotropic strict-2D rectangular cell whose raw 5000-point area ratio
+    // exceeds 1 + 1e-6: (0,5,0), (-10,0,0), (0,0,20) Bohr with 1x2x1 mesh
+    // (half-widths 0.025 and 0.1 in internal reciprocal units).
+    {
+        PeriodicBoundaryData pbc;
+        pbc.set_latvec({0.0, 5.0, 0.0, -10.0, 0.0, 0.0, 0.0, 0.0, 20.0});
+        pbc.set_period(1, 2, 1);
+        const AtomicBasis aux3({3});
+        diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, aux3, {0.5},
+                         1, 2, 1, 3, pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+        model.use_2d_dielectric = true;
+        model.init(0.0, {});
+        model.cal_head();
+        model.init_wing(0.0, {});
+        model.set_0_wing();
+        librpa_int::RpaHeadwingSettings settings;
+        settings.use_2d_dielectric = true;
+
+        const double t = 0.35;
+        const std::complex<double> expected = std::log(1.0 + t) - t;
+        const auto st_in = model.get_sternheimer_rpa_headwing_input(0, settings);
+        ComplexMatrix coul(3, 3), resp_m(3, 3);
+        coul(0, 0) = 9.0;
+        coul(1, 1) = 4.0;
+        coul(2, 2) = 1.0;
+        resp_m(1, 1) = -4.0 * t;
+        const auto st_res = librpa_int::compute_sternheimer_rpa_frequency_headwing(
+            coul, resp_m, st_in, 1, 0.5, 1.0, 1.0, 1e-12);
+        assert_complex_close(st_res.integrand, expected, 1e-12);
+
+        ArrayDesc desc(blacs_h);
+        desc.init_square_blk(3, 3, 0, 0);
+        auto sqrtv = init_local_mat<std::complex<double>>(desc, MAJOR::COL);
+        const double diag_s[3] = {3.0, 2.0, 1.0};
+        for (int i = 0; i < 3; ++i)
+        {
+            const int r = desc.indx_g2l_r(i), c = desc.indx_g2l_c(i);
+            if (r >= 0 && c >= 0) sqrtv(r, c) = diag_s[i];
+        }
+        model.wing_mu_to_lambda(sqrtv, desc, 3);
+        auto response = init_local_mat<std::complex<double>>(desc, MAJOR::COL);
+        const int r1 = desc.indx_g2l_r(1), c1 = desc.indx_g2l_c(1);
+        if (r1 >= 0 && c1 >= 0) response(r1, c1) = -t;
+        const auto ordinary = model.compute_rpa_trace_log_average(response, 0, desc, settings);
+        assert_complex_close(ordinary, expected, 1e-12);
+    }
+
+    // Anisotropic 3D rectangular cell whose raw 5810-point Lebedev volume ratio
+    // is ~1.133123: (0,5,0), (-50,0,0), (0,0,5) Bohr with 1x10x1 mesh.
+    // Both ordinary and Sternheimer 3D RPA consumers must preserve a constant
+    // regular body integrand log(1 + t) - t without raw-weight amplification.
+    {
+        PeriodicBoundaryData pbc;
+        pbc.set_latvec({0.0, 5.0, 0.0, -50.0, 0.0, 0.0, 0.0, 0.0, 5.0});
+        pbc.set_period(1, 10, 1);
+        const AtomicBasis aux3({3});
+        diele_func model(mf, velocity, {{0.0, 0.0, 0.0}}, basis, aux3, {0.5},
+                         1, 2, 1, 3, pbc, librpa_int::global::mpi_comm_global_h, blacs_h);
+        model.use_2d_dielectric = false;
+        model.init(0.0, {});
+        model.cal_head();
+        model.init_wing(0.0, {});
+        model.set_0_wing();
+        librpa_int::RpaHeadwingSettings settings;
+        settings.use_2d_dielectric = false;
+
+        const double t = 0.35;
+        const std::complex<double> expected = std::log(1.0 + t) - t;
+        const auto st_in = model.get_sternheimer_rpa_headwing_input(0, settings);
+        double st_weight_sum = 0.0;
+        for (const auto &pt : st_in.directions) st_weight_sum += pt.weight;
+        require_double_close(st_weight_sum, 1.0, 1e-12);
+
+        ComplexMatrix coul(3, 3), resp_m(3, 3);
+        coul(0, 0) = 9.0;
+        coul(1, 1) = 4.0;
+        coul(2, 2) = 1.0;
+        resp_m(1, 1) = -4.0 * t;
+        const auto st_res = librpa_int::compute_sternheimer_rpa_frequency_headwing(
+            coul, resp_m, st_in, 1, 0.5, 1.0, 1.0, 1e-12);
+        assert_complex_close(st_res.integrand, expected, 1e-12);
+
+        ArrayDesc desc(blacs_h);
+        desc.init_square_blk(3, 3, 0, 0);
+        auto sqrtv = init_local_mat<std::complex<double>>(desc, MAJOR::COL);
+        const double diag_s[3] = {3.0, 2.0, 1.0};
+        for (int i = 0; i < 3; ++i)
+        {
+            const int r = desc.indx_g2l_r(i), c = desc.indx_g2l_c(i);
+            if (r >= 0 && c >= 0) sqrtv(r, c) = diag_s[i];
+        }
+        model.wing_mu_to_lambda(sqrtv, desc, 3);
+        auto response = init_local_mat<std::complex<double>>(desc, MAJOR::COL);
+        const int r1 = desc.indx_g2l_r(1), c1 = desc.indx_g2l_c(1);
+        if (r1 >= 0 && c1 >= 0) response(r1, c1) = -t;
+        const auto ordinary = model.compute_rpa_trace_log_average(response, 0, desc, settings);
+        assert_complex_close(ordinary, expected, 1e-12);
+    }
 }
 
 void test_gamma_cell_voronoi_quadrature(const BlacsCtxtHandler &blacs_h)

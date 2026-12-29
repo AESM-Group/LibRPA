@@ -36,13 +36,41 @@ prefix_lri_coeff_hartree = v1_Cs_hartree_shrinked_data
 use_shrink_abfs = true
 ```
 
-The target Hamiltonian becomes
-`H_DFT - Vxc_DFT + V_H[D_t-D_DFT] + Sigma_x,t + Vc,t`. The density is rebuilt
-from the entering eigenvectors and their physical k-weighted occupations,
-summing spin channels and diagonal spinor components. The Hartree difference
-is the same scalar spatial AO operator for both collinear spin channels. The
-initial DFT state has zero density difference. This adds feedback between QSGW
-updates; it does not add an inner Hartree SCF loop or change the mixing/cut rules.
+Each outer update constructs exchange and the static correlation potential
+once. The default then solves a fixed-XC Hartree problem even for
+`qsgw_max_iter = 1`. The QP diagnostic still refers to the entering state.
+
+```ini
+qsgw_hartree_inner = true
+qsgw_hartree_max_iter = 80
+qsgw_hartree_tol_ev = 1.0e-9
+```
+
+The initial DFT state has zero density difference. Each inner trial
+diagonalizes the grid Hamiltonian, refills the global occupations, sums the
+spin-diagonal densities with their physical k weights and builds
+`V_H[D_trial - D_DFT]`. This scalar spatial operator is projected into the
+original KS basis. The entering active window stays fixed throughout the
+solve. Only the mesh enters the density. Band eigenvalues are computed once
+at the accepted field. The [Hartree guide](hartree.md) describes the inputs.
+
+The log reports one line per trial. The maximum absolute unmixed potential
+residual in eV is checked first on the AO grid. If that passes, the check
+includes all fixed KS entries on the grid and both representations on the
+loaded path. The trial is accepted only when every check passes. The
+inner solver uses a 0.20 damped update and up to six AO residuals for
+DIIS. The outer mixer and outer eigenvalue stopping test remain separate.
+Exhausting the inner iteration limit stops the update before HR or checkpoint
+publication for that step. Inspect the residual history before increasing
+the inner limit. Reducing the tolerance makes acceptance stricter.
+
+Set `qsgw_hartree_inner = false` to use the previous lagged update with
+the entering field. Set `qsgw_update_hartree = false` to disable both
+feedback modes. In matrix traces, `raw_h` retains the outer candidate with
+the entering field. `mixed_h` is the actual diagonalized Hamiltonian.
+The outer Hamiltonian residual compares the raw candidate to the previous
+Hamiltonian. The Hartree CSV reports the output-density field, which agrees
+with the accepted trial within the inner tolerance.
 
 `prefix_coul_hartree` must contain the matched **bare three-dimensional q=0
 auxiliary metric with G=0 set to zero**, in Hartree. Its zero mode fixes the
@@ -220,7 +248,7 @@ reference basis remain complete.
 
 The selected cut applies when assembling the SCF-grid update and again after
 mixing; an optional band-path update uses the same rule. The HR exporter
-serializes this actual post-cut operator immediately before diagonalization.
+serializes the post-cut operator used for the accepted diagonalization.
 To select the shifted-cut HR requested for topology, use:
 
 ```ini
@@ -467,16 +495,22 @@ qsgw_mixer = linear
 qsgw_mixing_beta = 0.2
 ```
 
-For single-k `linear`, `H_next = H_in + beta * (H_out - H_in)` with
-`beta = qsgw_mixing_beta` (default 0.2); beta 1 gives the direct-update result.
-`none` accepts the new Hamiltonian directly. Grid and band path use the same
-effective fraction; band-path presence and its point count do not select the
-mixing route. This is an input convention for single-k supercells, not a
-physical isolation test: a Gamma-only solid also enters the single-k route
-and can select `none`. It does not change geometry, Coulomb, or head/wing.
-The obsolete `qsgw_system_type` key must be removed from inputs; specifying it
-is an input error. The band Hamiltonian cut is applied before and after
-mixing, so excluded states obey the cut exactly.
+For single-k `linear`, the outer mixing step forms
+`B_t = H_in + beta * (H_out - H_in)` with `beta = qsgw_mixing_beta`
+(default 0.2), followed by any selected cut; beta 1 gives the direct-update
+outer candidate. `none` accepts the new outer Hamiltonian directly. When
+`qsgw_update_hartree = true` and `qsgw_hartree_inner = true`, the fixed-XC
+inner solve then adds the active projected Hartree field increment at unit
+weight relative to the reconstructed entering field `v_t`:
+`H(v) = B_t + A_t P(v - v_t)` (see `docs/theory/qsgw/hartree_inner.md`).
+Grid and band path use the same effective outer fraction; band-path presence
+and its point count do not select the mixing route. This is an input
+convention for single-k supercells, not a physical isolation test: a
+Gamma-only solid also enters the single-k route and can select `none`. It does
+not change geometry, Coulomb, or head/wing. The obsolete `qsgw_system_type`
+key must be removed from inputs; specifying it is an input error. The band
+Hamiltonian cut is applied before and after outer mixing, so excluded states
+obey the cut exactly.
 
 `qsgw_iterations.dat` records the iteration number, largest eigenvalue change
 (eV), Hamiltonian residual L2 and maximum norms (Ha), Fermi energy and gap (eV),
@@ -523,15 +557,17 @@ reference and a full, unshifted uniform SCF mesh. Shifted-mesh export
 is rejected before the first GW update; paired IBZ input uses the expansion above; the old
 `qsgw_hr_export_full_mp_rgrid` selector is not needed or supported.
 
-After mixing and the cut actually selected by the task, but **before
-diagonalization**, the driver writes
+A fresh calculation first writes `output_dir/hrsS_nao_qsgw_iter_0000.csr` for
+the entering DFT Hamiltonian (or, on restart, writes the restored state under
+the saved iteration number). For each subsequent update, after grid
+diagonalization, occupation refill, inner Hartree acceptance (when enabled),
+and any band diagonalization have succeeded, the driver writes
 `output_dir/hrsS_nao_qsgw_iter_NNNN.csr`, with a one-based spin index S and
-global iteration N. This is the exact fixed-reference operator passed to
-diagonalization, including all retained and cut-state blocks. Its AO
-embedding uses the immutable initial KS coefficients and S, so it does not
-require the new eigenvectors. A fresh calculation also writes iteration 0000
-for the actual entering PBE Hamiltonian. A restart writes its restored state
-under the saved iteration number and then continues global numbering.
+global iteration N. This is the exact fixed-reference operator diagonalized
+for the accepted state, including all retained and cut-state blocks; its AO
+embedding uses the immutable initial KS coefficients and S. The checkpoint is
+written afterward, so an exported HR file alone does not certify checkpoint
+completion.
 
 The selected export reconstruction preserves the matching native DFT
 Hamiltonian and inverse-transforms only the complete current correction:
@@ -594,13 +630,13 @@ union; S/r are neither trimmed nor folded into the BvK mesh. Each complete
 CSR file is published through a temporary-file rename. Iteration 0 is the
 original DFT operator; iteration N enters the screening for update N+1.
 
-HR N is an operator snapshot written before diagonalization. If a later
-diagonalization or occupation update fails, this file can exist without a
-completed iteration N checkpoint. Successful iterations continue to write
-the normal checkpoint after occupations update; its default filename still
-retains only the latest completed iteration. Per-iteration HR output does
-not create per-iteration checkpoint archives or replace the native input
-required for continuation.
+The starting HR represents the DFT or restored state. For each subsequent
+update the driver writes HR after the grid occupations and any band
+diagonalization have succeeded. With the inner loop enabled, only the
+accepted trial is exported. The checkpoint is written later, so an HR
+file alone does not establish that the checkpoint was saved. The default
+checkpoint filename retains only the latest completed iteration. Restart
+still requires the native input.
 
 `utilities/pyatb_qsgw.py` supplies `load_qsgw_model`: `nspin=1` loads a scalar
 model or a selected collinear channel, and `nspin=4` loads the complete SOC
@@ -663,8 +699,8 @@ of 3 computes updates 2 and 3. The maximum must exceed the saved iteration;
 the minimum and stopping tolerance may also change. New traces begin at the
 restored boundary, so a separate output directory preserves earlier traces.
 
-With `qsgw_update_hartree=true`, the format adds 200 to the corresponding
-checkpoint version and checks the dedicated bare q=0 metric, unwrapped
+With Hartree feedback the format adds 300 for the inner solve or 200 for
+lagged feedback. A restart requires the same mode. The reader checks the dedicated bare q=0 metric, unwrapped
 LRI coefficients, BvK convention and actual atom-pair image mapping. A restart
 cannot switch Hartree feedback on or off. Earlier +100 checkpoints used the
 direct-R Hartree path and require a fresh start. The initial DFT density remains
@@ -683,13 +719,16 @@ requires the same path metadata, band E/C, and full band Vxc inputs; a
 grid-only checkpoint cannot acquire a band channel by adding those files.
 
 The reader checks dimensions, reference eigenpairs, Vxc, k coordinates/weights,
-cut policy, effective fixed mixing fraction, frequency count and head mode.
+cut policy, effective fixed mixing fraction, frequency count, head mode, and
+Hartree feedback mode.
 The automatically selected route uses the existing effective-beta checkpoint
 check without changing the checkpoint format. Older mixed single-k molecular
-calculations can continue with the same mixer and beta, without a system-type
-setting. Periodic-route checkpoints with effective beta below 1 cannot
-continue under the new policy because the existing beta check rejects the
-change; effective-beta-1 checkpoints remain compatible.
+calculations can continue with the same mixer, beta, and matching Hartree
+feedback mode, without a system-type setting. Periodic-route checkpoints with
+effective beta below 1 cannot continue under the new policy because the
+existing beta check rejects the change; effective-beta-1 checkpoints remain
+compatible when their Hartree feedback mode also matches (existing `+200`
+lagged-Hartree checkpoints require `qsgw_hartree_inner = false`).
 Other producer files and numerical controls must also remain unchanged; the
 checkpoint does not validate every input. MPI size can change because these
 tasks require replicated wavefunctions. This experimental binary format

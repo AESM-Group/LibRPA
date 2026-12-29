@@ -91,6 +91,19 @@ the downstream self-energy and continuation code.
   1e-9 Ha iteration threshold, returning finite roots across all grid
   and path points. The path checks reject every NaN. The symmetry-reduced
   k-grid input keeps its original solver settings.
+* **RPA head/wing (`qavg`)**: Three optical RPA fixtures are updated for
+  normalized angular quadrature weights:
+  `rpa_abacus_BN_headwing_sym_shrink_v1_libri` (ordinary 3D RPA, $\Gamma$
+  contribution changes from `-0.0886164` to `-0.088594678843` Ha, total
+  `-0.375934152` to `-0.375912381` Ha),
+  `rpa_abacus_BN_sternheimer_headwing_v1` (3D Sternheimer RPA, $\Gamma$
+  contribution `-3.181898736677e-2` to `-3.181117022699e-2` Ha, total
+  `-3.189000799689e-2` to `-3.188219085711e-2` Ha, dividing out the raw
+  5810-point FCC-cell Lebedev volume ratio `1.0002457357` while leaving
+  non-$\Gamma$ contributions unchanged), and
+  `rpa_abacus_H2_strict2d_headwing_v1_libri` (strict-2D RPA, $\Gamma$
+  contribution `-6.150950820566e-2` to `-6.150947582840e-2` Ha, dividing
+  out the raw 5000-point square angular area ratio `1.000000526379`).
 
 The independent and production runs agree in the printed energy tables
 and path values (`0.000e+00` printed diff) at the same settings. The
@@ -147,12 +160,10 @@ under `librpa` folder.
 
 ## Run automatic regression test and analysis
 
-The automatic regression driver reads test definitions from `testsuite.xml`,
-prepares a fresh workspace, runs selected test cases, and compares generated
-outputs with the reference data under `refs/`.
-
-The entry point for automatic test is the Python script `run_regression.py`.
-To list the available test cases after applying build and runtime filters:
+Run the following commands in `regression_tests/`. The first command lists
+the cases in `testsuite.xml` that apply to a LibRI build with four MPI
+ranks and one thread per rank. For a build without LibRI, omit
+`--use-libri` from both commands.
 
 ```bash
 python3 run_regression.py list \
@@ -161,7 +172,10 @@ python3 run_regression.py list \
   --nthreads 1
 ```
 
-To run tests and immediately perform the diff analysis:
+Use the same selection options with `full` to run the cases and compare
+the results with the references in `refs/`. Choose a fresh workspace (`-d`) and log
+file (`-o`) for each run. Reusing a workspace with `-f` can overwrite
+previous results.
 
 ```bash
 python3 run_regression.py full /path/to/build/chi0_main.exe \
@@ -170,13 +184,19 @@ python3 run_regression.py full /path/to/build/chi0_main.exe \
   --nthreads 1 \
   --mpiexec "mpirun --bind-to none" \
   --verbose \
-  -o regression.log
+  -d workspace_np4 -o np4.log
 ```
 
-The `full` mode writes normal terminal output and also records the same report
-to the file selected by `-o/--output` (default: `regression.log`). The LibRPA
-stdout/stderr of each case are stored separately in the workspace, for example
-`workspace/testcases/${CASE}/librpa/librpa.out` and `librpa.err`.
+For example, to select just the silicon symmetry test, append
+`--only g0w0_aims_Si_sym_libri` to both commands. This case requires
+`--use-libri` even when you specify it by name. Check the case names and
+the number of tests run. If the build or runtime filters exclude every
+case, the driver can report success with `0 tests run`.
+
+The `full` command writes the report to the terminal and to the file selected
+by `-o/--output` (default `regression.log`). In this example, the driver
+saves each case's standard output and error in `librpa.out` and `librpa.err`
+under `workspace_np4/testcases/${CASE}/librpa/`.
 
 Useful options:
 

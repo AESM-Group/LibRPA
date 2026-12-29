@@ -2173,7 +2173,9 @@ void verify_gamma_wc_isotropic_screening(const BlacsCtxtHandler &blacs_h, const 
                 const auto actual_value = actual.complex_q.at(freq).at(q0)(i, j);
                 const auto expected_value =
                     expected(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
-                local_error = std::max(local_error, std::abs(actual_value - expected_value));
+                const double error = std::abs(actual_value - expected_value);
+                local_error = std::isfinite(error) ? std::max(local_error, error)
+                                                   : std::numeric_limits<double>::infinity();
             }
         double max_error = 0.0;
         MPI_Allreduce(&local_error, &max_error, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
@@ -2240,7 +2242,9 @@ void verify_gamma_wc_isotropic_screening(const BlacsCtxtHandler &blacs_h, const 
             {
                 const auto av = actual_aniso.complex_q.at(freq).at(q0)(i, j);
                 const auto ev = exp_aniso(desc_aux.indx_l2g_r(i), desc_aux.indx_l2g_c(j));
-                loc_err = std::max(loc_err, std::abs(av - ev));
+                const double error = std::abs(av - ev);
+                loc_err = std::isfinite(error) ? std::max(loc_err, error)
+                                               : std::numeric_limits<double>::infinity();
             }
         double max_err = 0.0;
         MPI_Allreduce(&loc_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
@@ -2251,9 +2255,112 @@ void verify_gamma_wc_isotropic_screening(const BlacsCtxtHandler &blacs_h, const 
     }
 }
 
+void verify_gamma_wc_lattice_invariance_and_extreme_anisotropy(const BlacsCtxtHandler &blacs_h,
+                                                               const bool gpu)
+{
+    // 1. Lattice-representation invariance: direct rows (0,L,0), (-2L,0,0), (0,0,L)
+    //    and diag(2L,L,L) describe the same physical orthorhombic cell. With an
+    //    anisotropic s/p dielectric head (gaps 1, 3, 3 Ha), both representations
+    //    must produce identical Gamma Wc (previously G*d vs G^T*d swapped x/y widths).
+    // 2. Unimodular sheared cubic lattice L*[[21,-10,4],[-10,5,-2],[4,-2,1]] and
+    //    extreme aspect-ratio cell diag(L, 400L, 400L) at zero response must both
+    //    give exact Wc = 0.
+    constexpr double L = 4.0;
+    auto run_single_gamma = [&](const std::array<double, 9> &latvec, bool zero_response)
+    {
+        PeriodicBoundaryData pbc;
+        pbc.set_latvec({latvec[0], latvec[1], latvec[2], latvec[3], latvec[4], latvec[5],
+                        latvec[6], latvec[7], latvec[8]});
+        pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        constexpr int nb = 4;
+        constexpr int naux = 1;
+        AtomicBasis wfc_basis({nb}), aux_basis({naux});
+        aux_basis.set_l_shells({{0}});
+        MeanField mf(1, 1, nb, nb);
+        mf.get_eigenvals()[0](0, 0) = 0.0;
+        mf.get_eigenvals()[0](0, 1) = 1.0;
+        mf.get_eigenvals()[0](0, 2) = 3.0;
+        mf.get_eigenvals()[0](0, 3) = 3.0;
+        mf.get_weight()[0](0, 0) = 2.0;
+        for (int b = 1; b != nb; ++b) mf.get_weight()[0](0, b) = 0.0;
+        TFGrids grids(1);
+        grids.generate_evenspaced_tf(0.2, 0.1, 0.25, 0.1);
+        KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs),
+                                        MPI_COMM_WORLD, 1);
+        ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+        desc_wfc.init(nb, nb, 1, 1, 0, 0);
+        desc_aux.init(naux, naux, 1, 1, 0, 0);
+        const SymmetryContext context;
+        Chi0 chi0(mf, wfc_basis, aux_basis, pbc, context, grids, kctx, desc_wfc, false, false);
+        atpair_k_cplx_mat_t bare_blocks, cut_blocks;
+        using ResponseMap =
+            std::map<double,
+                     std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+        auto &response_blocks = const_cast<ResponseMap &>(chi0.get_chi0_q());
+        const auto &q0 = pbc.klist.front();
+        if (blacs_h.myid == 0)
+        {
+            auto v = std::make_shared<ComplexMatrix>(1, 1);
+            auto vc = std::make_shared<ComplexMatrix>(1, 1);
+            (*v)(0, 0) = 4.0;
+            (*vc)(0, 0) = 2.25;
+            bare_blocks[0][0][q0] = v;
+            cut_blocks[0][0][q0] = vc;
+            auto &chi = response_blocks[grids.get_freq_nodes().front()][q0][0][0];
+            chi.create(1, 1);
+            chi.zero_out();
+        }
+        velocity_matrix_t velocity;
+        initialize_velocity_matrix(velocity, 1, 1, nb);
+        if (!zero_response)
+        {
+            const double gaps[3] = {1.0, 3.0, 3.0};
+            for (int dir = 0; dir != 3; ++dir)
+            {
+                velocity[0][0][dir](0, dir + 1) = std::complex<double>(0.0, gaps[dir] * 0.5);
+                velocity[0][0][dir](dir + 1, 0) = std::complex<double>(0.0, -gaps[dir] * 0.5);
+            }
+        }
+        diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis,
+                            grids.get_freq_nodes(), nb, nb, 1, naux, pbc,
+                            global::mpi_comm_global_h, blacs_h);
+        headwing.init(0.0, bare_blocks);
+        headwing.cal_head();
+        headwing.init_wing(0.0, bare_blocks);
+        headwing.set_0_wing();
+        const auto actual = compute_Wc_freq_q(
+            chi0, bare_blocks, cut_blocks, 0.0, true, 53, {1.0}, &headwing, blacs_h, desc_aux,
+            false, ".", gpu, "scalapack", "scalapack");
+        const auto freq = grids.get_freq_nodes().front();
+        std::complex<double> local_val = 0.0;
+        if (desc_aux.m_loc() == 1 && desc_aux.n_loc() == 1)
+            local_val = actual.complex_q.at(freq).at(q0)(0, 0);
+        std::complex<double> global_val = 0.0;
+        MPI_Allreduce(&local_val, &global_val, 1, MPI_CXX_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD);
+        return global_val;
+    };
+
+    const auto wc_canonical =
+        run_single_gamma({2.0 * L, 0.0, 0.0, 0.0, L, 0.0, 0.0, 0.0, L}, false);
+    const auto wc_reordered =
+        run_single_gamma({0.0, L, 0.0, -2.0 * L, 0.0, 0.0, 0.0, 0.0, L}, false);
+    assert(std::isfinite(wc_canonical.real()) && std::isfinite(wc_reordered.real()));
+    assert(std::abs(wc_canonical) > 1e-3);
+    assert(std::abs(wc_canonical - wc_reordered) < 1e-12);
+
+    const auto wc_unimodular_zero = run_single_gamma(
+        {21.0 * L, -10.0 * L, 4.0 * L, -10.0 * L, 5.0 * L, -2.0 * L, 4.0 * L, -2.0 * L, L}, true);
+    assert(std::isfinite(wc_unimodular_zero.real()) && std::abs(wc_unimodular_zero) < 1e-12);
+
+    const auto wc_anisotropic_zero =
+        run_single_gamma({L, 0.0, 0.0, 0.0, 400.0 * L, 0.0, 0.0, 0.0, 400.0 * L}, true);
+    assert(std::isfinite(wc_anisotropic_zero.real()) && std::abs(wc_anisotropic_zero) < 1e-12);
+}
+
 void test_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bool gpu = false)
 {
     verify_gamma_wc_isotropic_screening(blacs_h, gpu);
+    verify_gamma_wc_lattice_invariance_and_extreme_anisotropy(blacs_h, gpu);
     for (const bool rank_deficient : {true, false})
         for (const bool zero_response : {true, false})
             verify_gamma_wc_retained_identity(blacs_h, rank_deficient, zero_response, 3, 1, false, gpu);

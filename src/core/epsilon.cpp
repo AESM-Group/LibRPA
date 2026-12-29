@@ -3292,10 +3292,10 @@ WcFreqQResult compute_Wc_freq_q_impl(
                     else
 #endif
                     {
-                        // Add the filtered projector F and subtract I to remove
-                        // the retained projector. For unnormalized 3D weights
-                        // the rewrite has already matched the bare head to
-                        // the same quadrature. Strict 2D bypasses this step.
+                        // The normalized 3D rewrite returns the inverse on the
+                        // retained subspace. Adding the filtered projector F and
+                        // subtracting I removes the retained projector I - F.
+                        // Strict 2D already returns the complete Wc average.
                         const int n_filtered = n_abf - as_int(n_nonsingular);
                         if (n_filtered > 0)
                         {

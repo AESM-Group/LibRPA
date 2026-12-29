@@ -90,13 +90,13 @@ $$
 D+\sum_j \tilde{\rho}_j\frac{hh^\dagger+Au_j u_j^T A^\dagger}{u_j^T L u_j}.
 $$
 
-Every constant integrand is integrated exactly:
-- at zero response ($\chi_0 \to 0$, $L=I$, $A=0$), $W\to v$ and $W_c\to 0$;
-- for any isotropic dielectric ($L=\varepsilon I$, $A=0$), the head is
-  exact ($1/\varepsilon$ for $W$ and $1/\varepsilon - 1$ for $W_c$),
-  including the metallic limit $\varepsilon\to\infty$;
-- both head and wing-body terms share the same angular measure, matching the
-  normalized cRPA path.
+The normalized weights integrate every constant exactly. At zero response
+the averaged inverse equals $P$, so subtracting $P$ gives $W_c=0$.
+For $L=\varepsilon I$ and $A=0$, the coefficient of $hh^\dagger$ in the
+averaged inverse is $1/\varepsilon$, including the limit
+$\varepsilon\to\infty$. With the external Coulomb square root $C$,
+the head contributes $(1/\varepsilon-1)C hh^\dagger C$ to $W_c$.
+The head and wing-induced body terms use the same measure as in cRPA.
 
 For anisotropic systems ($u^T L u$ varying with direction), a residual
 Lebedev angular error remains across cell edges; eliminating it requires
