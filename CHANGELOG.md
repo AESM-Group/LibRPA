@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Unified analytic head/wing optical selection (`option_dielect_func = 3, 4, 53`,
+  `replace_w_head`, and `use_2d_dielectric` checks) across G0W0, QSGW, the
+  standalone driver, and public APIs, and enabled three-dimensional option 53
+  for QSGW with `current_hr` or `rotate_reference` velocity. Existing defaults
+  are unchanged.
+
+### Fixed
+
+- Recognized explicit reciprocal-lattice representatives of Γ in GW screening
+  and RPA `use_rpa_gamma = false` filtering, aligned independent PyATB
+  velocity-bundle gauges on the `rotate_reference` QSGW path, treated
+  thresholded missing Coulomb blocks as zero in Wc assembly with collective
+  shape validation, rejected `read_sigc_mat_rf = true` in ordinary QSGW, and
+  hardened FHI-aims momentum file validation.
+
 ## [0.10.0] - 2026-12-28
 
 ### Breaking changes

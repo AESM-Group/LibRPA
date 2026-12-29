@@ -40,11 +40,31 @@ void test_selects_requested_total()
     require_close(driver::select_rpa_q_total(totals, false), {-0.3, 0.0});
 }
 
+void test_recognizes_reciprocal_lattice_gamma_representative()
+{
+    constexpr double a = 5.0;
+    constexpr double gx = 6.283185307179586476925286766559 / a;
+    const std::array<double, 9> latvec{a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a};
+
+    assert(driver::is_rpa_gamma_point({0.0, 0.0, 0.0}, latvec));
+    assert(driver::is_rpa_gamma_point({gx, 0.0, 0.0}, latvec));
+    assert(!driver::is_rpa_gamma_point({0.5 * gx, 0.0, 0.0}, latvec));
+
+    const std::vector<driver::RpaQContribution> singleton_shifted = {
+        {{gx, 0.0, 0.0}, {-1.25, 0.0}},
+    };
+    const auto totals = driver::sum_rpa_q_contributions(singleton_shifted, &latvec);
+    assert(totals.gamma_count == 1);
+    require_close(driver::select_rpa_q_total(totals, true), {-1.25, 0.0});
+    require_close(driver::select_rpa_q_total(totals, false), {0.0, 0.0});
+}
+
 }  // namespace
 
 int main()
 {
     test_separates_gamma_without_renormalizing_remaining_qpoints();
     test_selects_requested_total();
+    test_recognizes_reciprocal_lattice_gamma_representative();
     return 0;
 }

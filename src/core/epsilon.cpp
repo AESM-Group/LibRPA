@@ -1,3 +1,4 @@
+#include "../utils/gw_options.h"
 #include "epsilon.h"
 #include <math.h>
 #include <omp.h>
@@ -1169,14 +1170,15 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
             //     //        str(coul_block).c_str());
             // }
 
+            temp_block.zero_out();
             if (IJq_coul.size() > 0)
             {
                 collect_block_from_ALL_IJ_Tensor(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
                                                 qa, true, C_ONE, IJq_coul, MAJOR::ROW);
-                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                              coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                              blacs_h.ictxt);
             }
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                          coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                                          blacs_h.ictxt);
             double block_end = omp_get_wtime();
             printf_comm_coll(comm_h, "Vq Time  myid: %d  arr_time: %f  comm_time: %f   block_time: %f   pair_size: %zu\n",comm_h.myid,arr_end-vq_begin, comm_end-comm_begin, block_end-block_begin,set_IJ_nabf_nabf.size());
             comm_h.barrier();
@@ -1196,7 +1198,7 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
         // lib_printf("coul_block\n%s", str(coul_block).c_str());
         const bool replace_gamma_headwing =
             headwing_settings.enabled && headwing_settings.option_dielect_func == 3 &&
-            is_gamma_point(q);
+            is_gamma_point(q, chi0.pbc);
         matrix_m<std::complex<double>> sqrtveig_blacs;
         int n_nonsingular_headwing = 0;
         if (replace_gamma_headwing)
@@ -1302,14 +1304,15 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
                     comm_map2_first(comm_h.comm, chi0_libri, s0_s1.first, s0_s1.second);
                 // ofs_myid << "IJq_chi0" << endl << IJq_chi0;
                 double chi_end_comm = omp_get_wtime();
+                temp_block.zero_out();
                 if (IJq_chi0.size() > 0)
                 {
                     collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
                                                     qa, true, C_ONE, IJq_chi0, MAJOR::ROW);
-                    ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                                  chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                                  blacs_h.ictxt);
                 }
+                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                              chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                                              blacs_h.ictxt);
                 comm_h.barrier();
                 double chi_end_2d = omp_get_wtime();
 
@@ -2193,7 +2196,9 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
         for (const auto &mu : coulomb)
             for (const auto &nu : mu.second)
             {
-                const auto &v = nu.second.at(q);
+                const auto q_it = nu.second.find(q);
+                if (q_it == nu.second.end()) continue;
+                const auto &v = q_it->second;
                 const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
                 const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
                 if (!v || v->nr != nr || v->nc != nc)
@@ -2370,8 +2375,8 @@ WcFreqQResult compute_Wc_freq_q_impl(
                                                 chi0.pbc);
     const bool distributed_symmetry_chi0 = restore_chi0 && comm_h.nprocs > 1;
     const bool has_head_data = !epsmac_LF_imagfreq.empty();
-    const bool use_full_headwing = has_head_data &&
-        (option_dielect_func == 3 || option_dielect_func == 53);
+    const auto optical = librpa_int::gw_optics(option_dielect_func);
+    const bool use_full_headwing = has_head_data && optical.wing;
     const auto gamma_q = std::find_if(qpts.begin(), qpts.end(),
                                      [](const auto &q) { return is_gamma_point(q); });
     const bool gamma_only = qpts.size() == 1 && gamma_q != qpts.end() &&
@@ -2513,7 +2518,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
     };
     for (const auto &q : qpts)
     {
-        const bool gamma_point = is_gamma_point(q);
+        const bool gamma_point = is_gamma_point(q, chi0.pbc);
         const bool strict_2d_complete_wc_gamma = use_strict_2d_complete_wc_gamma_route(
             replace_w_head, option_dielect_func, df_headwing && df_headwing->use_2d_dielectric,
             gamma_point, has_head_data);
@@ -2647,14 +2652,19 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 }
             std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>> tensors;
             if (truncated) profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
-            for (const auto &[I, rights] : coulomb)
-                for (const auto &[J, points] : rights)
-                {
-                    const auto &vq = points.at(q);
-                    validate_coulomb_block_shape(stage, I, J, q, vq,
-                        chi0.atbasis_abf.get_atom_nb(I), chi0.atbasis_abf.get_atom_nb(J));
-                    set_tensor(tensors, value, I, J, *vq);
-                }
+            prepare_wc_input_collectively(comm_h, stage, [&]
+            {
+                for (const auto &[I, rights] : coulomb)
+                    for (const auto &[J, points] : rights)
+                    {
+                        const auto q_it = points.find(q);
+                        if (q_it == points.end()) continue;
+                        const auto &vq = q_it->second;
+                        validate_coulomb_block_shape(stage, I, J, q, vq,
+                            chi0.atbasis_abf.get_atom_nb(I), chi0.atbasis_abf.get_atom_nb(J));
+                        set_tensor(tensors, value, I, J, *vq);
+                    }
+            });
             if (truncated) profiler.stop("epsilon_prepare_coulwc_sqrt_1");
             gather_tile(tensors, value, transfer, block,
                         truncated ? "epsilon_prepare_coulwc_sqrt_2" : nullptr,
@@ -2746,7 +2756,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
         // Extract from V before power_hemat overwrites it with sqrt(V).
         std::vector<double> gamma_s_head;
         if ((!use_real_gamma && gamma_head_only && option_dielect_func == 5) ||
-            (gamma_full_headwing && option_dielect_func == 53))
+            (gamma_full_headwing && optical.s_projection))
             gamma_s_head = compute_gamma_s_head_vector(
                 chi0.atbasis_abf, coul_block, &desc_nabf_nabf_opt);
         if (debug_output) ofs_myid << get_timestamp() << " Start power hemat couleps\n";
@@ -2870,7 +2880,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
             desc_head_direction.set_ddla_handle(desc_nabf_nabf_opt.ddla_handle());
 #endif
             head_direction = init_local_mat<complex<double>>(desc_head_direction, MAJOR::COL);
-            if (option_dielect_func == 53)
+            if (optical.s_projection)
             {
                 if (n_nonsingular == 0)
                     throw LIBRPA_RUNTIME_ERROR("Gamma s-head/wing correction requires retained Coulomb modes");

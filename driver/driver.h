@@ -953,6 +953,8 @@ extern std::vector<int> &iks_band_eigvec_this;
 extern std::vector<std::pair<size_t, size_t>> local_atpair;
 extern std::vector<librpa_int::Vector3_Order<double>> &ibz_kpoints;
 extern std::vector<librpa_int::Vector3_Order<double>> &kfrac_band;
+extern bool &has_latvec;
+extern std::array<double, 9> &latvec_bohr;
 
 // Store basis convention label
 extern bool &is_basis_convention_read;

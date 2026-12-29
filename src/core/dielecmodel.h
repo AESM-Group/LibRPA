@@ -309,7 +309,9 @@ public:
     // Public access to the head/wing mean-field copy for driver-side validation
     // of producer eigenvector coverage. The driver must not expand or broadcast
     // eigenvectors here; k-parallel consumers use their kBLACS owner groups.
+    bool has_reference_wfc = false;
     MeanField &get_meanfield_df() { return meanfield_df; }
+    const MeanField &get_meanfield_df() const { return meanfield_df; }
     // Main IBZ occupations carry geometric star weights. Convert this owned
     // copy to the head/wing f/N_IBZ convention; PyATB snapshots already use it.
     void normalize_ibz_star_weighted_occupations();

@@ -1,4 +1,5 @@
 // Public API headers
+#include "../utils/gw_options.h"
 #include "librpa_enums.h"
 
 // Internal headers
@@ -423,6 +424,22 @@ void initialize_ds_g0w0(Dataset &ds, const LibrpaOptions &opts)
     global::profiler.stop("initialize_ds_g0w0");
 }
 
+static void evaluate_wing(Dataset &ds, diele_func &optical, const LibrpaOptions &opts)
+{
+    const auto &headwing_cs =
+        opts.use_shrink_abfs == LIBRPA_SWITCH_ON ? ds.cs_data_shrink : ds.cs_data;
+    optical.cal_wing(headwing_cs, opts.sqrt_coulomb_threshold, ds.vq);
+    optical.test_wing();
+}
+
+void evaluate_headwing(Dataset &ds, diele_func &optical, const LibrpaOptions &opts, bool need_wing)
+{
+    optical.init(opts.sqrt_coulomb_threshold, ds.vq);
+    optical.cal_head();
+    optical.test_head();
+    if (need_wing) evaluate_wing(ds, optical, opts);
+}
+
 std::unique_ptr<diele_func> make_analytic_headwing(Dataset &ds, const LibrpaOptions &opts,
                                                    bool need_wing,
                                                    const HeadwingBandSelection *excluded)
@@ -494,29 +511,13 @@ std::unique_ptr<diele_func> make_analytic_headwing(Dataset &ds, const LibrpaOpti
     }
     optical->normalize_ibz_star_weighted_occupations();
     if (excluded) optical->set_excluded_band_pairs(*excluded);
-    optical->init(opts.sqrt_coulomb_threshold, ds.vq);
-    optical->cal_head();
-    optical->test_head();
-
-    if (need_wing)
-    {
-        const auto &headwing_cs =
-            opts.use_shrink_abfs == LIBRPA_SWITCH_ON ? ds.cs_data_shrink : ds.cs_data;
-        optical->cal_wing(headwing_cs, opts.sqrt_coulomb_threshold, ds.vq);
-        optical->test_wing();
-    }
-
+    evaluate_headwing(ds, *optical, opts, need_wing);
     return optical;
 }
 
 void initialize_ds_headwing(Dataset &ds, const LibrpaOptions &opts, const bool need_wing)
 {
-    if (opts.replace_w_head != LIBRPA_SWITCH_ON ||
-        (opts.option_dielect_func != 3 && opts.option_dielect_func != 4 &&
-         opts.option_dielect_func != 53))
-    {
-        return;
-    }
+    if (!gw_optics(opts).head) return;
 
     global::profiler.start("initialize_ds_headwing");
 
@@ -528,10 +529,7 @@ void initialize_ds_headwing(Dataset &ds, const LibrpaOptions &opts, const bool n
 
     if (ds.p_headwing && need_wing)
     {
-        const auto &headwing_cs =
-            opts.use_shrink_abfs == LIBRPA_SWITCH_ON ? ds.cs_data_shrink : ds.cs_data;
-        ds.p_headwing->cal_wing(headwing_cs, opts.sqrt_coulomb_threshold, ds.vq);
-        ds.p_headwing->test_wing();
+        evaluate_wing(ds, *ds.p_headwing, opts);
         global::profiler.stop("initialize_ds_headwing");
         return;
     }

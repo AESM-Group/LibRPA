@@ -55,6 +55,8 @@ add_executable(
 target_link_libraries(test_velocity_reader PRIVATE librpa_file_reader)
 target_compile_options(test_velocity_reader PRIVATE -UNDEBUG)
 add_test(NAME test_velocity_reader COMMAND $<TARGET_FILE:test_velocity_reader>)
+add_test(NAME test_velocity_reader_mpi COMMAND mpirun -np 2 $<TARGET_FILE:test_velocity_reader>)
+set_tests_properties(test_velocity_reader test_velocity_reader_mpi PROPERTIES RESOURCE_LOCK velocity_reader_files)
 
 if(BUILD_SHARED_LIBS)
   foreach(target test_driver_params test_bz_mapping test_velocity_reader test_shrink_coulomb_basis)

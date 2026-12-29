@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,8 @@ struct ReaderState
     std::vector<std::size_t> nbs_wfc, nbs_aux, nbs_aux_shrink;
     std::vector<int> iks_eigvec_this, iks_band_eigvec_this;
     std::vector<librpa_int::Vector3_Order<double>> ibz_kpoints, kfrac_band;
+    bool has_latvec = false;
+    std::array<double, 9> latvec_bohr{};
     bool is_basis_convention_read = false;
     std::string basis_convention_label = "unknown";
 };

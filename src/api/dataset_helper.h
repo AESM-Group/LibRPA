@@ -52,6 +52,9 @@ bool resolve_use_symmetry_exx(const LibrpaOptions &opts, const PeriodicBoundaryD
 // Initialize G0W0 component
 void initialize_ds_g0w0(Dataset &ds, const LibrpaOptions &opts);
 
+// Both file and native inputs reach this point with their own normalized frame.
+void evaluate_headwing(Dataset &ds, diele_func &optical, const LibrpaOptions &opts, bool need_wing);
+
 // Build a fresh analytic head/wing from the Dataset, optionally excluding
 // weighted band pairs. Does not change Dataset::p_headwing or its output snapshots.
 // The returned object borrows Dataset inputs, which must outlive it.

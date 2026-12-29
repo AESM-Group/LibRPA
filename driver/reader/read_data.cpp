@@ -1223,63 +1223,123 @@ void read_velocity(ReaderContext &ctx, const string &file_path, const MeanField 
 void read_velocity_aims(ReaderContext &ctx, const MeanField &mf, const string &file_path,
                         const string &file_prefix, velocity_matrix_t &velocity)
 {
-
-    using std::cerr;
+    static_assert(sizeof(std::int32_t) == 4, "FHI-aims mommat header requires 32-bit int32_t");
     using std::complex;
-    using std::endl;
     using std::vector;
 
-    int nk = mf.get_n_kpoints();
-    int n_spins = mf.get_n_spins();
-    int nbands = mf.get_n_bands();
-    initialize_velocity_matrix(velocity, n_spins, nk, nbands);
+    const int nk = mf.get_n_kpoints();
+    const int n_spins = mf.get_n_spins();
+    const int nbands = mf.get_n_bands();
 
-    for (int ik = 0; ik < nk; ik++)
+    int local_failed = 0;
+    std::string local_error;
+    try
     {
-        std::stringstream ss;
-        ss << file_path << file_prefix << std::setfill('0') << std::setw(6) << ik + 1 << ".dat";
+        if (nk <= 0 || n_spins <= 0 || nbands <= 0)
+            throw std::invalid_argument(
+                "read_velocity_aims requires positive spin, k-point, and band counts");
+        initialize_velocity_matrix(velocity, n_spins, nk, nbands);
+        const std::string dir =
+            file_path.empty() ? std::string{} : librpa_int::path_as_directory(file_path);
+        const std::uint64_t expected_ld =
+            (static_cast<std::uint64_t>(nbands) * static_cast<std::uint64_t>(nbands + 1)) / 2;
 
-        if (librpa_int::file_exists(ss.str()))
+        for (int ik = 0; ik < nk; ik++)
         {
-            librpa_int::require_readable_file(ss.str());
-        }
-        std::ifstream infile(ss.str(), std::ios::binary);
-        if (!infile.is_open())
-        {
-            std::cerr << "Failed to open file: " << ss.str() << std::endl;
-            continue;
-        }
+            std::ostringstream ss;
+            ss << dir << file_prefix << std::setfill('0') << std::setw(6) << ik + 1 << ".dat";
+            const std::string fn = ss.str();
 
-        int i_k_point, n_state_min, n_state_max, ld, n_spin_in, n_pol_dir;
-        infile.read(reinterpret_cast<char *>(&i_k_point), sizeof(int));
-        infile.read(reinterpret_cast<char *>(&n_state_min), sizeof(int));
-        infile.read(reinterpret_cast<char *>(&n_state_max), sizeof(int));
-        infile.read(reinterpret_cast<char *>(&ld), sizeof(int));
-        infile.read(reinterpret_cast<char *>(&n_spin_in), sizeof(int));
-        infile.read(reinterpret_cast<char *>(&n_pol_dir), sizeof(int));
+            librpa_int::require_readable_file(fn);
+            std::ifstream infile(fn, std::ios::binary);
+            if (!infile.is_open())
+                throw std::runtime_error("Failed to open FHI-aims velocity file: " + fn);
 
-        int n_pairs = ld * n_spin_in * n_pol_dir;
-        std::vector<std::complex<double>> mommat(n_pairs);
-        infile.read(reinterpret_cast<char *>(mommat.data()),
-                    n_pairs * sizeof(std::complex<double>));
-        infile.close();
+            std::int32_t header[6]{};
+            infile.read(reinterpret_cast<char *>(header), sizeof(header));
+            if (infile.gcount() != static_cast<std::streamsize>(sizeof(header)))
+                throw std::runtime_error("Truncated 24-byte header in FHI-aims velocity file: " +
+                                         fn);
 
-        int iline = 0;
-        for (int ipol = 0; ipol < n_pol_dir; ipol++)
-        {
-            for (int is = 0; is < n_spins; is++)
+            const std::int32_t i_k_point = header[0];
+            const std::int32_t n_state_min = header[1];
+            const std::int32_t n_state_max = header[2];
+            const std::int32_t ld = header[3];
+            const std::int32_t n_spin_in = header[4];
+            const std::int32_t n_pol_dir = header[5];
+            if (i_k_point != ik + 1 || n_state_min != 1 || n_state_max != nbands || ld <= 0 ||
+                static_cast<std::uint64_t>(ld) != expected_ld || n_spin_in != n_spins ||
+                n_pol_dir != 3)
             {
-                for (int im = 0; im < nbands; im++)
+                std::ostringstream msg;
+                msg << "Inconsistent FHI-aims velocity header in " << fn << ": got (ik="
+                    << i_k_point << ", states=" << n_state_min << ".." << n_state_max
+                    << ", ld=" << ld << ", nspin=" << n_spin_in << ", npol=" << n_pol_dir
+                    << "), expected (ik=" << ik + 1 << ", states=1.." << nbands
+                    << ", ld=" << expected_ld << ", nspin=" << n_spins << ", npol=3)";
+                throw std::runtime_error(msg.str());
+            }
+
+            const std::uint64_t spin_pol =
+                static_cast<std::uint64_t>(n_spin_in) * static_cast<std::uint64_t>(n_pol_dir);
+            constexpr std::uint64_t elem_bytes = sizeof(complex<double>);
+            const std::uint64_t max_stream =
+                static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max());
+            const std::uint64_t max_vec =
+                static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max());
+            const std::uint64_t max_elems = std::min(max_vec, max_stream / elem_bytes);
+            if (spin_pol == 0 || expected_ld > max_elems / spin_pol)
+                throw std::runtime_error("FHI-aims velocity payload size overflows in " + fn);
+
+            const std::size_t n_pairs = static_cast<std::size_t>(expected_ld * spin_pol);
+            const std::streamsize payload_bytes =
+                static_cast<std::streamsize>(n_pairs * elem_bytes);
+            vector<complex<double>> mommat(n_pairs);
+            infile.read(reinterpret_cast<char *>(mommat.data()), payload_bytes);
+            if (infile.gcount() != payload_bytes)
+                throw std::runtime_error("Truncated FHI-aims velocity payload in " + fn);
+            infile.close();
+
+            std::size_t iline = 0;
+            for (int ipol = 0; ipol < n_pol_dir; ipol++)
+            {
+                for (int is = 0; is < n_spins; is++)
                 {
-                    for (int in = im; in < nbands; in++)
+                    for (int im = 0; im < nbands; im++)
                     {
-                        velocity.at(is).at(ik).at(ipol)(in, im) = mommat[iline];
-                        velocity.at(is).at(ik).at(ipol)(im, in) = std::conj(mommat[iline]);
-                        iline++;
+                        for (int in = im; in < nbands; in++)
+                        {
+                            const auto val = mommat[iline++];
+                            if (!std::isfinite(val.real()) || !std::isfinite(val.imag()))
+                                throw std::runtime_error(
+                                    "Non-finite entry in FHI-aims velocity file: " + fn);
+                            velocity.at(is).at(ik).at(ipol)(in, im) = val;
+                            velocity.at(is).at(ik).at(ipol)(im, in) = std::conj(val);
+                        }
                     }
                 }
             }
         }
+    }
+    catch (const std::exception &e)
+    {
+        local_failed = 1;
+        local_error = e.what();
+    }
+
+    if (ctx.comm.is_initialized())
+    {
+        int any_failed = 0;
+        ctx.comm.allreduce(&local_failed, &any_failed, 1, MPI_MAX);
+        if (any_failed)
+        {
+            if (local_failed) throw std::runtime_error(local_error);
+            throw std::runtime_error("read_velocity_aims failed on another MPI rank");
+        }
+    }
+    else if (local_failed)
+    {
+        throw std::runtime_error(local_error);
     }
 
     if (ctx.comm.is_root())

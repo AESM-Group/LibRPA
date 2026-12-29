@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/utils/gw_options.h"
 #include "../../src/api/instance_manager.h"
 #include "../../src/core/symmetry_context.h"
 #include "../../src/io/fs.h"
@@ -746,16 +747,13 @@ void driver::task_g0w0()
     profiler.stop("read_vq_cut");
 
     const auto file_df = driver_params.input_dir + driver_params.fn_dielfunc;
-    const bool need_wing = opts.option_dielect_func == 3 || opts.option_dielect_func == 53;
-    const bool compute_headwing =
-        driver::get_bool(opts.replace_w_head) &&
-        (need_wing || opts.option_dielect_func == 4);
-    if (compute_headwing)
+    const auto optical = gw_optics(opts);
+    if (optical.head)
     {
         if (driver_params.option_velocity == "native")
             prepare_g0w0_native_velocity();
         else
-            read_headwing_input(driver_params.input_dir, need_wing);
+            read_headwing_input(driver_params.input_dir, optical.wing);
         write_g0w0_headwing_diagnostics();
     }
     else if (driver::get_bool(opts.replace_w_head) && librpa_int::path_exists(file_df.c_str()))

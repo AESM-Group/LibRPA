@@ -347,6 +347,8 @@ std::vector<int> &iks_eigvec_this = reader_state.iks_eigvec_this;
 std::vector<int> &iks_band_eigvec_this = reader_state.iks_band_eigvec_this;
 std::vector<librpa_int::Vector3_Order<double>> &ibz_kpoints = reader_state.ibz_kpoints;
 std::vector<librpa_int::Vector3_Order<double>> &kfrac_band = reader_state.kfrac_band;
+bool &has_latvec = reader_state.has_latvec;
+std::array<double, 9> &latvec_bohr = reader_state.latvec_bohr;
 bool &is_basis_convention_read = reader_state.is_basis_convention_read;
 std::string &basis_convention_label = reader_state.basis_convention_label;
 
