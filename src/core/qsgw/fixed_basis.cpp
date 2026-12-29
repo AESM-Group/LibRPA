@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../../math/utils_matrix_mpi.h"
+#include "../../mpi/collective_stage.h"
 
 namespace librpa_int
 {
@@ -789,8 +790,15 @@ VelocityBasisAlignmentResult align_distributed_velocity_to_reference_wfc(
         }
     }
 
-    return align_velocity_to_reference_wfc(
-        replicated_basis, reference, velocity, relative_tolerance);
+    VelocityBasisAlignmentResult result;
+    collective_all_stage(
+        communicator, "QSGW distributed velocity alignment",
+        [&]
+        {
+            result = align_velocity_to_reference_wfc(
+                replicated_basis, reference, velocity, relative_tolerance);
+        });
+    return result;
 }
 
 SpinKMatrixMap reference_basis_rotation(const MeanField& live, const MeanField& reference)

@@ -581,6 +581,9 @@ typedef struct
     //! restart job may differ. Legacy .dat checkpoints remain readable but are
     //! deprecated and will be removed in a future release; for them the number of
     //! ranks is still taken from the largest rank in the file names.
+    //! Unsupported for ordinary QSGW (including the driver alias `read_sigc`, even
+    //! with optical feedback disabled); use `qsgw_restart_file` to continue a QSGW
+    //! checkpoint.
     //! @par Default
     //! false
     //! @par Status
@@ -847,6 +850,10 @@ typedef struct
     /** Rebuild the Hartree density difference at each update. Default on.
      * Requires dedicated bare q=0 metric and full-precision RI inputs. */
     int update_hartree;
+    /** At fixed XC, iterate the Hartree potential to self-consistency.
+     * Ignored when update_hartree is zero. Defaults 1, 80 and 1e-9 eV. */
+    int hartree_inner, hartree_max_iter;
+    double hartree_tol_ev;
 } LibrpaQsgwControls;
 
 /** Defaults: min/max=1/10, unoccupied_keep=10, uncut, mixer=none,

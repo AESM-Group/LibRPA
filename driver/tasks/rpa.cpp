@@ -55,7 +55,7 @@ void driver::task_rpa()
             const auto &q = ibz_kpoints[iq];
             contributions.push_back({{q.x, q.y, q.z}, corr_irk[iq]});
         }
-        qtotals = sum_rpa_q_contributions(contributions);
+        qtotals = sum_rpa_q_contributions(contributions, has_latvec ? &latvec_bohr : nullptr);
     }
     else if (!driver_params.use_rpa_gamma)
     {

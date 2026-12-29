@@ -85,6 +85,9 @@ DriverParams::DriverParams():
     qsgw_cut_shift_ha(2.0 / 27.211386245988),
     qsgw_write_iteration_matrices(false),
     qsgw_update_hartree(true),
+    qsgw_hartree_inner(true),
+    qsgw_hartree_max_iter(80),
+    qsgw_hartree_tol_ev(1.0e-9),
     qsgw_output_qp(true),
     qsgw_export_hamiltonian_for_pyatb(true),
     qsgw_headwing_velocity("reference"),
@@ -262,6 +265,9 @@ std::string DriverParams::format()
         ss << "qsgw_write_iteration_matrices = " << std::boolalpha
            << qsgw_write_iteration_matrices << std::endl;
         ss << "qsgw_update_hartree = " << std::boolalpha << qsgw_update_hartree << std::endl;
+        ss << "qsgw_hartree_inner = " << qsgw_hartree_inner << std::endl;
+        ss << "qsgw_hartree_max_iter = " << qsgw_hartree_max_iter << std::endl;
+        ss << "qsgw_hartree_tol_ev = " << qsgw_hartree_tol_ev << std::endl;
         ss << "qsgw_output_qp = " << std::boolalpha << qsgw_output_qp << std::endl;
         ss << "qsgw_export_hamiltonian_for_pyatb = " << std::boolalpha
            << qsgw_export_hamiltonian_for_pyatb << std::endl;
@@ -341,6 +347,8 @@ std::vector<int> &iks_eigvec_this = reader_state.iks_eigvec_this;
 std::vector<int> &iks_band_eigvec_this = reader_state.iks_band_eigvec_this;
 std::vector<librpa_int::Vector3_Order<double>> &ibz_kpoints = reader_state.ibz_kpoints;
 std::vector<librpa_int::Vector3_Order<double>> &kfrac_band = reader_state.kfrac_band;
+bool &has_latvec = reader_state.has_latvec;
+std::array<double, 9> &latvec_bohr = reader_state.latvec_bohr;
 bool &is_basis_convention_read = reader_state.is_basis_convention_read;
 std::string &basis_convention_label = reader_state.basis_convention_label;
 

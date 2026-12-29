@@ -76,6 +76,8 @@ void reader_structure(ReaderContext &ctx, const std::string &file_path)
     }
 
     ctx.h.set_latvec_and_G(lat_mat.data(), G_mat.data());
+    ctx.state.has_latvec = true;
+    for (int i = 0; i < 9; ++i) ctx.state.latvec_bohr[static_cast<std::size_t>(i)] = lat_mat[i];
 
     infile >> ctx.state.n_atoms;
     const auto n_atoms = ctx.state.n_atoms;

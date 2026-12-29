@@ -23,8 +23,11 @@ struct RpaQTotals
 };
 
 bool is_rpa_gamma_point(const std::array<double, 3> &q, double threshold = 1.0e-5);
+bool is_rpa_gamma_point(const std::array<double, 3> &q, const std::array<double, 9> &latvec_bohr,
+                        double threshold = 1.0e-5);
 
-RpaQTotals sum_rpa_q_contributions(const std::vector<RpaQContribution> &contributions);
+RpaQTotals sum_rpa_q_contributions(const std::vector<RpaQContribution> &contributions,
+                                   const std::array<double, 9> *latvec_bohr = nullptr);
 
 std::complex<double> select_rpa_q_total(const RpaQTotals &totals, bool use_rpa_gamma);
 

@@ -37,6 +37,7 @@
 #include "../math/utils_matrix_m_mpi.h"
 #include "../mpi/base_blacs.h"
 #include "../mpi/base_mpi.h"
+#include "../mpi/collective_stage.h"
 #include "../mpi/kpoint_blacs_parallel_context.h"
 #include "../utils/constants.h"
 #include "mpi_test_config.h"
@@ -5703,7 +5704,7 @@ void test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip()
         opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
         opts.nfreq = 6;
         opts.replace_w_head = LIBRPA_SWITCH_ON;
-        opts.option_dielect_func = 53;
+        opts.option_dielect_func = 3;
         opts.use_shrink_abfs = LIBRPA_SWITCH_OFF;
         opts.use_shrink_chi = LIBRPA_SWITCH_OFF;
 
@@ -5755,13 +5756,363 @@ void test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip()
     const std::string aligned_txt = run_sign_case(true, true);
     const std::string unaligned_txt = run_sign_case(true, false);
 
-    int ok = 1;
+    librpa_int::collective_all_stage(
+        comm, "QSGW rotate_reference sign-flip validation",
+        [&]
+        {
+            if (!comm.is_root()) return;
+            auto extract = [](const std::string &txt, const std::string &comp)
+            {
+                std::map<std::tuple<int, int, int>, std::complex<double>> vals;
+                std::istringstream in(txt);
+                std::string line;
+                while (std::getline(in, line))
+                {
+                    if (line.empty() || line[0] == '#') continue;
+                    std::istringstream ls(line);
+                    int iter = 0, ch = 0, sp = 0, kp = 0, fi = 0, r = 0, c = 0;
+                    std::string name;
+                    double freq = 0.0, re = 0.0, im = 0.0;
+                    if (!(ls >> iter >> ch >> name >> sp >> kp >> fi >> freq >> r >> c >> re >> im))
+                        throw std::runtime_error("Malformed QSGW matrix trace row");
+                    std::string extra;
+                    if (ls >> extra)
+                        throw std::runtime_error("Trailing tokens on QSGW matrix trace row");
+                    if (!std::isfinite(freq) || !std::isfinite(re) || !std::isfinite(im))
+                        throw std::runtime_error("Non-finite entry in QSGW matrix trace");
+                    if (iter == 1 && name == comp) vals[{fi, r, c}] = {re, im};
+                }
+                return vals;
+            };
+            const auto v_base = extract(base_txt, "head_velocity_0");
+            const auto v_aligned = extract(aligned_txt, "head_velocity_0");
+            const auto v_unaligned = extract(unaligned_txt, "head_velocity_0");
+            const auto w_base = extract(base_txt, "wing_auxiliary");
+            const auto w_aligned = extract(aligned_txt, "wing_auxiliary");
+            const auto w_unaligned = extract(unaligned_txt, "wing_auxiliary");
+            const auto h_base = extract(base_txt, "mixed_h");
+            const auto h_aligned = extract(aligned_txt, "mixed_h");
+
+            require_condition(v_base.size() == 9 && v_aligned.size() == 9 &&
+                                  v_unaligned.size() == 9 && !w_base.empty() && !h_base.empty(),
+                              "Incomplete trace coverage in rotate_reference sign-flip control");
+            double max_v_aligned = 0.0, max_v_unaligned = 0.0;
+            for (const auto &[key, val] : v_base)
+            {
+                max_v_aligned = std::max(max_v_aligned, std::abs(val - v_aligned.at(key)));
+                max_v_unaligned = std::max(max_v_unaligned, std::abs(val - v_unaligned.at(key)));
+            }
+            require_condition(max_v_aligned < 1e-12 && max_v_unaligned > 1e-2,
+                              "Complete velocity matrix did not align under paired sign flip");
+            require_condition(std::abs(v_aligned.at({-1, 0, 0}) - 0.11) < 1e-13 &&
+                                  std::abs(v_aligned.at({-1, 1, 1}) - (-0.07)) < 1e-13 &&
+                                  std::abs(v_aligned.at({-1, 2, 2}) - 0.05) < 1e-13,
+                              "Diagonal velocity entries were not preserved");
+            double max_diff_aligned = 0.0, max_diff_unaligned = 0.0;
+            for (const auto &[key, val] : w_base)
+            {
+                max_diff_aligned = std::max(max_diff_aligned, std::abs(val - w_aligned.at(key)));
+                max_diff_unaligned =
+                    std::max(max_diff_unaligned, std::abs(val - w_unaligned.at(key)));
+            }
+            for (const auto &[key, val] : h_base)
+                max_diff_aligned = std::max(max_diff_aligned, std::abs(val - h_aligned.at(key)));
+            require_condition(max_diff_aligned < 1e-12 && max_diff_unaligned > 1e-4,
+                              "QSGW rotate_reference failed to align sign-flipped bundle");
+        });
+}
+
+void test_qsgw_fixed_option4_rectangular_reference()
+{
+    // Grid-only ABACUS-style fixed option-4 with 3 states in 4 scalar AOs,
+    // interband_velocity=0, velocity_mode="reference", and has_reference_wfc=true
+    // must keep the fixed reference velocity without invoking square alignment.
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    constexpr int nb = 3, naos = 4;
+    const double lat[9] = {6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 6.0};
+    const double gx = librpa_int::TWO_PI / 6.0;
+    const double rec[9] = {gx, 0.0, 0.0, 0.0, gx, 0.0, 0.0, 0.0, gx};
+
+    librpa::Handler handler(MPI_COMM_WORLD);
+    handler.set_scf_dimension(1, 1, nb, naos, 1);
+    handler.set_ao_basis_wfc({naos}, {{0, 0, 0, 0}});
+    handler.set_ao_basis_aux({2}, {{0, 0}});
+    handler.set_latvec_and_G(lat, rec);
+    handler.set_atoms({0}, {0.0, 0.0, 0.0});
+    handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    const double wg[nb] = {2.0, 0.0, 0.0}, ekb[nb] = {-0.6, 0.4, 2.4};
+    std::vector<std::complex<double>> wfc(nb * naos, 0.0);
+    for (int i = 0; i != nb; ++i) wfc[i * naos + i] = 1.0;
+    handler.set_wg_ekb_efermi(1, 1, nb, wg, ekb, 0.0);
+    handler.set_wfc_packed(0, 0, nb, naos, wfc.data());
+
+    auto ds = librpa_int::api::get_dataset_instance(handler);
+    librpa_int::initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
     if (comm.is_root())
     {
-        auto extract = [](const std::string &txt, const std::string &comp)
+        std::vector<double> cs(naos * naos * 2, 0.0);
+        for (int i = 0; i != naos; ++i)
         {
-            std::map<std::tuple<int, int, int>, std::complex<double>> vals;
-            std::istringstream in(txt);
+            cs[(i * naos + i) * 2 + 0] = 0.05;
+            cs[(i * naos + i) * 2 + 1] = 0.02;
+        }
+        const int origin[3] = {0, 0, 0};
+        handler.set_lri_coeff(LIBRPA_ROUTING_LIBRI, 0, 0, naos, naos, 2, origin, cs.data());
+    }
+    if (std::find(ds->atpairs_local.begin(), ds->atpairs_local.end(),
+                  librpa_int::atpair_t{0, 0}) != ds->atpairs_local.end())
+    {
+        const std::complex<double> vq[4] = {1.6, 0.2, 0.2, 1.1};
+        handler.set_aux_bare_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+        handler.set_aux_cut_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+    }
+    librpa_int::initialize_velocity_matrix(ds->velocity_matrix, 1, 1, nb);
+    for (int dir = 0; dir != 3; ++dir)
+    {
+        auto &v = ds->velocity_matrix[0][0][dir];
+        v(0, 1) = std::complex<double>(0.0, -0.05 * (dir + 1));
+        v(1, 0) = std::conj(v(0, 1));
+    }
+
+    librpa::Options opts;
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    opts.replace_w_head = LIBRPA_SWITCH_ON;
+    opts.option_dielect_func = 4;
+
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.min_iterations = 1;
+    controls.max_iterations = 1;
+    controls.cut_mode = 0;
+    controls.update_hartree = 0;
+    controls.export_hamiltonian = 0;
+    controls.output_qp = 0;
+    controls.interband_velocity = 0;
+    controls.velocity_mode = "reference";
+    controls.checkpoint_file = "none";
+
+    auto task = handler.create_qsgw_task(opts, controls);
+    ds->p_headwing = std::make_unique<diele_func>(
+        ds->mf, ds->velocity_matrix, ds->pbc.kfrac_list, ds->basis_wfc, ds->basis_aux,
+        std::vector<double>{0.5}, naos, nb, 1, 2, ds->pbc, ds->comm_h, ds->blacs_h);
+    ds->p_headwing->has_reference_wfc = true;
+    librpa_prepare_qsgw_task(task.get());
+
+    std::vector<double> vxc_ri(nb * nb * 2, 0.0);
+    for (int i = 0; i != nb; ++i) vxc_ri[2 * (i * nb + i)] = -0.15 + 0.04 * i;
+    const LibrpaQsgwMatrix vxc_view{0, 0, nb, 1, vxc_ri.data()};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 1;
+    input.vxc = &vxc_view;
+    librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+    librpa_run_qsgw_task(task.get());
+}
+
+void test_qsgw_bundle_bad_diagonal_collective_reject()
+{
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    if (comm.nprocs < 2) return;
+    constexpr int nb = 3;
+    const double lat[9] = {6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 6.0};
+    const double gx = librpa_int::TWO_PI / 6.0;
+    const double rec[9] = {gx, 0.0, 0.0, 0.0, gx, 0.0, 0.0, 0.0, gx};
+
+    librpa::Handler handler(MPI_COMM_WORLD);
+    handler.set_scf_dimension(1, 1, nb, nb, 1);
+    handler.set_ao_basis_wfc({nb}, {{0, 0, 0}});
+    handler.set_ao_basis_aux({2}, {{0, 0}});
+    handler.set_latvec_and_G(lat, rec);
+    handler.set_atoms({0}, {0.0, 0.0, 0.0});
+    handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    const double wg[nb] = {2.0, 0.0, 0.0}, ekb[nb] = {-0.6, 0.4, 2.4};
+    const std::complex<double> wfc[nb * nb] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    handler.set_wg_ekb_efermi(1, 1, nb, wg, ekb, 0.0);
+    handler.set_wfc_packed(0, 0, nb, nb, wfc);
+
+    auto ds = librpa_int::api::get_dataset_instance(handler);
+    librpa_int::initialize_velocity_matrix(ds->velocity_matrix, 1, 1, nb);
+    for (int dir = 0; dir != 3; ++dir)
+    {
+        auto &v = ds->velocity_matrix[0][0][dir];
+        v(0, 1) = {0.0, -0.04 * (dir + 1)};
+        v(1, 0) = std::conj(v(0, 1));
+    }
+    if (comm.myid == 1)
+        ds->velocity_matrix[0][0][0](0, 0) = std::numeric_limits<double>::quiet_NaN();
+
+    librpa::Options opts;
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    opts.replace_w_head = LIBRPA_SWITCH_ON;
+    opts.option_dielect_func = 3;
+
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.min_iterations = 1;
+    controls.max_iterations = 1;
+    controls.cut_mode = 0;
+    controls.update_hartree = 0;
+    controls.export_hamiltonian = 0;
+    controls.output_qp = 0;
+    controls.interband_velocity = 0;
+    controls.velocity_mode = "rotate_reference";
+    controls.checkpoint_file = "none";
+
+    auto task = handler.create_qsgw_task(opts, controls);
+    ds->p_headwing = std::make_unique<diele_func>(
+        ds->mf, ds->velocity_matrix, ds->pbc.kfrac_list, ds->basis_wfc, ds->basis_aux,
+        std::vector<double>{0.5}, nb, nb, 1, 2, ds->pbc, ds->comm_h, ds->blacs_h);
+    ds->p_headwing->has_reference_wfc = true;
+    librpa_prepare_qsgw_task(task.get());
+
+    std::vector<double> vxc_ri(nb * nb * 2, 0.0);
+    for (int i = 0; i != nb; ++i) vxc_ri[2 * (i * nb + i)] = -0.15 + 0.04 * i;
+    const LibrpaQsgwMatrix vxc_view{0, 0, nb, 1, vxc_ri.data()};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 1;
+    input.vxc = &vxc_view;
+    librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+
+    int local_rejected = 0;
+    try
+    {
+        librpa_run_qsgw_task(task.get());
+    }
+    catch (const std::exception &)
+    {
+        local_rejected = 1;
+    }
+    int all_rejected = 0;
+    comm.allreduce(&local_rejected, &all_rejected, 1, MPI_MIN);
+    require_condition(all_rejected == 1,
+                      "Rank-local bad velocity diagonal was not rejected collectively");
+}
+
+void test_qsgw_option53_current_hr_live_multirank()
+{
+    // Multi-rank option-53 current_hr live update with root-only H/S/r and
+    // export_hamiltonian = 0, verifying that Task::set_input distributes the
+    // native operators and executes live velocity + s-projected option-53 Wc.
+    const auto &comm = librpa_int::global::mpi_comm_global_h;
+    constexpr int nb = 3;
+    const double lat[9] = {6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 6.0};
+    const double gx = librpa_int::TWO_PI / 6.0;
+    const double rec[9] = {gx, 0.0, 0.0, 0.0, gx, 0.0, 0.0, 0.0, gx};
+
+    librpa::Handler handler(MPI_COMM_WORLD);
+    handler.set_scf_dimension(1, 1, nb, nb, 1);
+    handler.set_ao_basis_wfc({nb}, {{0, 0, 0}});
+    handler.set_ao_basis_aux({2}, {{0, 0}});
+    handler.set_latvec_and_G(lat, rec);
+    handler.set_atoms({0}, {0.0, 0.0, 0.0});
+    handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+    const double wg[nb] = {2.0, 0.0, 0.0}, ekb[nb] = {-0.6, 0.4, 2.4};
+    const std::complex<double> wfc[nb * nb] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    handler.set_wg_ekb_efermi(1, 1, nb, wg, ekb, 0.0);
+    handler.set_wfc_packed(0, 0, nb, nb, wfc);
+
+    auto ds = librpa_int::api::get_dataset_instance(handler);
+    librpa_int::initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
+    if (comm.is_root())
+    {
+        std::vector<double> cs(nb * nb * 2, 0.0);
+        for (int i = 0; i != nb; ++i)
+            for (int j = 0; j != nb; ++j)
+            {
+                cs[(i * nb + j) * 2 + 0] = i == j ? 0.06 : 0.04;
+                cs[(i * nb + j) * 2 + 1] = i == j ? 0.02 : -0.025;
+            }
+        const int origin[3] = {0, 0, 0};
+        handler.set_lri_coeff(LIBRPA_ROUTING_LIBRI, 0, 0, nb, nb, 2, origin, cs.data());
+    }
+    if (std::find(ds->atpairs_local.begin(), ds->atpairs_local.end(),
+                  librpa_int::atpair_t{0, 0}) != ds->atpairs_local.end())
+    {
+        const std::complex<double> vq[4] = {1.6, 0.2, 0.2, 1.1};
+        handler.set_aux_bare_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+        handler.set_aux_cut_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+    }
+
+    librpa::Options opts;
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    opts.replace_w_head = LIBRPA_SWITCH_ON;
+    opts.option_dielect_func = 53;
+
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.min_iterations = 1;
+    controls.max_iterations = 1;
+    controls.cut_mode = 0;
+    controls.update_hartree = 0;
+    controls.export_hamiltonian = 0;
+    controls.output_qp = 0;
+    controls.output_matrices = 1;
+    controls.velocity_mode = "current_hr";
+    controls.checkpoint_file = "none";
+
+    auto task = handler.create_qsgw_task(opts, controls);
+    librpa_prepare_qsgw_task(task.get());
+
+    // Root-only native H(R), S(R), r(R): H=diag(-0.6,0.4,2.4), S=I,
+    // r_axis(0,1) = 0.25*(axis+1) => v_01 = i*(e0-e1)*r_01 = -i * 0.25*(axis+1).
+    std::vector<double> vxc_ri(nb * nb * 2, 0.0);
+    std::vector<double> h_ri(nb * nb * 2, 0.0);
+    std::vector<double> s_ri(nb * nb * 2, 0.0);
+    std::array<std::vector<double>, 3> r_ri;
+    for (int i = 0; i != nb; ++i)
+    {
+        vxc_ri[2 * (i * nb + i)] = -0.18 + 0.05 * i;
+        h_ri[2 * (i * nb + i)] = ekb[i];
+        s_ri[2 * (i * nb + i)] = 1.0;
+    }
+    LibrpaLocalizedBlock h_block{{0, 0, 0}, h_ri.data(), 1};
+    LibrpaLocalizedBlock s_block{{0, 0, 0}, s_ri.data(), 1};
+    LibrpaLocalizedOperator h_op{nb, 1, &h_block};
+    std::array<LibrpaLocalizedBlock, 3> r_blocks{};
+    LibrpaNativeVelocityInput native{};
+    native.n_spins = 1;
+    native.hamiltonian = &h_op;
+    native.overlap = {nb, 1, &s_block};
+    for (int axis = 0; axis != 3; ++axis)
+    {
+        r_ri[axis].assign(nb * nb * 2, 0.0);
+        const double d = 0.25 * (axis + 1);
+        r_ri[axis][2 * (0 * nb + 1)] = d;
+        r_ri[axis][2 * (1 * nb + 0)] = d;
+        r_blocks[axis] = {{0, 0, 0}, r_ri[axis].data(), 1};
+        native.position[axis] = {nb, 1, &r_blocks[axis]};
+    }
+    const LibrpaQsgwMatrix vxc_view{0, 0, nb, 1, vxc_ri.data()};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 1;
+    input.vxc = &vxc_view;
+    input.native_operators = &native;
+    librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+
+    std::string trace;
+    librpa_set_qsgw_output_sink(
+        task.get(),
+        [](const LibrpaQsgwOutput *event, void *ctx) -> int
+        {
+            if (event && event->kind == LIBRPA_QSGW_MATRICES && event->text)
+                static_cast<std::string *>(ctx)->append(event->text, event->text_size);
+            return 0;
+        },
+        &trace);
+    librpa_run_qsgw_task(task.get());
+
+    librpa_int::collective_all_stage(
+        comm, "QSGW option-53 current_hr live check",
+        [&]
+        {
+            if (!comm.is_root()) return;
+            std::map<std::tuple<int, int, int>, std::complex<double>> vel0, wings;
+            std::istringstream in(trace);
             std::string line;
             while (std::getline(in, line))
             {
@@ -5771,36 +6122,20 @@ void test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip()
                 std::string name;
                 double freq = 0.0, re = 0.0, im = 0.0;
                 if (!(ls >> iter >> ch >> name >> sp >> kp >> fi >> freq >> r >> c >> re >> im))
-                    continue;
-                if (iter == 1 && name == comp) vals[{fi, r, c}] = {re, im};
+                    throw std::runtime_error("Malformed QSGW trace row");
+                if (iter == 1 && name == "head_velocity_0") vel0[{fi, r, c}] = {re, im};
+                if (iter == 1 && name == "wing_auxiliary") wings[{fi, r, c}] = {re, im};
             }
-            return vals;
-        };
-        const auto v_base = extract(base_txt, "head_velocity_0");
-        const auto v_aligned = extract(aligned_txt, "head_velocity_0");
-        const auto w_base = extract(base_txt, "wing_auxiliary");
-        const auto w_aligned = extract(aligned_txt, "wing_auxiliary");
-        const auto w_unaligned = extract(unaligned_txt, "wing_auxiliary");
-        const auto h_base = extract(base_txt, "mixed_h");
-        const auto h_aligned = extract(aligned_txt, "mixed_h");
-
-        if (v_base.empty() || w_base.empty() || h_base.empty() ||
-            std::abs(v_aligned.at({-1, 0, 0}) - 0.11) > 1e-13)
-            ok = 0;
-        double max_diff_aligned = 0.0, max_diff_unaligned = 0.0;
-        for (const auto &[key, val] : w_base)
-        {
-            max_diff_aligned = std::max(max_diff_aligned, std::abs(val - w_aligned.at(key)));
-            max_diff_unaligned = std::max(max_diff_unaligned, std::abs(val - w_unaligned.at(key)));
-        }
-        for (const auto &[key, val] : h_base)
-            max_diff_aligned = std::max(max_diff_aligned, std::abs(val - h_aligned.at(key)));
-        if (!(max_diff_aligned < 1e-12) || !(max_diff_unaligned > 1e-4)) ok = 0;
-    }
-    int all_ok = 0;
-    comm.allreduce(&ok, &all_ok, 1, MPI_MIN);
-    require_condition(all_ok == 1,
-                      "QSGW rotate_reference failed to align sign-flipped bundle wavefunctions");
+            require_condition(vel0.size() == 9 && !wings.empty(),
+                              "Option-53 current_hr live trace missing velocity or wing");
+            // v_01 = i * (e_0 - e_1) * r_01 = -i * 1.0 * 0.25 = (0, -0.25)
+            const auto v01 = vel0.at({-1, 0, 1});
+            require_condition(std::abs(v01 - std::complex<double>(0.0, -0.25)) < 1e-12,
+                              "Option-53 current_hr live velocity disagrees with i[H,r]");
+            double wing_max = 0.0;
+            for (const auto &[k, val] : wings) wing_max = std::max(wing_max, std::abs(val));
+            require_condition(wing_max > 1e-3, "Option-53 current_hr live wing vanished");
+        });
 }
 #endif
 
@@ -5840,6 +6175,9 @@ int main(int argc, char *argv[])
         test_native_optical_uses_handler_communicator();
         test_public_api_optical_validation();
         test_qsgw_rotate_reference_aligns_bundle_wfc_sign_flip();
+        test_qsgw_fixed_option4_rectangular_reference();
+        test_qsgw_bundle_bad_diagonal_collective_reject();
+        test_qsgw_option53_current_hr_live_multirank();
 #endif
         test_headwing_body_inverse_uses_identity_solve(blacs_h);
         test_replace_rpa_response_headwing_replaces_only_singular_channels(blacs_h);

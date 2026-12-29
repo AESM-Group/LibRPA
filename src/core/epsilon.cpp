@@ -1170,14 +1170,15 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
             //     //        str(coul_block).c_str());
             // }
 
+            temp_block.zero_out();
             if (IJq_coul.size() > 0)
             {
                 collect_block_from_ALL_IJ_Tensor(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
                                                 qa, true, C_ONE, IJq_coul, MAJOR::ROW);
-                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                              coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                              blacs_h.ictxt);
             }
+            ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                          coul_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                                          blacs_h.ictxt);
             double block_end = omp_get_wtime();
             printf_comm_coll(comm_h, "Vq Time  myid: %d  arr_time: %f  comm_time: %f   block_time: %f   pair_size: %zu\n",comm_h.myid,arr_end-vq_begin, comm_end-comm_begin, block_end-block_begin,set_IJ_nabf_nabf.size());
             comm_h.barrier();
@@ -1303,14 +1304,15 @@ CorrEnergy compute_RPA_correlation_blacs_2d(Chi0 &chi0, atpair_k_cplx_mat_t &cou
                     comm_map2_first(comm_h.comm, chi0_libri, s0_s1.first, s0_s1.second);
                 // ofs_myid << "IJq_chi0" << endl << IJq_chi0;
                 double chi_end_comm = omp_get_wtime();
+                temp_block.zero_out();
                 if (IJq_chi0.size() > 0)
                 {
                     collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(temp_block, desc_nabf_nabf, chi0.atbasis_abf,
                                                     qa, true, C_ONE, IJq_chi0, MAJOR::ROW);
-                    ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
-                                                  chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
-                                                  blacs_h.ictxt);
                 }
+                ScalapackConnector::pgemr2d_f(n_abf, n_abf, temp_block.ptr(), 1, 1, desc_nabf_nabf.desc,
+                                              chi0_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
+                                              blacs_h.ictxt);
                 comm_h.barrier();
                 double chi_end_2d = omp_get_wtime();
 
@@ -2194,7 +2196,9 @@ Matz collect_wc_coulomb(const Chi0 &chi0, const atpair_k_cplx_mat_t &coulomb,
         for (const auto &mu : coulomb)
             for (const auto &nu : mu.second)
             {
-                const auto &v = nu.second.at(q);
+                const auto q_it = nu.second.find(q);
+                if (q_it == nu.second.end()) continue;
+                const auto &v = q_it->second;
                 const auto nr = chi0.atbasis_abf.get_atom_nb(mu.first);
                 const auto nc = chi0.atbasis_abf.get_atom_nb(nu.first);
                 if (!v || v->nr != nr || v->nc != nc)
@@ -2648,14 +2652,19 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 }
             std::map<int, std::map<std::pair<int, std::array<double, 3>>, RI::Tensor<T>>> tensors;
             if (truncated) profiler.start("epsilon_prepare_coulwc_sqrt_1", "Setup libRI object");
-            for (const auto &[I, rights] : coulomb)
-                for (const auto &[J, points] : rights)
-                {
-                    const auto &vq = points.at(q);
-                    validate_coulomb_block_shape(stage, I, J, q, vq,
-                        chi0.atbasis_abf.get_atom_nb(I), chi0.atbasis_abf.get_atom_nb(J));
-                    set_tensor(tensors, value, I, J, *vq);
-                }
+            prepare_wc_input_collectively(comm_h, stage, [&]
+            {
+                for (const auto &[I, rights] : coulomb)
+                    for (const auto &[J, points] : rights)
+                    {
+                        const auto q_it = points.find(q);
+                        if (q_it == points.end()) continue;
+                        const auto &vq = q_it->second;
+                        validate_coulomb_block_shape(stage, I, J, q, vq,
+                            chi0.atbasis_abf.get_atom_nb(I), chi0.atbasis_abf.get_atom_nb(J));
+                        set_tensor(tensors, value, I, J, *vq);
+                    }
+            });
             if (truncated) profiler.stop("epsilon_prepare_coulwc_sqrt_1");
             gather_tile(tensors, value, transfer, block,
                         truncated ? "epsilon_prepare_coulwc_sqrt_2" : nullptr,
