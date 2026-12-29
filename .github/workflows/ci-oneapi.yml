@@ -122,6 +122,12 @@ jobs:
           cd regression_tests
           python verification/verify_hartree_band.py --binary ../build_libri/chi0_main.exe \
             --work-dir workspace_hartree_band --ranks 4
+      - name: Fixed-XC inner Hartree closure, QP, HR and restart control
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          cd regression_tests
+          python verification/verify_qsgw_hartree_inner.py --binary ../build_libri/chi0_main.exe \
+            --work-dir workspace_qsgw_hartree_inner --ranks 4
       - name: cRPA standalone, shared-GW and tracked current-HR trajectories
         run: |
           set -o pipefail
@@ -171,6 +177,7 @@ jobs:
             regression_tests/workspace_anacon_workflows/**/librpa.d/qsgw_qp.csv
             regression_tests/workspace_hartree_band/comparison.json
             regression_tests/workspace_hartree_band/*/run.log
+            regression_tests/workspace_qsgw_hartree_inner/*/run.log
             regression_tests/test_crpa_workflows.log
             regression_tests/workspace_crpa_workflows/comparison.json
             regression_tests/workspace_crpa_workflows/np*/*/run.log

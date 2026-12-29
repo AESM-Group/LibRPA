@@ -12,6 +12,12 @@
 namespace librpa_int
 {
 
+// Evaluate a validated regular mesh on an arbitrary band path, preserving
+// the atom-pair Born-von Karman image convention.
+std::map<int, Matz> interpolate_hartree(
+    const AtomicBasis& ao, const PeriodicBoundaryData& pbc, const std::map<int, Matz>& grid,
+    const std::vector<Vector3_Order<double>>& path, const AtomPairBvKRemap<atom_t>& remap);
+
 // Uses the official LibRI Hartree kernel on a complete regular BvK mesh.
 // Cs blocks have unique MPI ownership and shape {naux_I,nao_I,nao_J}.
 // The supplied q=0 bare Coulomb metric must match that auxiliary basis and

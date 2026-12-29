@@ -472,6 +472,7 @@ public:
     // Lebedev-Laikov quadrature
     void get_Leb_points();
     void calculate_q_gamma();
+    const std::vector<double> &get_gamma_cell_radii() const { return q_gamma; }
     // Apply this object's head tensor and Gamma-cell quadrature to the raw
     // pointer kernel. The caller supplies Y, weighted wing, layout and storage.
     void rewrite_eps_abf_space(
