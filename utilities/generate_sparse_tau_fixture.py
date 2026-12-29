@@ -19,7 +19,7 @@ def main():
     tau = np.asarray(sampler.sampling_points)
     transform = basis.uhat(2 * np.arange(nfreq)).T @ sampler.fit(np.eye(len(tau)))
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w") as handle:
+    with args.output.open("x", encoding="ascii") as handle:
         handle.write("LIBRPA_SPARSE_TAU_TEST_V1\n")
         handle.write(f"sparse-ir {importlib.metadata.version('sparse-ir')}\n")
         handle.write(f"{beta:.17e} {wmax:.17e} {tolerance:.17e}\n")

@@ -1110,15 +1110,27 @@ keywords, readers, C/C++ and Fortran setters, validation rules and MPI
 behavior that consume them are introduced by separate changes and are not
 available here. Running an exporter requires `numpy` plus `sparse-ir` (or
 `pydlr` for the tau grid) in the Python environment that produces the file;
-building LibRPA needs none of them. Every exporter refuses to overwrite an
-existing file and prints a JSON report with the effective parameters.
+building LibRPA needs none of them. The three `generate_thermal_*_grid.py`
+exporters refuse to overwrite existing files and print JSON reports with the
+effective parameters.
 
-All three formats are whitespace-separated ASCII, begin with a version token
-and a `package_name package_version` provenance line, and use Hartree atomic
-units: `beta` in Ha^-1 and spectral bounds in Ha. Complex values are written
-as real/imaginary pairs; row-major arrays flatten with the last index fastest.
-The provenance records the installed package version, not a pinned dependency
-of LibRPA.
+The test helper `utilities/generate_sparse_tau_fixture.py` prints a plain-text
+summary and also refuses to overwrite an existing file. Its fixture
+`src/test/data/sparse_ir_tau_beta8_wmax2.dat` uses
+`LIBRPA_SPARSE_TAU_TEST_V1` in place of `LIBRPA_THERMAL_TAU_V1` in the layout
+below. It omits the `B exp_plus integral` line and the frequency labels.
+The same transform convention applies, with rows numbered implicitly from
+`0` through `nfreq - 1`. For `ntau=17` and `nfreq=16` the compact layout has
+569 whitespace-separated tokens, while the thermal tau layout needs 588; a
+reader expecting the latter would encounter `beta` where it expects
+`B exp_plus integral`.
+
+The three thermal export formats use whitespace-separated ASCII, begin with a
+version token and a `package_name package_version` provenance line, and use
+Hartree atomic units: `beta` in Ha^-1 and spectral bounds in Ha. Complex values
+are written as real/imaginary pairs; row-major arrays flatten with the last
+index fastest. The provenance records the installed package version, not a
+pinned dependency of LibRPA.
 
 #### Time transform v1
 
