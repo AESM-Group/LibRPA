@@ -380,7 +380,10 @@ typedef int (*LibrpaQsgwOutputSink)(const LibrpaQsgwOutput *, void *user_data);
  * Keep the handler alive until the task is deleted. After preparation keep
  * its SCF eigenframe/grid fixed; finish band/Coulomb/velocity input before
  * run. Do not modify or reenter the handler during run or its callbacks. Call prepare and
- * set_input collectively before the single run call. Creating the task also
+ * set_input collectively before the single run call. Every MPI rank on the
+ * handler communicator must supply matching Hartree feedback mode
+ * (update_hartree and, when enabled, hartree_inner) and cut_mode controls;
+ * mismatches are rejected collectively. Creating the task also
  * drops any native head/wing full-grid frame that an earlier G0W0/cRPA task of
  * the same handler left behind: that frame belongs to the task that armed it.
  * Options must select parallel_routing = LIBRPA_ROUTING_LIBRI or
@@ -395,7 +398,10 @@ LibrpaQsgwTask *librpa_create_qsgw_task(LibrpaHandler *, const LibrpaOptions *,
  * mean field and k grid are replaced by full-grid states and existing compute
  * objects are invalidated. Mean-field getters then expose the expanded grid.
  * Supply Vxc for the original source grid and gauge; retain its dimensions
- * before preparation if needed. */
+ * before preparation if needed. Coulomb setters (bare and cut, atom-pair and
+ * 2D-block) continue to index the original producer SCF k-point list
+ * (zero-based in the API, one-based in Coulomb files) and must address
+ * Coulomb representatives rather than expanded output grid indices. */
 void librpa_prepare_qsgw_task(LibrpaQsgwTask *);
 void librpa_set_qsgw_output_sink(LibrpaQsgwTask *, LibrpaQsgwOutputSink, void *user_data);
 void librpa_run_qsgw_task(LibrpaQsgwTask *);

@@ -948,6 +948,71 @@ void test_dense_wc_real_ct_matches_complex_real_part(const MAJOR major = MAJOR::
     }
 }
 
+void test_dense_wq_to_wr_opposite_zone_boundary_explicit_mapping(const BlacsCtxtHandler &blacs_h)
+{
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    // SCF coordinates [0, +1/2] with explicit full-grid coordinates [0, -1/2]
+    // and star assignments [0, 1]: equivalent modulo a reciprocal lattice vector.
+    const std::vector<double> kvecs_scf{0.0, 0.0, 0.0, 0.5 * TWO_PI, 0.0, 0.0};
+    const std::vector<std::vector<Vector3_Order<double>>> full_kstars{
+        {Vector3_Order<double>{0.0, 0.0, 0.0}},
+        {Vector3_Order<double>{-0.5, 0.0, 0.0}}};
+    const std::vector<Vector3_Order<double>> explicit_full_klist{
+        Vector3_Order<double>{0.0, 0.0, 0.0},
+        Vector3_Order<double>{-0.5, 0.0, 0.0}};
+    pbc.set_irreducible_kgrids_kvec(2, 1, 1, kvecs_scf, full_kstars, explicit_full_klist);
+
+    // Every star member in map_irk_ks must exist in klist_full.
+    for (const auto &q_rep : pbc.klist_coul)
+    {
+        assert(pbc.map_irk_ks.count(q_rep) == 1);
+        for (const auto &q_fbz : pbc.map_irk_ks.at(q_rep))
+        {
+            const int idx = pbc.get_k_index_full(q_fbz);
+            assert(idx >= 0 && idx < static_cast<int>(pbc.klist_full.size()));
+        }
+    }
+
+    TFGrids tfg(2);
+    tfg.generate_evenspaced_tf(0.1, 0.2, 0.3, 0.4);
+    ArrayDesc desc(blacs_h);
+    desc.init(2, 2, 1, 1, 0, 0);
+    std::map<double, std::map<Vector3_Order<double>, Matz>> wq_dense;
+    const auto &freqs = tfg.get_freq_nodes();
+    const std::complex<double> v0(2.4, -0.3), v1(-0.8, 0.5);
+    for (const double freq : freqs)
+    {
+        for (std::size_t iq = 0; iq != pbc.klist_coul.size(); ++iq)
+        {
+            Matz tile(desc.m_loc(), desc.n_loc(), MAJOR::ROW);
+            const auto base = iq == 0 ? v0 : v1;
+            for (int r = 0; r != desc.m_loc(); ++r)
+                for (int c = 0; c != desc.n_loc(); ++c)
+                    tile(r, c) = base * (1.0 + 0.1 * desc.indx_l2g_r(r) + 0.05 * desc.indx_l2g_c(c));
+            wq_dense[freq][pbc.klist_coul[iq]] = std::move(tile);
+        }
+    }
+    const auto wr = librpa_int::FT_Wc_freq_q(
+        librpa_int::global::mpi_comm_global_h, wq_dense, pbc, /*consume_input=*/false);
+    for (const double freq : freqs)
+    {
+        for (const auto &R : pbc.Rlist)
+        {
+            const double phase_x = (R.x % 2 == 0) ? 1.0 : -1.0;
+            const auto &tile = wr.at(freq).at(R);
+            for (int r = 0; r != desc.m_loc(); ++r)
+                for (int c = 0; c != desc.n_loc(); ++c)
+                {
+                    const double scale =
+                        1.0 + 0.1 * desc.indx_l2g_r(r) + 0.05 * desc.indx_l2g_c(c);
+                    const auto expected = 0.5 * (v0 + phase_x * v1) * scale;
+                    assert_complex_close(tile(r, c), expected, 1e-12);
+                }
+        }
+    }
+}
+
 void test_dense_wc_gamma_ct_matches_frequency_sum(const BlacsCtxtHandler &blacs_h,
                                                    const bool share_input_storage = false)
 {
@@ -2160,6 +2225,7 @@ int main(int argc, char *argv[])
         test_symmetry_wr_distributed_pairs_partial_cells();
         test_wq_to_wr_symmetry_collective_handles_empty_local_rank();
         test_dense_wq_to_wr_symmetry_reduced_q_matches_full_bz(blacs_h);
+        test_dense_wq_to_wr_opposite_zone_boundary_explicit_mapping(blacs_h);
 #ifdef LIBRPA_USE_DDLA
         blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
 #endif

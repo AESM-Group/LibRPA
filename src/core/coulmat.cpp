@@ -169,12 +169,21 @@ static librpa_int::symmetry_atom_block_matrix_map_t collect_symmetry_abf_ibz_blo
 
 static std::vector<int> build_symmetry_atom_offsets(const std::map<atom_t, size_t>& atom_nabf)
 {
+    constexpr std::size_t max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
     std::vector<int> offsets(atom_nabf.size() + 1, 0);
+    std::size_t total = 0;
     for (std::size_t atom = 0; atom < atom_nabf.size(); ++atom)
     {
-        offsets[atom + 1] = offsets[atom]
-                            + static_cast<int>(atom_nabf.at(static_cast<atom_t>(atom)));
+        const std::size_t nb = atom_nabf.at(static_cast<atom_t>(atom));
+        if (nb > max_int - total)
+            throw LIBRPA_RUNTIME_ERROR(
+                "Dense EXX symmetry Coulomb auxiliary dimension exceeds int limits");
+        total += nb;
+        offsets[atom + 1] = static_cast<int>(total);
     }
+    if (total > 0 && total > max_int / total)
+        throw LIBRPA_RUNTIME_ERROR(
+            "Dense EXX symmetry Coulomb matrix element count exceeds int/MPI limits");
     return offsets;
 }
 

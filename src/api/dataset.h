@@ -168,8 +168,10 @@ public:
     ~Dataset() { free(); }
     void free();
 
-    void initialize_comm_blacs_coul();
-    void redistribute_coulomb_blacs2ap(bool require_all_q = true);
+    void initialize_comm_blacs_coul(bool use_shrink_basis = false);
+    void redistribute_coulomb_blacs2ap(bool require_all_bare_q = true,
+                                       bool require_all_cut_q = true,
+                                       bool use_shrink_basis = false);
     void finalize_comm_blacs_coul();
 
     void redistribute_eigvecs_kpara();

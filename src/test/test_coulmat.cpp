@@ -556,10 +556,90 @@ void test_vq_to_full_vr_c4_pshell_qsgw_expanded_matches_full_bz()
                                        pbc_expanded, true, true);
     assert_full_vr_matches_full(vr_expanded_sym, vr_expected);
     // Explicitly check R=0 xx and yy entries equal (1.5 + 0.6 + 1.8 + 0.9)/4 = 1.2,
-    // distinguishing rotated (a+b)/4 from conjugated 2b/4 = 1.5 or 2a/4 = 0.9.
+    // distinguishing rotated (1.5 + 0.6 + 1.8 + 0.9)/4 = 1.2 from conjugated
+    // (1.5 + 0.6 + 0.6 + 0.9)/4 = 0.9 and (1.5 + 1.8 + 1.8 + 0.9)/4 = 1.5.
     const auto& r0 = *vr_expanded_sym.at(0).at(0).at({0, 0, 0});
     assert(std::abs(r0(0, 0) - 1.2) < 1.0e-12);
     assert(std::abs(r0(2, 2) - 1.2) < 1.0e-12);
+}
+
+void test_expanded_c4_dense_symmetry_gather_overflow_rejected()
+{
+    using namespace librpa_int;
+
+    if (global::mpi_comm_global_h.nprocs <= 1) return;
+
+    constexpr std::size_t n_sites = 512;
+    constexpr std::size_t n_aux_per_site = 96;  // total = 49152, 49152^2 = 2415919104 > INT_MAX
+    std::vector<std::size_t> nbs(n_sites, n_aux_per_site);
+    AtomicBasis basis_abf(nbs);
+    basis_abf.set_l_shells(
+        std::vector<std::vector<int>>(n_sites, std::vector<int>(n_aux_per_site, 0)));
+    const double gx = TWO_PI / 4.0;
+    const double gy = TWO_PI / 4.0;
+    const std::vector<double> lat_mat{4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 2048.0};
+
+    PeriodicBoundaryData pbc_expanded;
+    pbc_expanded.set_latvec(lat_mat);
+    const std::vector<double> kvecs_ibz{0.0, 0.0, 0.0, 0.5 * gx, 0.0, 0.0, 0.5 * gx, 0.5 * gy, 0.0};
+    const std::vector<std::vector<Vector3_Order<double>>> stars{
+        {{0.0, 0.0, 0.0}},
+        {{0.5 / 4.0, 0.0, 0.0}, {0.0, 0.5 / 4.0, 0.0}},
+        {{0.5 / 4.0, 0.5 / 4.0, 0.0}}};
+    pbc_expanded.set_irreducible_kgrids_kvec(2, 2, 1, kvecs_ibz, stars);
+    pbc_expanded.klist = pbc_expanded.klist_full;
+    pbc_expanded.kfrac_list = pbc_expanded.kfrac_list_full;
+
+    std::map<atom_t, int> atom_types;
+    std::map<atom_t, Vector3<double>> atom_coords;
+    for (atom_t i = 0; i < n_sites; ++i)
+    {
+        atom_types[i] = static_cast<int>(i);
+        atom_coords[i] = Vector3<double>(0.0, 0.0, 2.0 * static_cast<double>(i));
+    }
+    SymmetryContext ctx;
+    ctx.set_crystal_structure(pbc_expanded.latvec, pbc_expanded.G, atom_types, atom_coords);
+    SymmetryOperation e_op, c4_op, c2_op, c4m_op;
+    e_op.rotation.Identity();
+    c4_op.rotation = Matrix3(0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    c2_op.rotation = Matrix3(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0);
+    c4m_op.rotation = Matrix3(0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    ctx.set_rspace_operations({e_op, c4_op, c2_op, c4m_op});
+    ctx.set_available();
+    ctx.build_periodic_mappings(pbc_expanded, pbc_expanded.Rlist);
+    ctx.build_rsh_rotations(
+        {1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 1);
+    ctx.build_kstar_member_rotations(1);
+
+    // Only a tiny single-pair block is materialized; total basis 49152x49152 must be
+    // rejected collectively before allocating either dense matrix.
+    atpair_k_cplx_mat_t vq_ibz;
+    if (global::mpi_comm_global_h.is_root())
+    {
+        for (const auto& q : pbc_expanded.klist_coul)
+        {
+            auto blk = std::make_shared<ComplexMatrix>(
+                static_cast<int>(n_aux_per_site), static_cast<int>(n_aux_per_site));
+            (*blk)(0, 0) = 1.0;
+            vq_ibz[0][0][q] = std::move(blk);
+        }
+    }
+
+    int local_rejected = 0;
+    try
+    {
+        (void)FT_Vq(global::mpi_comm_global_h, basis_abf, ctx, vq_ibz, pbc_expanded, true, true);
+    }
+    catch (const std::exception& e)
+    {
+        const std::string msg = e.what();
+        if (msg.find("exceeds int/MPI limits") != std::string::npos ||
+            msg.find("failed on another rank") != std::string::npos)
+            local_rejected = 1;
+    }
+    int all_rejected = 0;
+    global::mpi_comm_global_h.allreduce(&local_rejected, &all_rejected, 1, MPI_MIN);
+    assert(all_rejected == 1);
 }
 }  // namespace
 
@@ -574,6 +654,7 @@ int main(int argc, char* argv[])
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
     test_vq_to_full_vr_c4_pshell_qsgw_expanded_matches_full_bz();
+    test_expanded_c4_dense_symmetry_gather_overflow_rejected();
     test_symmetry_message_on_reordered_communicator();
     test_malformed_symmetry_block_fails_collectively();
     test_malformed_block_fails_collectively(false);

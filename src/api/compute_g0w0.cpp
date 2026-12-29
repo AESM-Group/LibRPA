@@ -785,7 +785,10 @@ void librpa_int::api::build_gw_sigma_for_task(
     // Determine the atom pairs that this process is responsible for
     initialize_ds_atpairs_local(*pds, routing);
     // Redistribute 2D Coulomb matrices to atom-pair blocks if they are parsed
-    pds->redistribute_coulomb_blacs2ap();
+    const bool need_cut = opts.use_fullcoul_wc != LIBRPA_SWITCH_ON ||
+                          opts.use_fullcoul_exx != LIBRPA_SWITCH_ON;
+    pds->redistribute_coulomb_blacs2ap(true, need_cut,
+                                       opts.use_shrink_abfs == LIBRPA_SWITCH_ON);
 
     initialize_ds_headwing(*pds, opts, need_wing);
 

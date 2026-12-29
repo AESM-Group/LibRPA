@@ -4229,7 +4229,8 @@ static void FT_Wc_freq_q_into(
             }
             else
             {
-                #pragma omp parallel for schedule(dynamic)
+                int invalid_k_lookup = 0;
+                #pragma omp parallel for schedule(dynamic) reduction(| : invalid_k_lookup)
                 for (size_t iq = 0; iq < pbc.klist_coul.size(); iq++)
                 {
                     const Vector3_Order<double> &q = pbc.klist_coul[iq];
@@ -4238,21 +4239,30 @@ static void FT_Wc_freq_q_into(
                     const Matz &mat = it->second;
                     for (const Vector3_Order<double> &q_fbz: pbc.map_irk_ks.at(q))
                     {
-                        const int iq = pbc.get_k_index_full(q_fbz);
+                        const int iq_full = pbc.get_k_index_full(q_fbz);
+                        if (iq_full < 0 || iq_full >= n_k_points)
+                        {
+                            invalid_k_lookup = 1;
+                            continue;
+                        }
                         if (q_fbz == q)
                         {
-                            memcpy(kmat.data() + iq * size_batch_max,
+                            memcpy(kmat.data() + static_cast<std::size_t>(iq_full) * size_batch_max,
                                    mat.ptr() + displ_data, size_this_batch * sizeof(cplxdb));
                         }
                         else // assume q_fbz = -q: mat(-q) = conjgate(mat(q))
                         {
                             const cplxdb *source = mat.ptr() + displ_data;
                             std::transform(source, source + size_this_batch,
-                                           kmat.data() + iq * size_batch_max,
+                                           kmat.data() +
+                                               static_cast<std::size_t>(iq_full) * size_batch_max,
                                            [](cplxdb value) { return std::conj(value); });
                         }
                     }
                 }
+                if (invalid_k_lookup)
+                    throw LIBRPA_RUNTIME_ERROR(
+                        "Dense Wc Fourier transform could not locate full-BZ star member in klist_full");
             }
             // The packed full-zone batch is private even when the caller keeps Wc(q).
             std::vector<SpatialFFT::QSource> src;

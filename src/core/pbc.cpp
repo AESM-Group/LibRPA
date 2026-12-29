@@ -478,11 +478,22 @@ void PeriodicBoundaryData::set_irreducible_kgrids_kvec(
         const int ifull = find_matching_kpoint(kfrac_list_full, kfrac_list[ik]);
         if (ifull >= 0)
         {
+            const auto old_k = klist_full[static_cast<std::size_t>(ifull)];
             k_to_kfull[ik] = ifull;
             kfull_to_k[static_cast<std::size_t>(ifull)] = static_cast<int>(ik);
             kfull_to_k_relation[static_cast<std::size_t>(ifull)] = KFullToKRelation::DIRECT;
             kfrac_list_full[static_cast<std::size_t>(ifull)] = kfrac_list[ik];
             klist_full[static_cast<std::size_t>(ifull)] = klist[ik];
+            if (!(old_k == klist[ik]))
+            {
+                for (auto &star : map_irk_ks)
+                {
+                    for (auto &member : star.second)
+                    {
+                        if (member == old_k) member = klist[ik];
+                    }
+                }
+            }
         }
     }
 

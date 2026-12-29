@@ -29,6 +29,7 @@
 #include "../../src/core/atomic_basis.h"
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
+#include "../../src/mpi/collective_stage.h"
 #include "../../src/math/matrix.h"
 #include "../../src/mpi/global_mpi.h"
 #include "../../src/utils/profiler.h"
@@ -821,33 +822,40 @@ size_t read_Vq_full_v1(ReaderContext &ctx, const string &dir_path, const string 
             "No Coulomb reader v1 files found with prefix " + vq_fprefix);
     }
 
-    for (const auto &path: files)
-    {
-        CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
-        const int iq0 = file.iq - 1;
-
-        for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
+    librpa_int::collective_all_stage(
+        ctx.comm, "Coulomb v1 full input",
+        [&]()
         {
-            for (std::size_t J = I; J != basis_aux.n_atoms; ++J)
+            const auto ds = librpa_int::api::get_dataset_instance(ctx.h);
+            for (const auto &path: files)
             {
-                auto block = read_coulomb_v1_atom_pair(file, I, J);
-                if (block.empty()) continue;
-                if (is_cut_coulomb)
+                CoulombV1File file(path);
+                validate_coulomb_v1_basis(file, basis_aux);
+                const int iq0 = file.iq - 1;
+                (void)ds->pbc.get_coulomb_input_kpoint(iq0);
+
+                for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
                 {
-                    ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
-                        iq0, I, J, basis_aux[I], basis_aux[J],
-                        block.data(), ctx.opts.vq_threshold);
-                }
-                else
-                {
-                    ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
-                        iq0, I, J, basis_aux[I], basis_aux[J],
-                        block.data(), ctx.opts.vq_threshold);
+                    for (std::size_t J = I; J != basis_aux.n_atoms; ++J)
+                    {
+                        auto block = read_coulomb_v1_atom_pair(file, I, J);
+                        if (block.empty()) continue;
+                        if (is_cut_coulomb)
+                        {
+                            ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
+                                iq0, I, J, basis_aux[I], basis_aux[J],
+                                block.data(), ctx.opts.vq_threshold);
+                        }
+                        else
+                        {
+                            ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
+                                iq0, I, J, basis_aux[I], basis_aux[J],
+                                block.data(), ctx.opts.vq_threshold);
+                        }
+                    }
                 }
             }
-        }
-    }
+        });
     profiler.stop(__FUNCTION__);
     return 0;
 }
@@ -881,14 +889,23 @@ size_t read_Vq_row_v1(ReaderContext &ctx, const string &dir_path, const string &
                  << std::endl;
     }
 
-    for (const auto &path: files)
-    {
-        CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
-        const int iq0 = file.iq - 1;
-        read_coulomb_v1_atom_pairs_collected(ctx,
-            file, iq0, sorted_local_atpair, threshold, is_cut_coulomb);
-    }
+    librpa_int::collective_all_stage(
+        ctx.comm, "Coulomb v1 atom-pair input",
+        [&]()
+        {
+            const auto ds = librpa_int::api::get_dataset_instance(ctx.h);
+            for (const auto &path: files)
+            {
+                CoulombV1File file(path);
+                validate_coulomb_v1_basis(file, basis_aux);
+                const int iq0 = file.iq - 1;
+                // Validate file q index against the original producer table on every
+                // rank before local pair filtering so ranks owning zero pairs agree.
+                (void)ds->pbc.get_coulomb_input_kpoint(iq0);
+                read_coulomb_v1_atom_pairs_collected(ctx,
+                    file, iq0, sorted_local_atpair, threshold, is_cut_coulomb);
+            }
+        });
 
     profiler.stop(__FUNCTION__);
     return 0;

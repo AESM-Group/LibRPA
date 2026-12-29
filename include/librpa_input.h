@@ -312,7 +312,12 @@ void librpa_set_lri_coeff(LibrpaHandler* h, LibrpaParallelRouting routing, int I
  * @brief Set bare Coulomb matrix elements (atom-pair format).
  *
  * @param[in] h               Handler.
- * @param[in] ik              K-point index.
+ * @param[in] ik              Zero-based index in the original producer SCF k-point list
+ *                            (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                            Must name a Coulomb representative when reduced (e.g. 0..N_IBZ-1
+ *                            for IBZ SCF input even after librpa_prepare_qsgw_task expands the
+ *                            live grid, or the representative's index in the original full SCF
+ *                            list when paired with librpa_set_kq_mapping).
  * @param[in] I               Atom I index.
  * @param[in] J               Atom J index.
  * @param[in] naux_mu         Number of auxiliary functions for mu.
@@ -329,7 +334,12 @@ void librpa_set_aux_bare_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, in
  * @brief Set bare Coulomb matrix elements (atom-pair format, packed complex).
  *
  * @param[in] h               Handler.
- * @param[in] ik              K-point index.
+ * @param[in] ik              Zero-based index in the original producer SCF k-point list
+ *                            (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                            Must name a Coulomb representative when reduced (e.g. 0..N_IBZ-1
+ *                            for IBZ SCF input even after librpa_prepare_qsgw_task expands the
+ *                            live grid, or the representative's index in the original full SCF
+ *                            list when paired with librpa_set_kq_mapping).
  * @param[in] I               Atom I index.
  * @param[in] J               Atom J index.
  * @param[in] naux_mu         Number of auxiliary functions for mu.
@@ -346,7 +356,12 @@ void librpa_set_aux_bare_coulomb_k_atom_pair_packed(LibrpaHandler* h, int ik, in
  * @brief Set truncated Coulomb matrix elements (atom-pair format).
  *
  * @param[in] h               Handler.
- * @param[in] ik              K-point index.
+ * @param[in] ik              Zero-based index in the original producer SCF k-point list
+ *                            (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                            Must name a Coulomb representative when reduced (e.g. 0..N_IBZ-1
+ *                            for IBZ SCF input even after librpa_prepare_qsgw_task expands the
+ *                            live grid, or the representative's index in the original full SCF
+ *                            list when paired with librpa_set_kq_mapping).
  * @param[in] I               Atom I index.
  * @param[in] J               Atom J index.
  * @param[in] naux_mu         Number of auxiliary functions for mu.
@@ -363,7 +378,12 @@ void librpa_set_aux_cut_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, int
  * @brief Set truncated Coulomb matrix elements (atom-pair format, packed complex).
  *
  * @param[in] h               Handler.
- * @param[in] ik              K-point index.
+ * @param[in] ik              Zero-based index in the original producer SCF k-point list
+ *                            (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                            Must name a Coulomb representative when reduced (e.g. 0..N_IBZ-1
+ *                            for IBZ SCF input even after librpa_prepare_qsgw_task expands the
+ *                            live grid, or the representative's index in the original full SCF
+ *                            list when paired with librpa_set_kq_mapping).
  * @param[in] I               Atom I index.
  * @param[in] J               Atom J index.
  * @param[in] naux_mu         Number of auxiliary functions for mu.
@@ -380,7 +400,10 @@ void librpa_set_aux_cut_coulomb_k_atom_pair_packed(LibrpaHandler* h, int ik, int
  * @brief Set bare Coulomb matrix elements (2D block format).
  *
  * @param[in] h            Handler.
- * @param[in] ik           K-point index.
+ * @param[in] ik           Zero-based index in the original producer SCF k-point list
+ *                         (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                         Must name a Coulomb representative when reduced (distinct from
+ *                         expanded grid indices exposed after librpa_prepare_qsgw_task).
  * @param[in] mu_begin     Starting index for mu.
  * @param[in] mu_end       Ending index for mu.
  * @param[in] nu_begin     Starting index for nu.
@@ -396,7 +419,10 @@ void librpa_set_aux_bare_coulomb_k_2d_block(LibrpaHandler* h, int ik, int mu_beg
  * @brief Set bare Coulomb matrix elements (2D block format, packed complex).
  *
  * @param[in] h            Handler.
- * @param[in] ik           K-point index.
+ * @param[in] ik           Zero-based index in the original producer SCF k-point list
+ *                         (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                         Must name a Coulomb representative when reduced (distinct from
+ *                         expanded grid indices exposed after librpa_prepare_qsgw_task).
  * @param[in] mu_begin     Starting index for mu.
  * @param[in] mu_end       Ending index for mu.
  * @param[in] nu_begin     Starting index for nu.
@@ -411,7 +437,10 @@ void librpa_set_aux_bare_coulomb_k_2d_block_packed(LibrpaHandler* h, int ik, int
  * @brief Set truncated Coulomb matrix elements (2D block format).
  *
  * @param[in] h            Handler.
- * @param[in] ik           K-point index.
+ * @param[in] ik           Zero-based index in the original producer SCF k-point list
+ *                         (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                         Must name a Coulomb representative when reduced (distinct from
+ *                         expanded grid indices exposed after librpa_prepare_qsgw_task).
  * @param[in] mu_begin     Starting index for mu.
  * @param[in] mu_end       Ending index for mu.
  * @param[in] nu_begin     Starting index for nu.
@@ -427,7 +456,10 @@ void librpa_set_aux_cut_coulomb_k_2d_block(LibrpaHandler* h, int ik, int mu_begi
  * @brief Set truncated Coulomb matrix elements (2D block format, packed complex).
  *
  * @param[in] h            Handler.
- * @param[in] ik           K-point index.
+ * @param[in] ik           Zero-based index in the original producer SCF k-point list
+ *                         (before any QSGW IBZ expansion; one-based in Coulomb files).
+ *                         Must name a Coulomb representative when reduced (distinct from
+ *                         expanded grid indices exposed after librpa_prepare_qsgw_task).
  * @param[in] mu_begin     Starting index for mu.
  * @param[in] mu_end       Ending index for mu.
  * @param[in] nu_begin     Starting index for nu.

@@ -101,7 +101,8 @@ double librpa_get_rpa_correlation_energy(LibrpaHandler *h, const LibrpaOptions *
     initialize_ds_atpairs_local(*pds, routing);
 
     // Redistribute 2D Coulomb matrices to atom-pair blocks if they are parsed
-    pds->redistribute_coulomb_blacs2ap();
+    pds->redistribute_coulomb_blacs2ap(true, false,
+                                       opts.use_shrink_abfs == LIBRPA_SWITCH_ON);
 
     const std::string rpa_headwing_mode(opts.rpa_headwing_mode);
     if (rpa_headwing_mode != "qavg" && rpa_headwing_mode != "head_only")
