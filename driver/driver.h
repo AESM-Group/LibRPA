@@ -552,6 +552,31 @@ struct DriverParams
     //! @since Unreleased
     bool qsgw_update_hartree;
 
+    //! Converge the Hartree potential at fixed XC inside each QSGW update.
+    //! Only used with qsgw_update_hartree. Set false for lagged feedback.
+    //! @par Default
+    //! true
+    //! @par Status
+    //! Experimental
+    //! @since Unreleased
+    bool qsgw_hartree_inner;
+
+    //! Maximum density evaluations per fixed-XC Hartree solve. Failure stops the update.
+    //! @par Default
+    //! 80
+    //! @par Status
+    //! Experimental
+    //! @since Unreleased
+    int qsgw_hartree_max_iter;
+
+    //! Maximum unmixed AO and fixed KS potential residual in eV for the Hartree solve.
+    //! @par Default
+    //! 1.0e-9
+    //! @par Status
+    //! Experimental
+    //! @since Unreleased
+    double qsgw_hartree_tol_ev;
+
     //! Solve the diagonal G0W0 quasiparticle equation on every entering QSGW state.
     //! Reuses the existing EXX/Sigma matrices in the current eigenbasis and the
     //! G0W0 analytic-continuation/QPE options. Writes qsgw_qp.csv for the SCF grid
@@ -565,7 +590,9 @@ struct DriverParams
     //! @since Unreleased
     bool qsgw_output_qp;
 
-    //! Export the complete SCF-grid Hamiltonian before each QSGW diagonalization.
+    //! Export the complete SCF-grid Hamiltonian for the initial/restored state
+    //! and after each accepted QSGW update (following grid occupation refill and
+    //! any band diagonalization, before checkpoint write).
     //! Writes full complex Ry CSR as hrsS_nao_qsgw_iter_NNNN.csr, with H padded
     //! to the actual H/S/r support union. Preserves native DFT hrs1_nao.csr
     //! (also hrs2_nao.csr for two physical collinear channels) and transforms

@@ -102,6 +102,7 @@ int main(int argc, char **argv)
         }
         parse(path, "", "qsgw");
         require(driver::driver_params.qsgw_cut_mode == 1 &&
+                    driver::driver_params.qsgw_unoccupied_keep == 10 &&
                     std::abs(driver::driver_params.qsgw_cut_shift_ha -
                              expected_internal_shift_ha) < 1.0e-15 &&
                     driver::driver_params.qsgw_update_hartree &&

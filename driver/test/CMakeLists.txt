@@ -38,7 +38,12 @@ add_test(NAME test_bz_mapping COMMAND $<TARGET_FILE:test_bz_mapping>)
 add_test(NAME test_bz_mapping_mpi COMMAND mpirun -np 2 $<TARGET_FILE:test_bz_mapping>)
 
 # Shrink datasets carry Coulomb matrices in the compressed auxiliary basis.
-add_executable(test_shrink_coulomb_basis test_shrink_coulomb_basis.cpp)
+add_executable(test_shrink_coulomb_basis
+  test_shrink_coulomb_basis.cpp
+  ../driver.cpp
+  ../read_data.cpp
+  ../reader_2d_coulomb_head.cpp
+)
 target_link_libraries(test_shrink_coulomb_basis PRIVATE librpa_file_reader)
 target_compile_options(test_shrink_coulomb_basis PRIVATE -UNDEBUG)
 add_test(NAME test_shrink_coulomb_basis COMMAND $<TARGET_FILE:test_shrink_coulomb_basis>)

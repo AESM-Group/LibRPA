@@ -30,6 +30,7 @@
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/math/matrix.h"
+#include "../../src/mpi/collective_stage.h"
 #include "../../src/mpi/global_mpi.h"
 #include "../../src/utils/profiler.h"
 
@@ -72,7 +73,7 @@ void read_coulomb(const string &dir_path, const librpa::ParallelRouting routing,
 {
 }
 
-static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int::ComplexMatrix> &Vq_full, bool binary)
+static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int::ComplexMatrix> &Vq_full, bool binary, const std::size_t expected_naux = 0)
 {
     // cout << "Begin to read Vq from " << file_path << endl;
     librpa_int::require_readable_file(file_path);
@@ -94,10 +95,12 @@ static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int
 
     if (!infile.good()) return 1;
 
+    constexpr auto max_dense = static_cast<std::size_t>(std::numeric_limits<int>::max());
     if (binary)
     {
         int nbasbas, brow, erow, bcol, ecol, iq;
         double q_weight;
+        if (n_irk_points_local < 0) return 2;
 
         for (int i_irk = 0; i_irk < n_irk_points_local; i_irk++)
         {
@@ -108,6 +111,7 @@ static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int
             infile.read((char *)&ecol, sizeof(int));
             infile.read((char *)&iq, sizeof(int));
             infile.read((char *)&q_weight, sizeof(double));
+            if (!infile.good()) return 2;
 
             brow--;
             erow--;
@@ -115,22 +119,38 @@ static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int
             ecol--;
             iq--;
 
+            if (nbasbas <= 0 ||
+                static_cast<std::size_t>(nbasbas) > max_dense / static_cast<std::size_t>(nbasbas) ||
+                (expected_naux > 0 && static_cast<std::size_t>(nbasbas) != expected_naux))
+                return 6;
+            if (brow < 0 || bcol < 0 || erow < brow || ecol < bcol ||
+                erow >= nbasbas || ecol >= nbasbas || iq < 0)
+                return 4;
+
+            const auto nrow = static_cast<std::size_t>(erow - brow + 1);
+            const auto ncol = static_cast<std::size_t>(ecol - bcol + 1);
+            if (nrow > max_dense / ncol) return 6;
+            const std::size_t n = nrow * ncol;
+            if (n > std::numeric_limits<std::streamsize>::max() / (2 * sizeof(double))) return 6;
+            std::vector<std::complex<double>> tmp(n);
+            infile.read((char *) tmp.data(),
+                        static_cast<std::streamsize>(2 * n * sizeof(double)));
+            if (!infile.good()) return 5;
+
             if (!Vq_full.count(iq))
             {
                 Vq_full[iq].create(nbasbas, nbasbas);
             }
-
-            const int nrow = erow - brow + 1;
-            const int ncol = ecol - bcol + 1;
-            const size_t n = nrow * ncol;
-            std::vector<std::complex<double>> tmp(n);
-            infile.read((char *) tmp.data(), 2 * n * sizeof(double));
-            for (int i = 0; i < nrow; i++)
+            else if (Vq_full[iq].nr != nbasbas || Vq_full[iq].nc != nbasbas)
             {
-                for (int j = 0; j < ncol; j++)
+                return 6;
+            }
+            for (std::size_t i = 0; i < nrow; i++)
+            {
+                for (std::size_t j = 0; j < ncol; j++)
                 {
-                    const auto i_mu = i + brow;
-                    const auto i_nu = j + bcol;
+                    const auto i_mu = static_cast<int>(i) + brow;
+                    const auto i_nu = static_cast<int>(j) + bcol;
                     Vq_full[iq](i_mu, i_nu) = tmp[i * ncol + j];
                 }
             }
@@ -140,15 +160,10 @@ static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int
     {
         string nbasbas, begin_row, end_row, begin_col, end_col, q1, q2, q3, vq_r, vq_i, q_num,
             q_weight;
-        while (infile.peek() != EOF)
+        while (infile >> nbasbas)
         {
-            infile >> nbasbas >> begin_row >> end_row >> begin_col >> end_col;
-            if (infile.peek() == EOF) break;
-            if (!infile.good()) return 2;
-            // cout << "vq range: " << begin_row << " ~ " << end_row << "  ,   " << begin_col << " ~
-            // " << end_col << endl;
-            infile >> q_num >> q_weight;
-            if (!infile.good()) return 3;
+            if (!(infile >> begin_row >> end_row >> begin_col >> end_col)) return 2;
+            if (!(infile >> q_num >> q_weight)) return 3;
             int mu = stoi(nbasbas);
             int nu = stoi(nbasbas);
             int brow = stoi(begin_row) - 1;
@@ -157,18 +172,27 @@ static int handle_Vq_full_file(const string &file_path, std::map<int, librpa_int
             int ecol = stoi(end_col) - 1;
             int iq = stoi(q_num) - 1;
 
-            //skip empty coulumb_file
-            if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0) return 4;
+            if (mu <= 0 ||
+                static_cast<std::size_t>(mu) > max_dense / static_cast<std::size_t>(mu) ||
+                (expected_naux > 0 && static_cast<std::size_t>(mu) != expected_naux))
+                return 6;
+            if (brow < 0 || bcol < 0 || erow < brow || ecol < bcol ||
+                erow >= mu || ecol >= nu || iq < 0)
+                return 4;
 
             if (!Vq_full.count(iq))
             {
                 Vq_full[iq].create(mu, nu);
             }
+            else if (Vq_full[iq].nr != mu || Vq_full[iq].nc != nu)
+            {
+                return 6;
+            }
             for (int i_mu = brow; i_mu <= erow; i_mu++)
             {
                 for (int i_nu = bcol; i_nu <= ecol; i_nu++)
                 {
-                    infile >> vq_r >> vq_i;
+                    if (!(infile >> vq_r >> vq_i)) return 5;
                     Vq_full[iq](i_mu, i_nu) = std::complex<double>(stod(vq_r), stod(vq_i));
                 }
             }
@@ -334,16 +358,25 @@ public:
         read_bytes(COULOMB_V1_HEADER_BASE_SIZE, atom_naux.data(),
                    atom_naux.size() * sizeof(int));
 
-        int naux_sum = 0;
+        std::uint64_t naux_sum = 0;
+        const auto expected_naux_u64 = static_cast<std::uint64_t>(naux);
         for (const auto nb: atom_naux)
         {
             if (nb <= 0)
             {
                 throw std::logic_error(path + ": invalid per-atom auxiliary size");
             }
-            naux_sum += nb;
+            const auto nb_u64 = static_cast<std::uint64_t>(nb);
+            if (nb_u64 > expected_naux_u64 - naux_sum)
+            {
+                std::ostringstream ss;
+                ss << path << ": Coulomb v1 per-atom auxiliary sizes exceed declared Naux="
+                   << naux;
+                throw std::logic_error(ss.str());
+            }
+            naux_sum += nb_u64;
         }
-        if (naux_sum != naux)
+        if (naux_sum != expected_naux_u64)
         {
             std::ostringstream ss;
             ss << path << ": Coulomb v1 per-atom auxiliary sizes sum to "
@@ -821,33 +854,47 @@ size_t read_Vq_full_v1(ReaderContext &ctx, const string &dir_path, const string 
             "No Coulomb reader v1 files found with prefix " + vq_fprefix);
     }
 
-    for (const auto &path: files)
-    {
-        CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
-        const int iq0 = file.iq - 1;
-
-        for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
+    auto ds_ptr = librpa_int::api::get_dataset_instance(ctx.h.get_c_handler());
+    const std::size_t n_loaded_k = ds_ptr->pbc.klist.size();
+    librpa_int::collective_all_stage(
+        ctx.comm, "read_Vq_full_v1",
+        [&]()
         {
-            for (std::size_t J = I; J != basis_aux.n_atoms; ++J)
+            for (const auto &path: files)
             {
-                auto block = read_coulomb_v1_atom_pair(file, I, J);
-                if (block.empty()) continue;
-                if (is_cut_coulomb)
+                CoulombV1File file(path);
+                validate_coulomb_v1_basis(file, basis_aux);
+                const int iq0 = file.iq - 1;
+                if (iq0 < 0 || static_cast<std::size_t>(iq0) >= n_loaded_k)
                 {
-                    ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
-                        iq0, I, J, basis_aux[I], basis_aux[J],
-                        block.data(), ctx.opts.vq_threshold);
+                    std::ostringstream ss;
+                    ss << path << ": Coulomb v1 1-based q-point index " << file.iq
+                       << " is out of range for loaded k-point grid of size " << n_loaded_k;
+                    throw std::invalid_argument(ss.str());
                 }
-                else
+
+                for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
                 {
-                    ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
-                        iq0, I, J, basis_aux[I], basis_aux[J],
-                        block.data(), ctx.opts.vq_threshold);
+                    for (std::size_t J = I; J != basis_aux.n_atoms; ++J)
+                    {
+                        auto block = read_coulomb_v1_atom_pair(file, I, J);
+                        if (block.empty()) continue;
+                        if (is_cut_coulomb)
+                        {
+                            ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
+                                iq0, I, J, basis_aux[I], basis_aux[J],
+                                block.data(), ctx.opts.vq_threshold);
+                        }
+                        else
+                        {
+                            ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
+                                iq0, I, J, basis_aux[I], basis_aux[J],
+                                block.data(), ctx.opts.vq_threshold);
+                        }
+                    }
                 }
             }
-        }
-    }
+        });
     profiler.stop(__FUNCTION__);
     return 0;
 }
@@ -881,14 +928,28 @@ size_t read_Vq_row_v1(ReaderContext &ctx, const string &dir_path, const string &
                  << std::endl;
     }
 
-    for (const auto &path: files)
-    {
-        CoulombV1File file(path);
-        validate_coulomb_v1_basis(file, basis_aux);
-        const int iq0 = file.iq - 1;
-        read_coulomb_v1_atom_pairs_collected(ctx,
-            file, iq0, sorted_local_atpair, threshold, is_cut_coulomb);
-    }
+    auto ds_ptr = librpa_int::api::get_dataset_instance(ctx.h.get_c_handler());
+    const std::size_t n_loaded_k = ds_ptr->pbc.klist.size();
+    librpa_int::collective_all_stage(
+        ctx.comm, "read_Vq_row_v1",
+        [&]()
+        {
+            for (const auto &path: files)
+            {
+                CoulombV1File file(path);
+                validate_coulomb_v1_basis(file, basis_aux);
+                const int iq0 = file.iq - 1;
+                if (iq0 < 0 || static_cast<std::size_t>(iq0) >= n_loaded_k)
+                {
+                    std::ostringstream ss;
+                    ss << path << ": Coulomb v1 1-based q-point index " << file.iq
+                       << " is out of range for loaded k-point grid of size " << n_loaded_k;
+                    throw std::invalid_argument(ss.str());
+                }
+                read_coulomb_v1_atom_pairs_collected(ctx,
+                    file, iq0, sorted_local_atpair, threshold, is_cut_coulomb);
+            }
+        });
 
     profiler.stop(__FUNCTION__);
     return 0;
@@ -1015,8 +1076,8 @@ HartreeCoulombQ0 read_hartree_coulomb_q0(ReaderContext &ctx, const std::string &
         {
             if (!is_legacy_coulomb_filename(path.substr(path.find_last_of('/') + 1), prefix))
                 continue;
-            const auto status =
-                handle_Vq_full_file(path, matrices, check_coulomb_file_binary(path));
+            const auto status = handle_Vq_full_file(
+                path, matrices, check_coulomb_file_binary(path), basis.nb_total);
             if (status != 0)
                 throw std::runtime_error("Failed to read Hartree metric " + path + ": code " +
                                          std::to_string(status));
@@ -1106,10 +1167,13 @@ size_t read_Vq_full(ReaderContext &ctx, const string &dir_path, const string &vq
                 }
             }
 
-            int retcode = handle_Vq_full_file(file_path, Vq_full, binary);
+            int retcode = handle_Vq_full_file(file_path, Vq_full, binary, basis_aux.nb_total);
             if (retcode != 0)
             {
+                closedir(dir);
                 librpa_int::global::lib_printf(LIBRPA_VERBOSE_CRITICAL, "Error encountered when reading %s, return code %d", fm.c_str(), retcode);
+                throw std::runtime_error("Failed to read legacy Coulomb file " + file_path +
+                                         ", return code " + std::to_string(retcode));
             }
         }
     }

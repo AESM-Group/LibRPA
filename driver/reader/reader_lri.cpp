@@ -470,6 +470,29 @@ std::vector<CsBinaryV1ReadTask> make_Cs_binary_v1_read_tasks(
         std::streamoff file_size = 0;
         const auto records = read_Cs_binary_v1_header_or_throw(
             file_path, natom, ncell, file_size);
+        constexpr auto max_mpi_count =
+            static_cast<std::size_t>(std::numeric_limits<int>::max());
+        for (const auto &block: records)
+        {
+            if (block.max_abs < threshold) continue;
+            int n_i = 0;
+            int n_j = 0;
+            int n_mu = 0;
+            get_Cs_binary_v1_block_dimensions(
+                block, basis_wfc, basis_aux, file_path, n_i, n_j, n_mu);
+            const auto ni_sz = static_cast<std::size_t>(n_i);
+            const auto nj_sz = static_cast<std::size_t>(n_j);
+            const auto nmu_sz = static_cast<std::size_t>(n_mu);
+            if (n_i <= 0 || n_j <= 0 || n_mu <= 0 || ni_sz > max_mpi_count / nj_sz ||
+                (ni_sz * nj_sz) > max_mpi_count / nmu_sz)
+            {
+                std::ostringstream ss;
+                ss << file_path << ": retained Cs reader v1 block (" << block.ia1 << ", "
+                   << block.ia2 << ") element count (" << n_i << " x " << n_j << " x " << n_mu
+                   << ") exceeds dense MPI limits";
+                throw std::runtime_error(ss.str());
+            }
+        }
         validate_Cs_binary_v1_blocks(
             file_path, natom, file_size, records, basis_wfc, basis_aux);
 
@@ -1655,21 +1678,33 @@ static void get_basis_from_Cs(const string &file_path, std::map<int, size_t> &ma
     librpa_int::require_readable_file(file_path);
     ifstream infile;
     infile.open(file_path);
-    infile >> natom_s >> ncell_s;
+    if (!(infile >> natom_s >> ncell_s))
+        throw std::runtime_error("Truncated legacy text Cs header in: " + file_path);
+    const int natom = stoi(natom_s);
+    const int ncell = stoi(ncell_s);
+    if (natom <= 0 || ncell < 0)
+        throw std::runtime_error("Invalid legacy text Cs header dimensions in: " + file_path);
 
-    while (infile.peek() != EOF)
+    constexpr auto max_mpi_count = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    while (infile >> ia1_s)
     {
-        infile >> ia1_s >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s;
-        if (infile.peek() == EOF)
-            break;
-        // cout << " ia1_s,ia2_s: " << ia1_s << "  " << ia2_s << endl;
-        infile >> j_s >> mu_s;
-        // cout<<ic_1<<mu_s<<endl;
-        int ia1 = stoi(ia1_s) - 1;
-        int ia2 = stoi(ia2_s) - 1;
-        size_t n_i = stoi(i_s);
-        size_t n_j = stoi(j_s);
-        size_t n_mu = stoi(mu_s);
+        if (!(infile >> ia2_s >> ic_1 >> ic_2 >> ic_3 >> i_s >> j_s >> mu_s))
+            throw std::runtime_error("Truncated legacy text Cs block header in: " + file_path);
+        const int ia1 = stoi(ia1_s) - 1;
+        const int ia2 = stoi(ia2_s) - 1;
+        const int n_i_signed = stoi(i_s);
+        const int n_j_signed = stoi(j_s);
+        const int n_mu_signed = stoi(mu_s);
+        if (ia1 < 0 || ia1 >= natom || ia2 < 0 || ia2 >= natom ||
+            n_i_signed <= 0 || n_j_signed <= 0 || n_mu_signed <= 0)
+            throw std::runtime_error("Invalid legacy text Cs block indices/dimensions in: " +
+                                     file_path);
+        const size_t n_i = static_cast<size_t>(n_i_signed);
+        const size_t n_j = static_cast<size_t>(n_j_signed);
+        const size_t n_mu = static_cast<size_t>(n_mu_signed);
+        if (n_i > max_mpi_count / n_j || (n_i * n_j) > max_mpi_count / n_mu)
+            throw std::runtime_error("Legacy text Cs block element count exceeds dense MPI limits in: " +
+                                     file_path);
         map_at_wfc[ia1] = n_i;
         map_at_wfc[ia2] = n_j;
         map_at_aux[ia1] = n_mu;
@@ -1677,7 +1712,9 @@ static void get_basis_from_Cs(const string &file_path, std::map<int, size_t> &ma
         for (size_t i = 0; i != n_i; i++)
             for (size_t j = 0; j != n_j; j++)
                 for (size_t mu = 0; mu != n_mu; mu++)
-                    infile >> Cs_ele;
+                    if (!(infile >> Cs_ele))
+                        throw std::runtime_error("Truncated legacy text Cs block payload in: " +
+                                                 file_path);
     }
     infile.close();
 }

@@ -26,6 +26,9 @@ struct TaskControls
     // Bare 3D q0 feedback on a Gamma-containing full regular mesh, native
     // translation-only Bloch gauge (bloch_ratom=0), with unwrapped Cs.
     bool qsgw_update_hartree = true;
+    bool qsgw_hartree_inner = true;
+    int qsgw_hartree_max_iter = 80;
+    double qsgw_hartree_tol_ev = 1.0e-9;
     std::string qsgw_headwing_velocity = "reference";
     std::string qsgw_restart_file = "none", qsgw_checkpoint_file = "qsgw_checkpoint.bin";
     double qsgw_convergence_tolerance_ev = 1.0e-4;
