@@ -45,5 +45,9 @@ const char * libddla_path = "${LIBDDLA_PATH}";
 
 const char * elpa_dir = "${ELPA_PATH}";
 
+const char * use_sparseir = "${LIBRPA_USE_SPARSEIR}";
+
+const char * sparseir_path = "${SPARSEIR_PATH}";
+
 } /* end of namespace envs */
 } /* end of namespace librpa_int */

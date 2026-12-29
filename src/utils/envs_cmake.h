@@ -56,5 +56,9 @@ extern const char * libddla_path;
 
 extern const char * elpa_dir;
 
+extern const char * use_sparseir;
+
+extern const char * sparseir_path;
+
 } /* end of namespace envs */
 } /* end of namespace librpa_int */

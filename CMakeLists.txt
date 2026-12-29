@@ -24,7 +24,9 @@ set(LIBRPA_DRIVER_NAME         "chi0_main.exe")
 # Convention:
 # - `LIBRPA_USE_` for thirdparty/external components
 # - `LIBRPA_ENABLE_` for internal components (binding, test, ...)
+option(LIBRPA_USE_FFTW             "Use double-precision FFTW for periodic spatial transforms" OFF)
 option(LIBRPA_USE_LIBRI            "Use LibRI for tensor contraction in LibRPA" ON)
+option(LIBRPA_USE_LIBGDLA          "Build optional LibGDLA chi0, EXX, GW, cRPA and Hartree contractions" OFF)
 option(LIBRPA_USE_LIBRI_GPU        "Use GPU tensor contractions in LibRI" OFF)
 option(LIBRPA_USE_ELPA             "Use ELPA for distributed eigensolvers" OFF)
 option(LIBRPA_ENABLE_TEST          "Flag to build LibRPA tests" ON)
@@ -34,6 +36,7 @@ option(LIBRPA_VERBOSE_OUTPUT       "Flag to print verbose information in stdout 
 option(LIBRPA_USE_CUDA             "Enable the CUDA backend" OFF)
 option(LIBRPA_USE_HIP              "Enable the HIP backend" OFF)
 option(LIBRPA_USE_DDLA "Use LibDDLA for distributed linear algebra" OFF)
+option(LIBRPA_USE_SPARSEIR "Use libsparseir for finite-temperature IR grids" OFF)
 if(LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)
   set(LIBRPA_USE_DDLA ON CACHE BOOL "Use LibDDLA for distributed linear algebra" FORCE)
 endif()
@@ -50,6 +53,9 @@ set(GREENX_SOURCE_DIR "${GREENX_SOURCE_DIR}" CACHE PATH "External greenX source 
 set(GREENX_PATH "${GREENX_PATH}" CACHE PATH "Prebuilt greenX installation prefix")
 set(ELPA_SOURCE_DIR "${ELPA_SOURCE_DIR}" CACHE PATH "External ELPA source tree to build")
 set(ELPA_PATH "${ELPA_PATH}" CACHE PATH "External ELPA installation prefix")
+set(SPARSEIR_SOURCE_DIR "${SPARSEIR_SOURCE_DIR}" CACHE PATH "External libsparseir source tree")
+set(SPARSEIR_PATH "${SPARSEIR_PATH}" CACHE PATH "Prebuilt libsparseir installation prefix")
+set(LIBXPREC_SOURCE_DIR "${LIBXPREC_SOURCE_DIR}" CACHE PATH "External libxprec source tree for offline libsparseir builds")
 
 # Deprecation stops
 if(LIBRPA_USE_CMAKE_INC)
@@ -211,6 +217,9 @@ unset(_librpa_filesystem_check_source)
 
 if(LIBRPA_USE_CUDA AND LIBRPA_USE_HIP)
   message(FATAL_ERROR "LIBRPA_USE_CUDA and LIBRPA_USE_HIP are mutually exclusive")
+endif()
+if(LIBRPA_USE_LIBGDLA AND NOT LIBRPA_USE_LIBRI)
+  message(FATAL_ERROR "LIBRPA_USE_LIBGDLA requires LIBRPA_USE_LIBRI=ON")
 endif()
 if(LIBRPA_USE_LIBRI_GPU)
   if(NOT LIBRPA_USE_LIBRI)
@@ -490,6 +499,7 @@ if(LIBRPA_USE_DDLA)
   string(APPEND LIBRPA_THIRDPARTY_SUMMARY " ")
   message(STATUS "LibDDLA source: ${_libddla_status} ${_libddla_source_dir} ${LIBDDLA_PATH}")
 endif()
+message(STATUS "Use FFTW                       : ${LIBRPA_USE_FFTW}")
 message(STATUS "Use LibDDLA                    : ${LIBRPA_USE_DDLA}")
 
 if(LIBRPA_USE_HIP)
@@ -515,7 +525,7 @@ endif()
 
 # Initialize the install RPATH before GreenX and the Fortran binding create
 # their targets. RUNPATH is not inherited by transitive shared dependencies.
-if(LIBRPA_ENABLE_DRIVER OR LIBRPA_DDLA_TARGET)
+if(LIBRPA_ENABLE_DRIVER OR LIBRPA_DDLA_TARGET OR LIBRPA_USE_SPARSEIR)
   if(APPLE)
     list(APPEND CMAKE_INSTALL_RPATH "@loader_path" "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
   elseif(UNIX)
@@ -525,6 +535,12 @@ if(LIBRPA_ENABLE_DRIVER OR LIBRPA_DDLA_TARGET)
 endif()
 
 include(ResolveGreenX)
+set(LIBRPA_SPARSEIR_TARGET "")
+if(LIBRPA_USE_SPARSEIR)
+  include(ResolveSparseIR)
+  add_compile_definitions("LIBRPA_USE_SPARSEIR")
+endif()
+message(STATUS "Use libsparseir                : ${LIBRPA_USE_SPARSEIR}")
 message(STATUS "Third-party sources: ${LIBRPA_THIRDPARTY_SUMMARY}")
 
 function(librpa_keep_cxx_includes_explicit)
