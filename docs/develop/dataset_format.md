@@ -1100,3 +1100,156 @@ Each block record stores:
 The payload is row-major `complex<double>` data for the rectangular block
 described by the row and column range. Multiple files and blocks may contribute
 to the same q-point.
+
+### External thermal time transform v1
+
+This experimental input replaces uniform imaginary-time sampling only. Set
+`fn_thermal_tau_grid` relative to `input_dir` to enable it; the default empty
+filename preserves the previous behavior. The standalone driver currently
+accepts it only for `task=rpa`, with `tfgrids_type=fd_matsubara`, matching
+`nfreq` and `ntau`, and an explicit FD occupation reference. It does not yet
+provide sparse dielectric-inversion frequencies, RPA sum weights, or thermal
+GW transforms.
+
+The whitespace-separated ASCII layout is:
+
+```text
+LIBRPA_THERMAL_TAU_V1
+package_name package_version
+B exp_plus integral
+beta_ha_inverse wmax_ha tolerance
+ntau nfreq
+tau_0
+... (ntau strictly increasing time nodes)
+0
+T_0_0_real T_0_0_imag
+... (ntau complex entries)
+1
+T_1_0_real T_1_0_imag
+... (ntau complex entries, then subsequent frequency rows)
+```
+
+Each row starts with its consecutive nonnegative bosonic index. Version 1
+fixes the convention to
+
+$$
+\nu_n=\frac{2\pi n}{\beta},\qquad
+\chi^0(i\nu_n)=\sum_j T_{nj}\chi^0(\tau_j),\qquad 0<\tau_j<\beta.
+$$
+
+The matrix already includes integral normalization for
+`exp(+i*nu*tau)`; do not multiply it by another time weight. In particular,
+its row sum must reproduce `beta` for the zero-frequency row and zero for
+the other rows, within the API validation tolerance. This necessary check
+does not establish physical accuracy. Duplicate/reordered frequency indices,
+invalid nodes, nonfinite entries, truncated payloads, and trailing data are
+rejected. Every MPI rank must supply identical input.
+
+`wmax_ha` bounds the real excitation spectrum, not the largest Matsubara
+frequency or the plane-wave cutoff. The public API checks it against the
+same-spin SCF energy differences and checks beta against the active FD
+temperature, including after a change in eigenvalues or temperature.
+Different observables such as G, W and Sigma need their own spectral bounds.
+
+With sparse-ir or pydlr installed in the chosen Python environment:
+
+```sh
+python utilities/generate_thermal_tau_grid.py thermal_tau.dat \
+  --method sparse-ir --beta 315.7750248494972 --wmax 15 \
+  --tolerance 1e-8 --nfreq 512
+```
+
+The exporter records the installed package version, validates the constant
+mode, prints the required `ntau`, and refuses to overwrite an existing file.
+The example defines an operator only; it is not a converged Na parameter set.
+Use `--method pydlr` to compare DLR under the same bounds. A tighter requested
+library tolerance need not improve a double-precision fitted transform, so
+independent matrix and observable comparisons remain necessary.
+
+The C/C++ API accepts separate real/imaginary row-major arrays of shape
+`[nfreq][ntau]`. The Fortran binding takes `times(ntau)` and a complex
+`transform(ntau,nfreq)`; the time index is contiguous and no transpose is
+needed. All APIs copy input data. Fortran users can clear the external grid
+without clearing the FD reference using `clear_external_thermal_time_grid`.
+
+### External thermal GW operators v1
+
+`fn_thermal_gw_grid` is an optional filename relative to `input_dir`, empty
+by default, for `task=rpa`, `task=g0w0` or `task=g0w0_band` with
+`tfgrids_type=fd_matsubara`. For RPA it only stores independent GW operators.
+For GW it is required by the initial 3D CPU route: scalar spin, replicated
+SCF data on either the full BvK grid or a validated symmetry-reduced IBZ/k-star
+grid, optional EXX/response/Sigma symmetry, LibRI contractions and ScaLAPACK
+Wc. `fn_thermal_tau_grid` may provide the response grid independently; both
+files are allowed for GW. Loading either file does not itself run a calculation.
+The GW consumer unfolds compressed Wc to the full auxiliary basis, restores
+irreducible q stars when response symmetry is enabled, and completes negative
+bosonic samples by the matrix adjoint, then projects the resulting
+fermionic self-energy using the existing nearest-image averaging. Legacy Sigma
+restart and continuation-grid resampling are explicitly rejected in this route.
+Material convergence and head/wing accuracy remain separate validation tasks.
+
+The strict whitespace-separated ASCII layout, as emitted by
+`utilities/generate_thermal_gw_grid.py`, is:
+
+```text
+LIBRPA_THERMAL_GW_V1
+package_name package_version
+Ha Ha^-1
+B exp_minus inverse F exp_plus integral
+beta g_wmax w_wmax sigma_wmax tolerance
+ntau nboson nfermion
+tau_0 ... tau_(ntau-1)
+m_0 ... m_(nboson-1)
+n_0 ... n_(nfermion-1)
+B_0_0_real B_0_0_imag
+... (ntau*nboson complex entries, row-major)
+F_0_0_real F_0_0_imag
+... (nfermion*ntau complex entries, row-major)
+```
+
+Package name/version are retained as provenance, not pinned to a particular
+sparse-ir release. Units and all six convention tokens must match exactly.
+`beta` is in Ha^-1; the three positive spectral bounds are in Ha.
+`g_wmax` bounds every included `abs(epsilon-mu)`; `w_wmax` bounds screened
+correlation W; `sigma_wmax >= g_wmax + w_wmax` covers the product support
+(allowing 64 double-precision epsilons of relative roundoff at equality).
+Beta, its inverse, the support sum and `beta*sigma_wmax` must be finite;
+`0 < tolerance < 1`. These checks do not establish physical convergence.
+
+Times increase strictly inside `(0,beta)`. Unique signed bosonic labels m
+denote `nu_m = 2*pi*m/beta`, include zero, and are closed under `m -> -m`.
+Unique signed fermionic labels n denote `omega_n = (2*n+1)*pi/beta` and are
+closed under `n -> -n-1`. Both lists may have arbitrary order, which is
+preserved exactly with their operator columns/rows. Negative sparse-ir odd
+label -1 corresponds to n=-1, not n=0. No sorting, positive-only completion,
+conjugate completion or real projection is performed by the reader.
+
+`B[ntau,nboson]` maps `Wc(i*nu_m)` to `Wc(tau_j)` with the inverse sign
+`exp(-i*nu*tau)`. Its zero-frequency column obeys
+`abs(beta*B[j,zero]-1) <= 1e-10` for every time node, including the imaginary
+part. A static anomaly maps to `A/beta`, never the RPA half weight.
+`F[nfermion,ntau]` maps `Sigma_c(tau_j)` to `Sigma_c(i*omega_n)` with the
+integral sign `exp(+i*omega*tau)`. Coefficients already contain their
+normalization; no extra time/frequency weights are applied by the loader.
+
+All three dimensions are positive and both matrix sizes must fit int
+storage. They are independent of the response/RPA `nfreq` and `ntau`
+options. The reader checks remaining file size before allocating arrays,
+rejects non-ASCII bytes, malformed numeric tokens, duplicate/unpaired labels,
+nonfinite values, invalid/overflowing dimensions, truncation and trailing
+data. It passes separate real/imaginary row-major arrays only through
+`librpa::Handler::set_external_thermal_gw_grid`.
+
+Loading occurs after SCF eigenvalues and FD occupation metadata. The public
+setter requires both, checks beta against the FD reference and `g_wmax`
+against the SCF spectrum, and copies the operators without replacing the
+response grid. `clear_external_thermal_gw_grid` clears only GW metadata.
+Every MPI rank must supply identical input; rank-local reader/setter errors
+are reduced before any subsequent work. This failure reduction does not
+compare otherwise valid but different files between ranks.
+
+The frozen `src/test/data/sparse_ir_gw_beta8_g1_w2.dat` fixture contains
+19 times, 17 bosonic labels and 20 fermionic labels, generated with sparse-ir
+2.1.4 at beta=8, g_wmax=1, w_wmax=2 and sigma_wmax=3. Driver parser/loader
+tests use it without regenerating files or requiring sparse-ir at build time.
