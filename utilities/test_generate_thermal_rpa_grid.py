@@ -5,9 +5,14 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+    import sparse_ir  # noqa: F401 - required by the generator under test
+except ImportError:  # optional dependencies of the external grid generators
+    np = None
 
 
+@unittest.skipUnless(np, "numpy and sparse-ir are required for grid generators")
 class ThermalRpaGridTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,15 +1,22 @@
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
+try:
+    import numpy as np
+    import sparse_ir  # noqa: F401 - required by the generator under test
+    from generate_thermal_tau_grid import generate_grid
+except ImportError:  # optional dependencies of the external grid generators
+    np = None
 
-from generate_thermal_tau_grid import generate_grid
 
-
+@unittest.skipUnless(np, "numpy and sparse-ir are required for grid generators")
 class ThermalGridExportTest(unittest.TestCase):
     def test_library_transforms_and_file_layout(self):
         for method in ("sparse-ir", "pydlr"):
+            if method == "pydlr" and importlib.util.find_spec("pydlr") is None:
+                continue  # optional DLR backend is not installed
             with self.subTest(method=method), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "grid.dat"
                 report = generate_grid(output, method, 8.0, 2.0, 1e-8, 16)
