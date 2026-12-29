@@ -1115,7 +1115,10 @@ exporters refuse to overwrite existing files and print JSON reports with the
 effective parameters.
 
 The test helper `utilities/generate_sparse_tau_fixture.py` prints a plain-text
-summary and also refuses to overwrite an existing file. Its fixture
+summary. It writes to a temporary file in the destination directory and
+publishes it with a hard link, so an existing fixture is never overwritten or
+truncated and a failed write leaves neither a partial fixture nor a temporary
+name that would block a retry. Its fixture
 `src/test/data/sparse_ir_tau_beta8_wmax2.dat` uses
 `LIBRPA_SPARSE_TAU_TEST_V1` in place of `LIBRPA_THERMAL_TAU_V1` in the layout
 below. It omits the `B exp_plus integral` line and the frequency labels.
