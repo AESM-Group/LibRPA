@@ -386,8 +386,8 @@ atpair_R_mat_t FT_Vq(const MpiCommHandler &comm_h,
         && can_use_symmetry_qstar_ft_vq(
             symmetry_context, basis_abf, coulmat_k, pbc, comm_h))
     {
-        global::lib_printf_root(
-            "EXX symmetry restores IBZ q-stars before the V(q) to V(R) FFT\n");
+        printf_comm_root(
+            comm_h, "EXX symmetry restores IBZ q-stars before the V(q) to V(R) FFT\n");
         if (result_is_replicated) *result_is_replicated = true;
         return accumulate_symmetry_abf_full_sector_vr(
             comm_h, symmetry_context, basis_abf, coulmat_k, pbc,

@@ -117,6 +117,7 @@ void broadcast_spin_k_matrix_map(SpinKMatrixMap& values,
             block_sizes.push_back(rows * columns);
         }
         batches = plan_spin_k_broadcast_batches(block_sizes, SPIN_K_BROADCAST_PANEL_CAP);
+        if (stats) stats->payload_counts.reserve(batches.size());
         int panel_space = 0;
         for (const auto& batch : batches)
             if (batch.end - batch.begin > 1) panel_space = std::max(panel_space, batch.elements);

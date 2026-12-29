@@ -33,8 +33,9 @@ struct CheckpointContext
     const Cs_LRI* hartree_cs_raw = nullptr;
     int hartree_bvk_remap = 0;
     const AtomPairBvKRemap<atom_t>* hartree_remap = nullptr;
-    // Optional raw AO Vxc inputs used solely as a single-entry fallback when
-    // checking checkpoints created before BLAS Vxc projection.
+    bool hartree_inner = false;
+    // Optional raw AO Vxc inputs used solely as a whole-context legacy-order
+    // fallback when validating saved checkpoints written before BLAS projection.
     const SpinKMatrixMap* dft_vxc_nao = nullptr;
     const SpinKMatrixMap* dft_vxc_band_nao = nullptr;
     const MeanField* dft_vxc_source_reference = nullptr;

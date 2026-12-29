@@ -1,6 +1,7 @@
 #include "vxc_projection.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace librpa_int
@@ -10,6 +11,11 @@ namespace qsgw
 namespace
 {
 constexpr double HERMITIAN_TOLERANCE = 1.0e-10;
+// Trigger double-double re-evaluation whenever the worst-case binary64 BLAS contraction
+// roundoff bound (2 * dim * eps * (|P|^T |V| |P|)) exceeds 2.5e-13 Ha, keeping any two
+// BLAS reduction orders strictly within 5e-13 Ha (< 1e-12 Ha checkpoint tolerance) and
+// preventing symmetric cancellation loss on both diagonal and off-diagonal entries.
+constexpr double CONTRACTION_ERROR_TOLERANCE = 2.5e-13;
 bool finite_complex(const cplxdb value)
 {
     return std::isfinite(value.real()) && std::isfinite(value.imag());
@@ -78,7 +84,8 @@ struct ComplexDoubleDouble
     cplxdb value() const { return {re.value(), im.value()}; }
 };
 
-// Evaluate (P^H V P)(bra, ket) using exact two-step compensated arithmetic.
+// Evaluate one entry of P^H V P with double-double accumulation, then round to binary64.
+// The residuals require round-to-nearest arithmetic without reassociation.
 cplxdb project_entry_high_precision(const Matz& vxc_nao, const Matz& P, const int bra,
                                     const int ket)
 {
@@ -189,17 +196,42 @@ Matz project_vxc_nao_to_fixed_basis(const Matz& vxc_nao,
         matmul(copy, P, work);
     }
     matmul(adjP, work, result);
-    // Validate finiteness and Hermiticity. If reassociated BLAS cancellation pushes
-    // an entry pair past HERMITIAN_TOLERANCE despite a valid Hermitian AO input,
-    // re-evaluate that pair in 106-bit double-double precision before rejecting.
+    // Compute the entry-wise absolute contraction scale (|P|^T |V| |P|) so severe
+    // cancellation on real diagonals or symmetric off-diagonals cannot silently lose
+    // accuracy or drift across BLAS reduction orders.
+    Matd absV(dim, dim, MAJOR::ROW), absP(dim, nb, MAJOR::ROW), absAdjP(nb, dim, MAJOR::ROW);
+    for (int a = 0; a < dim; ++a)
+        for (int b = 0; b < dim; ++b) absV(a, b) = std::abs(vxc_nao(a, b));
+    for (int a = 0; a < dim; ++a)
+        for (int b = 0; b < nb; ++b)
+        {
+            const double mag = std::abs(P(a, b));
+            absP(a, b) = mag;
+            absAdjP(b, a) = mag;
+        }
+    Matd absWork(dim, nb, MAJOR::ROW), scale(nb, nb, MAJOR::ROW);
+    matmul(absV, absP, absWork);
+    matmul(absAdjP, absWork, scale);
+
+    // Validate finiteness, contraction accuracy, and Hermiticity. Re-evaluate any entry pair
+    // whose BLAS Hermiticity residual exceeds HERMITIAN_TOLERANCE or whose binary64 contraction
+    // roundoff bound exceeds CONTRACTION_ERROR_TOLERANCE in 106-bit double-double precision.
+    const double error_prefactor =
+        2.0 * static_cast<double>(dim) * std::numeric_limits<double>::epsilon();
     for (int row = 0; row < nb; ++row)
     {
         for (int col = row; col < nb; ++col)
         {
             if (!finite_complex(result(row, col)) || !finite_complex(result(col, row)))
                 throw std::invalid_argument("QSGW projected Vxc matrix contains non-finite data");
-            if (std::abs(result(row, col) - std::conj(result(col, row))) <= HERMITIAN_TOLERANCE)
-                continue;
+            const double contraction_bound =
+                error_prefactor * std::max(scale(row, col), scale(col, row));
+            const bool suspect_hermiticity =
+                std::abs(result(row, col) - std::conj(result(col, row))) > HERMITIAN_TOLERANCE;
+            const bool suspect_cancellation =
+                !std::isfinite(contraction_bound) ||
+                contraction_bound > CONTRACTION_ERROR_TOLERANCE;
+            if (!suspect_hermiticity && !suspect_cancellation) continue;
             const cplxdb hi_ij = project_entry_high_precision(vxc_nao, P, row, col);
             const cplxdb hi_ji =
                 row == col ? hi_ij : project_entry_high_precision(vxc_nao, P, col, row);

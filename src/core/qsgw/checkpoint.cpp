@@ -55,9 +55,20 @@ cplxdb get_complex(std::istream& input)
     return {real, imaginary};
 }
 
+bool real_matches(const double saved, const double expected)
+{
+    return std::isfinite(saved) && std::isfinite(expected) && std::abs(saved - expected) <= 1.0e-12;
+}
+
+bool complex_matches(const cplxdb saved, const cplxdb expected)
+{
+    return real_matches(saved.real(), expected.real()) &&
+           real_matches(saved.imag(), expected.imag());
+}
+
 void require_equal(const double saved, const double expected)
 {
-    if (!std::isfinite(expected) || std::abs(saved - expected) > 1.0e-12)
+    if (!real_matches(saved, expected))
         throw std::runtime_error(
             "QSGW checkpoint reference or update settings differ from the input");
 }
@@ -383,56 +394,83 @@ void check_context(std::istream& input, const CheckpointContext& context,
     if (get<std::int32_t>(input) != static_cast<int>(context.k_weights.size()))
         throw std::runtime_error("QSGW checkpoint k-weight count differs from the input");
     for (const double weight : context.k_weights) require_equal(get_real(input), weight);
-    const auto check_channel = [&](const MeanField& reference, const SpinKMatrixMap& vxc,
-                                   const SpinKMatrixMap* vxc_nao,
-                                   const MeanField* source_reference,
-                                   const std::vector<int>* expanded_source_k,
-                                   const std::vector<bool>* expanded_antiunitary)
+    compare_meanfield(read_meanfield(input, context.reference), context.reference);
+    const auto saved_vxc = read_matrices(input, context.reference);
+    SpinKMatrixMap saved_vxc_band;
+    if (context.band_reference)
     {
-        compare_meanfield(read_meanfield(input, reference), reference);
-        const auto saved_vxc = read_matrices(input, reference);
-        for (const auto& [spin, by_k] : saved_vxc)
+        compare_meanfield(read_meanfield(input, *context.band_reference), *context.band_reference);
+        saved_vxc_band = read_matrices(input, *context.band_reference);
+    }
+
+    const auto channel_matches_current =
+        [](const SpinKMatrixMap& saved_map, const SpinKMatrixMap& expected_map)
+    {
+        for (const auto& [spin, by_k] : saved_map)
             for (const auto& [k, matrix] : by_k)
                 for (int row = 0; row < matrix.nr(); ++row)
                     for (int col = 0; col < matrix.nc(); ++col)
-                    {
-                        const auto expected = vxc.at(spin).at(k)(row, col);
-                        const auto saved = matrix(row, col);
-                        if (std::isfinite(expected.real()) && std::isfinite(expected.imag()) &&
-                            std::abs(saved.real() - expected.real()) <= 1.0e-12 &&
-                            std::abs(saved.imag() - expected.imag()) <= 1.0e-12)
-                            continue;
-                        if (vxc_nao)
-                        {
-                            const MeanField& src_ref =
-                                source_reference ? *source_reference : reference;
-                            const int src_k = expanded_source_k ? expanded_source_k->at(k) : k;
-                            const auto spin_it = vxc_nao->find(spin);
-                            if (spin_it != vxc_nao->end())
-                            {
-                                const auto k_it = spin_it->second.find(src_k);
-                                if (k_it != spin_it->second.end())
-                                {
-                                    cplxdb legacy = project_vxc_nao_entry_legacy_order(
-                                        k_it->second, src_ref, spin, src_k, row, col);
-                                    if (expanded_antiunitary && expanded_antiunitary->at(k))
-                                        legacy = std::conj(legacy);
-                                    require_equal(saved.real(), legacy.real());
-                                    require_equal(saved.imag(), legacy.imag());
-                                    continue;
-                                }
-                            }
-                        }
-                        require_equal(saved.real(), expected.real());
-                        require_equal(saved.imag(), expected.imag());
-                    }
+                        if (!complex_matches(matrix(row, col), expected_map.at(spin).at(k)(row, col)))
+                            return false;
+        return true;
     };
-    check_channel(context.reference, context.dft_vxc, context.dft_vxc_nao,
-                  context.dft_vxc_source_reference, context.dft_vxc_expanded_source_k,
-                  context.dft_vxc_expanded_antiunitary);
-    if (context.band_reference)
-        check_channel(*context.band_reference, context.dft_vxc_band, context.dft_vxc_band_nao,
-                      nullptr, nullptr, nullptr);
+
+    const bool matches_current =
+        channel_matches_current(saved_vxc, context.dft_vxc) &&
+        (!context.band_reference || channel_matches_current(saved_vxc_band, context.dft_vxc_band));
+    if (matches_current) return;
+
+    // Require one consistent evaluation order across the entire saved Vxc context
+    // (both grid and band channels) before accepting a pre-BLAS legacy checkpoint.
+    const bool has_legacy_ao =
+        context.dft_vxc_nao != nullptr &&
+        (!context.band_reference || context.dft_vxc_band_nao != nullptr);
+    if (has_legacy_ao)
+    {
+        const auto require_channel_matches_legacy =
+            [](const MeanField& reference, const SpinKMatrixMap& saved_map,
+               const SpinKMatrixMap& vxc_nao, const MeanField* source_reference,
+               const std::vector<int>* expanded_source_k,
+               const std::vector<bool>* expanded_antiunitary)
+        {
+            const MeanField& src_ref = source_reference ? *source_reference : reference;
+            for (const auto& [spin, by_k] : saved_map)
+                for (const auto& [k, matrix] : by_k)
+                {
+                    const int src_k = expanded_source_k ? expanded_source_k->at(k) : k;
+                    const auto spin_it = vxc_nao.find(spin);
+                    if (spin_it == vxc_nao.end())
+                        throw std::runtime_error(
+                            "QSGW checkpoint reference or update settings differ from the input");
+                    const auto k_it = spin_it->second.find(src_k);
+                    if (k_it == spin_it->second.end())
+                        throw std::runtime_error(
+                            "QSGW checkpoint reference or update settings differ from the input");
+                    for (int row = 0; row < matrix.nr(); ++row)
+                        for (int col = 0; col < matrix.nc(); ++col)
+                        {
+                            cplxdb legacy = project_vxc_nao_entry_legacy_order(
+                                k_it->second, src_ref, spin, src_k, row, col);
+                            if (expanded_antiunitary && expanded_antiunitary->at(k))
+                                legacy = std::conj(legacy);
+                            const auto saved = matrix(row, col);
+                            require_equal(saved.real(), legacy.real());
+                            require_equal(saved.imag(), legacy.imag());
+                        }
+                }
+        };
+        require_channel_matches_legacy(context.reference, saved_vxc, *context.dft_vxc_nao,
+                                       context.dft_vxc_source_reference,
+                                       context.dft_vxc_expanded_source_k,
+                                       context.dft_vxc_expanded_antiunitary);
+        if (context.band_reference)
+            require_channel_matches_legacy(*context.band_reference, saved_vxc_band,
+                                           *context.dft_vxc_band_nao, nullptr, nullptr, nullptr);
+        return;
+    }
+
+    throw std::runtime_error(
+        "QSGW checkpoint reference or update settings differ from the input");
 }
 
 bool hartree_checkpoint(const CheckpointContext& context)
@@ -557,9 +595,10 @@ void write_qsgw_checkpoint(const std::string& filename, const CheckpointContext&
     const std::uint32_t version =
         native_velocity ? (shifted_cut ? 11 : 10)
                         : (shifted_cut ? (live_velocity ? 9 : 8) : (live_velocity ? 5 : 3));
-    // A +200 envelope identifies mesh-interpolated Hartree and binds its BvK convention.
+    // A +300 (inner) or +200 (lagged) envelope identifies mesh-interpolated
+    // Hartree feedback and binds its BvK convention and inner-loop mode.
     const bool hartree = hartree_checkpoint(context);
-    put(output, version + (hartree ? 200u : 0u));
+    put(output, version + (hartree ? (context.hartree_inner ? 300u : 200u) : 0u));
     put(output, CHECKPOINT_BYTE_ORDER);
     write_context(output, context);
     if (hartree) write_hartree_context(output, context);
@@ -599,7 +638,10 @@ IterationSummary read_qsgw_checkpoint(const std::string& filename, const Checkpo
     if (encoded_version >= 100 && encoded_version < 200)
         throw std::runtime_error("QSGW checkpoint uses the previous direct-R Hartree path; start fresh");
     const bool hartree = encoded_version >= 200;
-    const auto version = hartree ? encoded_version - 200 : encoded_version;
+    const bool inner = encoded_version >= 300;
+    if (hartree && inner != context.hartree_inner)
+        throw std::runtime_error("QSGW checkpoint Hartree inner loop setting differs from input");
+    const auto version = encoded_version - (inner ? 300 : hartree ? 200 : 0);
     if ((version < 1 || (version > 3 && version != 5 && version != 6 && version != 7 &&
                          version != 8 && version != 9 && version != 10 && version != 11)) ||
         get<std::uint32_t>(input) != CHECKPOINT_BYTE_ORDER)

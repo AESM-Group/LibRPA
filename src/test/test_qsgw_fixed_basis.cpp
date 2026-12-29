@@ -560,6 +560,109 @@ void test_cancellation_sensitive_nao_projection_preserves_hermiticity()
         rejected_projected = true;
     }
     assert(rejected_projected);
+
+    // Symmetric cancellation control (6 AOs): binary64 BLAS loses 2^-33 Ha equally in both
+    // (0,1) and (1,0), yielding a zero Hermiticity residual unless contraction scale triggers
+    // high-precision re-evaluation.
+    {
+        MeanField sym_ref(1, 1, 2, 6, 1);
+        sym_ref.get_eigenvals()[0](0, 0) = -0.5;
+        sym_ref.get_eigenvals()[0](0, 1) = 0.5;
+        sym_ref.get_weight()[0](0, 0) = 2.0;
+        sym_ref.get_weight()[0](0, 1) = 0.0;
+        const double a_scale = std::ldexp(1.0, 17);
+        const double t_small = std::ldexp(1.0, -67);
+        const double r_vec[3] = {0.5, a_scale, -a_scale};
+        ComplexMatrix sym_wfc(2, 6);
+        for (int i = 0; i < 3; ++i)
+        {
+            sym_wfc(0, i) = r_vec[i];
+            sym_wfc(1, 3 + i) = r_vec[i];
+        }
+        sym_ref.get_eigenvectors()[0][0][0] = sym_wfc;
+
+        auto make_sym_v = [&](bool include_lower_t, bool deterministic_offdiag)
+        {
+            Matz v(6, 6, librpa_int::MAJOR::ROW);
+            const double s23 = 1.0 - 3.0 * std::ldexp(1.0, -37);
+            for (int blk = 0; blk < 2; ++blk)
+            {
+                const int o = blk * 3;
+                v(o + 0, o + 0) = -32.0;
+                v(o + 1, o + 1) = -32.0;
+                v(o + 2, o + 2) = -32.0;
+                v(o + 1, o + 2) = v(o + 2, o + 1) = -32.0 * s23;
+            }
+            const double t_blk[3][3] = {
+                {0.0, -16.0, -16.0},
+                {-16.0, 0.0, 0.0},
+                {-16.0, deterministic_offdiag ? t_small : 0.0,
+                 deterministic_offdiag ? 0.0 : t_small}};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                {
+                    v(r, 3 + c) = t_blk[r][c];
+                    const bool skip_t = !include_lower_t &&
+                                        ((deterministic_offdiag && r == 2 && c == 1) ||
+                                         (!deterministic_offdiag && r == 2 && c == 2));
+                    v(3 + c, r) = skip_t ? 0.0 : t_blk[r][c];
+                }
+            return v;
+        };
+
+        // 1. Symmetric loss recovery: exact r^T T r = A^2 * t = 2^-33 Ha.
+        const Matz sym_proj = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+            make_sym_v(true, false), sym_ref, 0, 0);
+        assert_close(sym_proj(0, 1), std::ldexp(1.0, -33), 1.0e-15);
+        assert_close(sym_proj(1, 0), std::ldexp(1.0, -33), 1.0e-15);
+
+        // 2. Asymmetric input with AO residual t = 2^-67 << 1e-10 but projected asymmetry 2^-33 > 1e-10.
+        bool rejected_asym = false;
+        try
+        {
+            (void)librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+                make_sym_v(false, false), sym_ref, 0, 0);
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected_asym = true;
+        }
+        assert(rejected_asym);
+
+        // 3. Deterministic positive recovery: moving t to (3,2) yields exact -2^-33 Ha.
+        const Matz det_proj = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(
+            make_sym_v(true, true), sym_ref, 0, 0);
+        assert_close(det_proj(0, 1), -std::ldexp(1.0, -33), 1.0e-15);
+        assert_close(det_proj(1, 0), -std::ldexp(1.0, -33), 1.0e-15);
+    }
+
+    // Real-diagonal BLAS reduction-order independence control (4 AOs):
+    // exact p^T V p = -8 + 2^-31 Ha; binary64 AO-order products can lose 2^-32 Ha on the real diagonal.
+    {
+        MeanField diag_ref(1, 1, 2, 4, 1);
+        diag_ref.get_eigenvals()[0](0, 0) = -0.5;
+        diag_ref.get_eigenvals()[0](0, 1) = 0.5;
+        diag_ref.get_weight()[0](0, 0) = 2.0;
+        diag_ref.get_weight()[0](0, 1) = 0.0;
+        ComplexMatrix diag_wfc(2, 4);
+        const double pv[4] = {512.0, 0.5, -512.0, 0.0};
+        const double qv[4] = {0.0, 0.0, 0.0, 1.0};
+        for (int a = 0; a < 4; ++a)
+        {
+            diag_wfc(0, a) = pv[a];
+            diag_wfc(1, a) = qv[a];
+        }
+        diag_ref.get_eigenvectors()[0][0][0] = diag_wfc;
+
+        Matz v(4, 4, librpa_int::MAJOR::ROW);
+        v(0, 0) = v(2, 2) = -8.0 - 3.0 * std::ldexp(1.0, -18);
+        v(1, 1) = v(3, 3) = -8.0;
+        v(0, 2) = v(2, 0) = -8.0;
+        v(1, 2) = v(2, 1) = -std::ldexp(1.0, -40);
+        const Matz proj = librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v, diag_ref, 0, 0);
+        assert_close(proj(0, 0), -8.0 + std::ldexp(1.0, -31), 1.0e-15);
+        assert_close(proj(1, 1), -8.0, 1.0e-15);
+    }
 }
 
 void test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation()
@@ -614,13 +717,23 @@ void test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation
     summary.iteration = 1;
     summary.beta = 1.0;
 
-    const auto ckpt_path =
-        std::filesystem::temp_directory_path() / "librpa_test_qsgw_legacy_ao_vxc_ckpt.bin";
+    const auto base = std::filesystem::temp_directory_path();
+    std::filesystem::path dir;
+    for (std::size_t i = 0;; ++i)
+    {
+        dir = base / ("librpa_test_qsgw_legacy_ao_vxc_" + std::to_string(i));
+        if (std::filesystem::create_directory(dir)) break;
+    }
     struct FileGuard
     {
         std::filesystem::path p;
-        ~FileGuard() { std::error_code ec; std::filesystem::remove(p, ec); }
-    } guard{ckpt_path};
+        ~FileGuard()
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } guard{dir};
+    const auto ckpt_path = dir / "checkpoint.bin";
 
     const librpa_int::qsgw::CheckpointContext writer_ctx{
         reference, nullptr, kpoints, band_kpoints, k_weights, legacy_map, empty_map,
@@ -640,21 +753,29 @@ void test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation
     assert(restored_summary.iteration == 1);
     assert_close(restored_h.at(0).at(0)(0, 0), -0.5);
 
+    const auto expect_context_mismatch = [&](const std::filesystem::path& path,
+                                             const librpa_int::qsgw::CheckpointContext& ctx)
+    {
+        bool rejected = false;
+        try
+        {
+            (void)librpa_int::qsgw::read_qsgw_checkpoint(
+                path.string(), ctx, restored_live, nullptr, restored_h, empty_band_h);
+        }
+        catch (const std::runtime_error& error)
+        {
+            rejected = std::string(error.what())
+                           .find("checkpoint reference or update settings differ") !=
+                       std::string::npos;
+        }
+        assert(rejected);
+    };
+
     // 2. Without raw AO Vxc (e.g. state-basis input), unrelated mismatches remain strict.
     librpa_int::qsgw::CheckpointContext strict_ctx{
         reference, nullptr, kpoints, band_kpoints, k_weights, blas_map, empty_map,
         0, 0, 0.0, 1.0, 6, 0};
-    bool rejected_without_ao = false;
-    try
-    {
-        (void)librpa_int::qsgw::read_qsgw_checkpoint(
-            ckpt_path.string(), strict_ctx, restored_live, nullptr, restored_h, empty_band_h);
-    }
-    catch (const std::runtime_error&)
-    {
-        rejected_without_ao = true;
-    }
-    assert(rejected_without_ao);
+    expect_context_mismatch(ckpt_path, strict_ctx);
 
     // 3. A genuine Vxc perturbation must still be rejected even with raw AO fallback enabled.
     Matz perturbed_ao = v_ao.copy();
@@ -667,17 +788,62 @@ void test_checkpoint_accepts_legacy_ao_projection_order_and_rejects_perturbation
         reference, nullptr, kpoints, band_kpoints, k_weights, perturbed_blas_map, empty_map,
         0, 0, 0.0, 1.0, 6, 0};
     perturbed_ctx.dft_vxc_nao = &perturbed_ao_map;
-    bool rejected_perturbed = false;
-    try
+    expect_context_mismatch(ckpt_path, perturbed_ctx);
+
+    // 4. Mixed-order rejection control (8 AOs): saved Vxc matches entry (0,0) only in legacy
+    //    order and entry (1,1) only in BLAS order, so neither complete order matches.
     {
-        (void)librpa_int::qsgw::read_qsgw_checkpoint(
-            ckpt_path.string(), perturbed_ctx, restored_live, nullptr, restored_h, empty_band_h);
+        MeanField mix_ref(1, 1, 2, 8, 1);
+        mix_ref.get_eigenvals()[0](0, 0) = -0.5;
+        mix_ref.get_eigenvals()[0](0, 1) = 0.5;
+        mix_ref.get_weight()[0](0, 0) = 2.0;
+        mix_ref.get_weight()[0](0, 1) = 0.0;
+        mix_ref.get_efermi() = 0.0;
+        const double r[4] = {256.0, 0.5, -256.0, 0.5};
+        ComplexMatrix mix_wfc(2, 8);
+        for (int i = 0; i < 4; ++i)
+        {
+            mix_wfc(0, i) = r[i];
+            mix_wfc(1, 4 + i) = r[i];
+        }
+        mix_ref.get_eigenvectors()[0][0][0] = mix_wfc;
+
+        const double s13_m = 1.0 - std::ldexp(1.0, -18);
+        const double t_m = std::ldexp(1.0, -37);
+        auto make_minus_s = [&]()
+        {
+            Matz m(8, 8, librpa_int::MAJOR::ROW);
+            for (int i = 0; i < 8; ++i) m(i, i) = -1.0;
+            m(0, 2) = m(2, 0) = -s13_m;
+            m(4, 6) = m(6, 4) = -s13_m;
+            return m;
+        };
+        Matz v_old = make_minus_s();
+        v_old(7, 7) -= t_m;
+        Matz v_new = make_minus_s();
+        v_new(1, 1) -= t_m;
+        v_new(5, 5) -= t_m;
+
+        SpinKMatrixMap old_vxc_map, new_blas_map, new_ao_map;
+        old_vxc_map[0][0] =
+            librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v_old, mix_ref, 0, 0);
+        new_blas_map[0][0] =
+            librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v_new, mix_ref, 0, 0);
+        new_ao_map[0][0] = v_new;
+
+        const auto mix_ckpt = dir / "mixed_checkpoint.bin";
+        const librpa_int::qsgw::CheckpointContext old_writer_ctx{
+            mix_ref, nullptr, kpoints, band_kpoints, k_weights, old_vxc_map, empty_map,
+            0, 0, 0.0, 1.0, 6, 0};
+        librpa_int::qsgw::write_qsgw_checkpoint(mix_ckpt.string(), old_writer_ctx, summary, mix_ref,
+                                                nullptr, hamiltonian, empty_band_h);
+
+        librpa_int::qsgw::CheckpointContext mixed_reader_ctx{
+            mix_ref, nullptr, kpoints, band_kpoints, k_weights, new_blas_map, empty_map,
+            0, 0, 0.0, 1.0, 6, 0};
+        mixed_reader_ctx.dft_vxc_nao = &new_ao_map;
+        expect_context_mismatch(mix_ckpt, mixed_reader_ctx);
     }
-    catch (const std::runtime_error&)
-    {
-        rejected_perturbed = true;
-    }
-    assert(rejected_perturbed);
 }
 
 }  // namespace

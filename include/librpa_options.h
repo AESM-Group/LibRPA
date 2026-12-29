@@ -846,6 +846,10 @@ typedef struct
     /** Rebuild the Hartree density difference at each update. Default on.
      * Requires dedicated bare q=0 metric and full-precision RI inputs. */
     int update_hartree;
+    /** At fixed XC, iterate the Hartree potential to self-consistency.
+     * Ignored when update_hartree is zero. Defaults 1, 80 and 1e-9 eV. */
+    int hartree_inner, hartree_max_iter;
+    double hartree_tol_ev;
 } LibrpaQsgwControls;
 
 /** Defaults: min/max=1/10, unoccupied_keep=10, uncut, mixer=none,
