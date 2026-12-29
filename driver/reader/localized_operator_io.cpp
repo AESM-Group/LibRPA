@@ -312,19 +312,46 @@ librpa_int::LocalizedMatrix read_headwing_hamiltonian_csr(const std::string& fil
     if (input >> trailing) throw std::runtime_error("Trailing head/wing Hamiltonian CSR data");
     return result;
 }
-void write_headwing_hamiltonian_csr(const std::string& filename,
-                                    const librpa_int::LocalizedMatrix& blocks)
+void write_headwing_hamiltonian_csr_stream(std::ostream& output,
+                                           const std::function<void()>& close_stream,
+                                           const std::string& filename,
+                                           const librpa_int::LocalizedMatrix& blocks)
 {
     if (blocks.empty()) throw std::runtime_error("Empty QSGW head/wing Hamiltonian");
     const int n = blocks.begin()->second.nr();
     const auto support = csr_support(blocks, n, librpa_int::HA2EV);
-    std::ofstream output(filename);
     if (!output) throw std::runtime_error("Cannot write QSGW head/wing Hamiltonian: " + filename);
     write_full_hamiltonian_csr(output, blocks, support, n, librpa_int::HA2EV, 0, 17);
     output.flush();
     if (!output) throw std::runtime_error("Cannot flush QSGW head/wing Hamiltonian: " + filename);
-    output.close();
+    close_stream();
     if (!output) throw std::runtime_error("Cannot close QSGW head/wing Hamiltonian: " + filename);
+}
+
+void write_headwing_hamiltonian_csr(const std::string& filename,
+                                    const librpa_int::LocalizedMatrix& blocks)
+{
+    std::ofstream output(filename);
+    write_headwing_hamiltonian_csr_stream(
+        output, [&]() { output.close(); }, filename, blocks);
+}
+
+void write_qsgw_text_output_stream(std::ostream& output, const std::function<void()>& close_stream,
+                                   const char* text, const std::size_t text_size,
+                                   const std::string& label)
+{
+    if (!output) throw std::runtime_error("Cannot open QSGW output " + label);
+    output.write(text, static_cast<std::streamsize>(text_size));
+    close_stream();
+    if (!output) throw std::runtime_error("Cannot write QSGW output " + label);
+}
+
+void write_qsgw_text_output(const std::string& path, const char* text, const std::size_t text_size,
+                            const bool append, const std::string& label)
+{
+    std::ofstream file(path, append ? std::ios::app : std::ios::trunc);
+    write_qsgw_text_output_stream(
+        file, [&]() { file.close(); }, text, text_size, label);
 }
 
 void write_qsgw_hamiltonian_csr(const std::string& filename,

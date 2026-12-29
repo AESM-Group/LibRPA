@@ -113,8 +113,25 @@ int main()
     std::set<Vector3_Order<int>> modern_support = legacy_support;
     modern_support.insert(r_missing);
 
-    const auto temp_dir = std::filesystem::temp_directory_path() / "librpa_test_localized_io_257";
-    std::filesystem::create_directories(temp_dir);
+    const auto temp_dir = []()
+    {
+        const auto parent = std::filesystem::temp_directory_path();
+        for (int i = 0; i < 1000; ++i)
+        {
+            const auto path = parent / ("librpa_test_localized_io_257_" + std::to_string(i));
+            if (std::filesystem::create_directory(path)) return path;
+        }
+        throw std::runtime_error("Cannot reserve a temporary directory for the CSR test");
+    }();
+    struct DirGuard
+    {
+        std::filesystem::path dir;
+        ~DirGuard()
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{temp_dir};
     const auto legacy_path = temp_dir / "legacy_257.csr";
     const auto modern_path = temp_dir / "modern_257.csr";
 
@@ -134,24 +151,92 @@ int main()
     assert(modern_actual.find(" # CSR column indices\n") != std::string::npos);
     assert(modern_actual.find(" # CSR row pointers\n") != std::string::npos);
 
-    std::error_code ec;
-    std::filesystem::remove_all(temp_dir, ec);
+    // Direct close-failure checks on the production writers: flush/write succeed,
+    // and only close reports failure, so removing either production close check breaks the test.
+    {
+        LocalizedMatrix tiny;
+        tiny.emplace(Vector3_Order<int>{0, 0, 0}, make_block(2, 1));
+        std::ostringstream csr_stream;
+        bool close_called = false;
+        bool rejected_csr_close = false;
+        try
+        {
+            librpa::reader::write_headwing_hamiltonian_csr_stream(
+                csr_stream,
+                [&]()
+                {
+                    assert(csr_stream.good());
+                    close_called = true;
+                    csr_stream.setstate(std::ios::failbit);
+                },
+                "mock_legacy.csr", tiny);
+        }
+        catch (const std::runtime_error& e)
+        {
+            rejected_csr_close = std::string(e.what()).find("Cannot close") != std::string::npos;
+        }
+        assert(close_called && rejected_csr_close);
+    }
+    {
+        const std::string header = "state_index,phase\n";
+        const std::string row = "0,entering\n";
+        const auto text_path = temp_dir / "qsgw_hartree.csv";
+        librpa::reader::write_qsgw_text_output(text_path.string(), header.data(), header.size(),
+                                               false, "qsgw_hartree.csv");
+        assert(read_bytes(text_path) == header);
 
-    // On POSIX systems with /dev/full, a small buffered legacy write must fail on flush/close.
+        std::ostringstream append_stream;
+        bool close_called = false;
+        bool rejected_text_close = false;
+        try
+        {
+            librpa::reader::write_qsgw_text_output_stream(
+                append_stream,
+                [&]()
+                {
+                    assert(append_stream.good());
+                    close_called = true;
+                    append_stream.setstate(std::ios::failbit);
+                },
+                row.data(), row.size(), "qsgw_hartree.csv");
+        }
+        catch (const std::runtime_error& e)
+        {
+            rejected_text_close = std::string(e.what()).find("Cannot write QSGW output") !=
+                                  std::string::npos;
+        }
+        assert(close_called && rejected_text_close);
+    }
+
+    // On POSIX systems with /dev/full, small buffered writes fail on flush/close.
     if (std::filesystem::exists("/dev/full"))
     {
         LocalizedMatrix tiny;
         tiny.emplace(Vector3_Order<int>{0, 0, 0}, make_block(2, 1));
-        bool rejected = false;
+        bool rejected_csr = false;
         try
         {
             librpa::reader::write_headwing_hamiltonian_csr("/dev/full", tiny);
         }
         catch (const std::runtime_error&)
         {
-            rejected = true;
+            rejected_csr = true;
         }
-        assert(rejected);
+        assert(rejected_csr);
+
+        const std::string small_append = "0,entering,grid,1,1,summary,0,0\n";
+        bool rejected_text = false;
+        try
+        {
+            librpa::reader::write_qsgw_text_output("/dev/full", small_append.data(),
+                                                   small_append.size(), true, "qsgw_hartree.csv");
+        }
+        catch (const std::runtime_error& e)
+        {
+            rejected_text = std::string(e.what()).find("Cannot write QSGW output") !=
+                            std::string::npos;
+        }
+        assert(rejected_text);
     }
 
     std::cout << "test_localized_operator_io: 257-dim legacy/modern byte identity passed\n";

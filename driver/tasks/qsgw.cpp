@@ -172,12 +172,8 @@ struct OutputFiles
                 name << event.spin + 1 << '_' << event.iteration << ".dat";
                 filename = name.str();
             }
-            std::ofstream file(join_path(directory, filename),
-                               event.append ? std::ios::app : std::ios::trunc);
-            if (!file) throw std::runtime_error("Cannot open QSGW output " + filename);
-            file.write(event.text, event.text_size);
-            file.close();
-            if (!file) throw std::runtime_error("Cannot write QSGW output " + filename);
+            librpa::reader::write_qsgw_text_output(join_path(directory, filename), event.text,
+                                                   event.text_size, event.append != 0, filename);
             return 0;
         }
         catch (...)
@@ -214,6 +210,9 @@ void driver::task_qsgw()
     controls.checkpoint_file = driver_params.qsgw_checkpoint_file.c_str();
     controls.output_matrices = driver_params.qsgw_write_iteration_matrices;
     controls.update_hartree = driver_params.qsgw_update_hartree;
+    controls.hartree_inner = driver_params.qsgw_hartree_inner;
+    controls.hartree_max_iter = driver_params.qsgw_hartree_max_iter;
+    controls.hartree_tol_ev = driver_params.qsgw_hartree_tol_ev;
     controls.output_qp = driver_params.qsgw_output_qp;
     controls.export_hamiltonian = driver_params.qsgw_export_hamiltonian_for_pyatb;
     controls.state_low = driver_params.i_state_low;

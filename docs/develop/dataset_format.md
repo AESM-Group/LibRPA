@@ -1100,3 +1100,189 @@ Each block record stores:
 The payload is row-major `complex<double>` data for the rectangular block
 described by the row and column range. Multiple files and blocks may contribute
 to the same q-point.
+
+### Exported thermal grids (offline generators)
+
+This section specifies the files written by the standalone exporters in
+`utilities/` and the frozen fixtures in `src/test/data/`. At this revision
+these files are **output formats and reference data only**: the driver
+keywords, readers, C/C++ and Fortran setters, validation rules and MPI
+behavior that consume them are introduced by separate changes and are not
+available here. Running an exporter requires `numpy` plus `sparse-ir` (or
+`pydlr` for the tau grid) in the Python environment that produces the file;
+building LibRPA needs none of them. The three `generate_thermal_*_grid.py`
+exporters refuse to overwrite existing files and print JSON reports with the
+effective parameters.
+
+The test helper `utilities/generate_sparse_tau_fixture.py` prints a plain-text
+summary. It writes to a temporary file in the destination directory and
+publishes it with a hard link, so an existing fixture is never overwritten or
+truncated and a failed write leaves neither a partial fixture nor a temporary
+name that would block a retry. Its fixture
+`src/test/data/sparse_ir_tau_beta8_wmax2.dat` uses
+`LIBRPA_SPARSE_TAU_TEST_V1` in place of `LIBRPA_THERMAL_TAU_V1` in the layout
+below. It omits the `B exp_plus integral` line and the frequency labels.
+The same transform convention applies, with rows numbered implicitly from
+`0` through `nfreq - 1`. For `ntau=17` and `nfreq=16` the compact layout has
+569 whitespace-separated tokens, while the thermal tau layout needs 588; a
+reader expecting the latter would encounter `beta` where it expects
+`B exp_plus integral`.
+
+The three thermal export formats use whitespace-separated ASCII, begin with a
+version token and a `package_name package_version` provenance line, and use
+Hartree atomic units: `beta` in Ha^-1 and spectral bounds in Ha. Complex values
+are written as real/imaginary pairs; row-major arrays flatten with the last
+index fastest. The provenance records the installed package version, not a
+pinned dependency of LibRPA.
+
+#### Time transform v1
+
+`utilities/generate_thermal_tau_grid.py` writes `LIBRPA_THERMAL_TAU_V1`,
+an operator that maps a response on the time nodes to consecutive
+nonnegative bosonic frequencies:
+
+```text
+LIBRPA_THERMAL_TAU_V1
+package_name package_version
+B exp_plus integral
+beta_ha_inverse wmax_ha tolerance
+ntau nfreq
+tau_0
+... (ntau strictly increasing time nodes, one per line)
+0
+T_0_0_real T_0_0_imag
+... (ntau complex entries)
+1
+T_1_0_real T_1_0_imag
+... (then subsequent frequency rows)
+```
+
+Each row starts with its consecutive nonnegative bosonic index.
+`wmax_ha` bounds the real excitation spectrum, not the largest Matsubara
+frequency or a plane-wave cutoff. The convention is
+
+$$
+\nu_n=\frac{2\pi n}{\beta},\qquad
+\chi^0(i\nu_n)=\sum_j T_{nj}\chi^0(\tau_j),\qquad 0<\tau_j<\beta.
+$$
+
+`T[nfreq][ntau]` is row-major and already includes the integral
+normalization for `exp(+i*nu*tau)`; no additional time weight is applied.
+Its row sum reproduces `beta` for the zero-frequency row and zero for the
+other rows within the exported constant-mode error. That necessary check
+does not establish physical accuracy, and a tighter requested library
+tolerance need not improve a double-precision fitted transform. With
+`sparse-ir` or `pydlr` installed in the chosen Python environment:
+
+```sh
+python utilities/generate_thermal_tau_grid.py thermal_tau.dat \
+  --method sparse-ir --beta 315.7750248494972 --wmax 15 \
+  --tolerance 1e-8 --nfreq 512
+```
+
+The example defines an operator only; it is not a converged Na parameter set.
+Use `--method pydlr` to compare DLR under the same bounds. The JSON report
+records the installed package version, the required `ntau` and the
+constant-mode error; independent matrix and observable comparisons remain
+necessary.
+
+#### Sparse RPA response v1
+
+`utilities/generate_thermal_rpa_grid.py` writes
+`LIBRPA_THERMAL_RPA_V1`:
+
+```text
+LIBRPA_THERMAL_RPA_V1
+sparse-ir package_version
+B exp_plus integral
+beta_ha_inverse wmax_ha rpa_wmax_ha tolerance
+ntau nfreq
+tau_0
+... (ntau strictly increasing time nodes, one per line)
+index_0 weight_0
+T_0_0_real T_0_0_imag
+... (ntau complex entries)
+index_1 weight_1
+... (then subsequent sparse frequency rows)
+```
+
+Each row starts with a nonnegative integer label `index` and a folded scalar
+`weight`, followed by `2*ntau` numbers as `ntau` real/imaginary pairs forming
+the complex transform row `T[index][tau]`. `nfreq` is the number of sparse
+rows, not consecutive frequencies. The bosonic frequency of a row is
+$\nu_m=2\pi m/\beta$ with $m=index$; the transform uses the integral sign
+`exp(+i*nu*tau)` and contains its integral normalization, so its row sum
+reproduces `beta` for the zero mode and zero otherwise.
+
+`wmax_ha` bounds the bare response spectrum; `rpa_wmax_ha` is the separate
+screened trace-log spectral bound and may be larger because screened poles
+can exceed the bare excitation range. `rpa_tolerance`, defaulting to
+`min(tolerance, 1e-10)`, selects the trace-log basis; the JSON report retains
+its effective value together with the constant-mode and static-weight errors
+and should be kept with the file.
+
+The weights approximate $\sum_{m\in\mathbb{Z}} f(i\nu_m)/(2\beta)$ for a
+real, even scalar integrand $f$, with the bosonic zero mode fixed exactly to
+$w_0=1/(2\beta)$. They apply to the trace-log scalar, not to individual
+complex response matrix elements. Both frequency signs are already folded
+into each weight, so the labels are sparse and the sum must not be counted
+again over negative frequencies. Reading a row as a consecutive frequency or
+applying the weights to the complex transform gives the wrong trace log.
+
+#### Thermal GW operators v1
+
+`utilities/generate_thermal_gw_grid.py` writes
+`LIBRPA_THERMAL_GW_V1`:
+
+```text
+LIBRPA_THERMAL_GW_V1
+sparse-ir package_version
+Ha Ha^-1
+B exp_minus inverse F exp_plus integral
+beta g_wmax w_wmax sigma_wmax tolerance
+ntau nboson nfermion
+tau_0 ... tau_(ntau-1)
+m_0 ... m_(nboson-1)
+n_0 ... n_(nfermion-1)
+B_0_0_real B_0_0_imag
+... (ntau*nboson complex entries, row-major)
+F_0_0_real F_0_0_imag
+... (nfermion*ntau complex entries, row-major)
+```
+
+`beta` is in Ha^-1 and all three positive spectral bounds are in Ha.
+`g_wmax` bounds every included `abs(epsilon-mu)`, `w_wmax` bounds the
+screened correlation Wc, and `sigma_wmax >= g_wmax + w_wmax` covers the
+product support, allowing 64 double-precision epsilons of relative roundoff
+at equality. Beta, its inverse, the support sum and `beta*sigma_wmax` must be
+finite, with `0 < tolerance < 1`; these are parameter checks, not a
+convergence criterion.
+
+Times increase strictly inside `(0,beta)`. Unique signed bosonic labels `m`
+denote $\nu_m=2\pi m/\beta$, include zero and are closed under $m\to-m$.
+Unique signed fermionic labels `n` denote $\omega_n=(2n+1)\pi/\beta$ and are
+closed under $n\to-n-1$. Both lists may have arbitrary order, which is
+preserved exactly with their operator columns and rows; the negative
+sparse-ir odd label -1 corresponds to `n=-1`, not `n=0`. No sorting,
+positive-only completion, conjugate completion or real projection is
+performed by the exporter.
+
+`B[ntau,nboson]` maps `Wc(i*nu_m)` to `Wc(tau_j)` with the inverse sign
+`exp(-i*nu*tau)`. Its zero-frequency column obeys
+`abs(beta*B[j,zero]-1) <= 1e-10` for every time node, including the
+imaginary part; a static anomaly maps to `A/beta`, never the RPA half weight.
+`F[nfermion,ntau]` maps `Sigma_c(tau_j)` to `Sigma_c(i*omega_n)` with the
+integral sign `exp(+i*omega*tau)`. Coefficients already contain their
+normalization; no extra time or frequency weights are applied.
+
+With LibRPA's Green function convention
+$G^0(\tau)=-\langle T_\tau c(\tau)c^\dagger(0)\rangle$ and the correlation
+self-energy $\Sigma^c=-G^0 W^c$ (equation `gw-sigma-c` in
+`docs/theory/gw.md`), form `Sigma_c(tau)` from the stored Green function and
+Wc before applying F. The operators carry no bare exchange, conjugate
+completion or real projection, and their spectral support and material
+observables are not validated by exporting a file.
+
+The frozen `src/test/data/sparse_ir_gw_beta8_g1_w2.dat` fixture contains
+19 times, 17 bosonic labels and 20 fermionic labels, generated with
+sparse-ir 2.1.4 at beta=8, g_wmax=1, w_wmax=2 and sigma_wmax=3.
