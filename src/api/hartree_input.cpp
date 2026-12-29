@@ -40,6 +40,12 @@ std::vector<Matz> build_hartree_density_k(Dataset& dataset)
             if (!mf.initialized() || nao != static_cast<int>(dataset.basis_wfc.nb_total))
                 throw std::invalid_argument(
                     "Hartree density requires a matching initialized mean field");
+            constexpr auto max_mpi_count =
+                static_cast<std::size_t>(std::numeric_limits<int>::max());
+            if (nao <= 0 || nb <= 0 || nk <= 0 ||
+                static_cast<std::size_t>(nao) > max_mpi_count / static_cast<std::size_t>(nao))
+                throw std::invalid_argument(
+                    "Hartree AO density dimensions are empty or exceed dense MPI limits");
             if (distributed &&
                 (!dataset.scfk_blacs_ctxt.is_initialized() ||
                  !dataset.desc_wfc_kb.is_initialized() ||

@@ -104,13 +104,27 @@ void set_lri_coeff_impl(LibrpaHandler* h, LibrpaParallelRouting routing, int I, 
         throw LIBRPA_RUNTIME_ERROR("auxiliary basis not set, call (librpa_)set_ao_basis_aux first");
     }
 
-    const size_t cs_size = nbasis_i * nbasis_j * naux_mu;
-    const size_t n_ij = nbasis_i * nbasis_j;
+    if (nbasis_i <= 0 || nbasis_j <= 0 || naux_mu <= 0)
+        throw LIBRPA_INVALID_ARGUMENT("LRI coefficient dimensions must be positive");
+    const std::size_t ni_sz = static_cast<std::size_t>(nbasis_i);
+    const std::size_t nj_sz = static_cast<std::size_t>(nbasis_j);
+    const std::size_t nmu_sz = static_cast<std::size_t>(naux_mu);
+    constexpr auto max_mpi_count = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (ni_sz > max_mpi_count / nj_sz || (ni_sz * nj_sz) > max_mpi_count / nmu_sz)
+        throw LIBRPA_INVALID_ARGUMENT(
+            "LRI coefficient block element count exceeds dense MPI limits");
+    const size_t n_ij = ni_sz * nj_sz;
+    const size_t cs_size = n_ij * nmu_sz;
 
-    if (basis_aux[I] != as_size(naux_mu))
+    if (I < 0 || static_cast<std::size_t>(I) >= basis_aux.n_atoms ||
+        J < 0 || static_cast<std::size_t>(J) >= pds->basis_wfc.n_atoms)
+        throw LIBRPA_INVALID_ARGUMENT("LRI coefficient atom index is out of range");
+    if (basis_aux[I] != nmu_sz)
         throw LIBRPA_RUNTIME_ERROR("LRI coefficient auxiliary dimension is inconsistent with target basis");
-    if (pds->basis_wfc[I] != as_size(nbasis_i) || pds->basis_wfc[J] != as_size(nbasis_j))
+    if (pds->basis_wfc[I] != ni_sz || pds->basis_wfc[J] != nj_sz)
         throw LIBRPA_RUNTIME_ERROR("LRI coefficient wave-function dimension is inconsistent with target basis");
+    if (!Cs_in)
+        throw LIBRPA_INVALID_ARGUMENT("LRI coefficient buffer pointer is null");
 
     if (routing == LIBRPA_ROUTING_LIBRI)
     {
@@ -1081,6 +1095,19 @@ static void _set_aux_coulomb_k_atom_pair_packed(
     }
 }
 
+static const librpa_int::Vector3_Order<double>& coulomb_kpoint_or_throw(
+    const librpa_int::PeriodicBoundaryData& pbc, const int ik)
+{
+    if (ik < 0 || static_cast<std::size_t>(ik) >= pbc.klist.size())
+    {
+        throw LIBRPA_INVALID_ARGUMENT(
+            "Coulomb k-point index " + std::to_string(ik) +
+            " is out of range for loaded k-point list of size " +
+            std::to_string(pbc.klist.size()));
+    }
+    return pbc.klist[static_cast<std::size_t>(ik)];
+}
+
 void librpa_set_aux_bare_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, int J, int naux_mu,
                                              int naux_nu, const double* Vq_real_in,
                                              const double* Vq_imag_in, double vq_threshold)
@@ -1091,7 +1118,7 @@ void librpa_set_aux_bare_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, in
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _set_aux_coulomb_k_atom_pair(qvec, I, J, naux_mu, naux_nu, Vq_real_in, Vq_imag_in, pds->vq, vq_threshold);
 
     profiler.stop(tname);
@@ -1108,7 +1135,7 @@ void librpa_set_aux_bare_coulomb_k_atom_pair_packed(LibrpaHandler* h, int ik, in
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _set_aux_coulomb_k_atom_pair_packed(qvec, I, J, naux_mu, naux_nu, Vq_ri_in,
                                         pds->vq, vq_threshold);
 
@@ -1125,7 +1152,7 @@ void librpa_set_aux_cut_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, int
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _set_aux_coulomb_k_atom_pair(qvec, I, J, naux_mu, naux_nu, Vq_real_in, Vq_imag_in, pds->vq_cut, vq_threshold);
 
     profiler.stop(tname);
@@ -1142,7 +1169,7 @@ void librpa_set_aux_cut_coulomb_k_atom_pair_packed(LibrpaHandler* h, int ik, int
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _set_aux_coulomb_k_atom_pair_packed(qvec, I, J, naux_mu, naux_nu, Vq_ri_in,
                                         pds->vq_cut, vq_threshold);
 
@@ -1233,7 +1260,7 @@ void librpa_set_aux_bare_coulomb_k_2d_block(LibrpaHandler* h, int ik, int mu_beg
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _parse_vq_dims(pds->vq_lbrow, pds->vq_ubrow, pds->vq_lbcol, pds->vq_ubcol,
                    mu_begin, mu_end, nu_begin, nu_end);
     _set_aux_coulomb_k_2D_block(qvec, mu_begin, mu_end, nu_begin, nu_end, Vq_real_in,
@@ -1252,7 +1279,7 @@ void librpa_set_aux_bare_coulomb_k_2d_block_packed(LibrpaHandler* h, int ik, int
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _parse_vq_dims(pds->vq_lbrow, pds->vq_ubrow, pds->vq_lbcol, pds->vq_ubcol,
                    mu_begin, mu_end, nu_begin, nu_end);
     _set_aux_coulomb_k_2D_block_packed(qvec, mu_begin, mu_end, nu_begin, nu_end,
@@ -1271,7 +1298,7 @@ void librpa_set_aux_cut_coulomb_k_2d_block(LibrpaHandler* h, int ik, int mu_begi
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _parse_vq_dims(pds->vq_lbrow, pds->vq_ubrow, pds->vq_lbcol, pds->vq_ubcol,
                    mu_begin, mu_end, nu_begin, nu_end);
     _set_aux_coulomb_k_2D_block(qvec, mu_begin, mu_end, nu_begin, nu_end, Vq_real_in,
@@ -1290,7 +1317,7 @@ void librpa_set_aux_cut_coulomb_k_2d_block_packed(LibrpaHandler* h, int ik, int 
     profiler.start(tname, LIBRPA_VERBOSE_DEBUG);
 
     auto pds = librpa_int::api::get_dataset_instance(h);
-    const auto &qvec = pds->pbc.klist[ik];
+    const auto &qvec = coulomb_kpoint_or_throw(pds->pbc, ik);
     _parse_vq_dims(pds->vq_lbrow, pds->vq_ubrow, pds->vq_lbcol, pds->vq_ubcol,
                    mu_begin, mu_end, nu_begin, nu_end);
     _set_aux_coulomb_k_2D_block_packed(qvec, mu_begin, mu_end, nu_begin, nu_end,

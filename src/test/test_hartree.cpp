@@ -5,22 +5,25 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "librpa.hpp"
+#include "librpa_compute.h"
+#include "librpa_handler.h"
+#include "librpa_input.h"
+#include "librpa_options.h"
+#include "../api/dataset_helper.h"
 #include "../api/hartree_input.h"
 #include "../api/instance_manager.h"
 #include "../api/qsgw_helper.h"
 #include "../core/hartree.h"
 #include "../io/global_io.h"
 #include "../mpi/global_mpi.h"
-#include "librpa_compute.h"
-#include "librpa_handler.h"
-#include "librpa_input.h"
-#include "librpa_options.h"
 
 using namespace librpa_int;
 
@@ -362,6 +365,492 @@ void check_even_mesh(const MpiCommHandler& comm)
                                                             : 0.6156)) < 2e-12,
                     "Even-mesh Hartree BvK boundary differs from closed form");
     }
+}
+
+void check_qsgw_dense_hartree_dimension_limit(const MpiCommHandler& comm)
+{
+    // 1. Oversized QSGW Hartree metric (46341^2 > INT_MAX) rejected collectively.
+    {
+        LibrpaHandler* handler = librpa_create_handler(comm.comm);
+        try
+        {
+            auto ds = api::get_dataset_instance(handler);
+            ds->basis_wfc = AtomicBasis(std::vector<std::size_t>{1});
+            ds->basis_aux = AtomicBasis(std::vector<std::size_t>{46341});
+            ds->pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+            ds->pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+            ds->basis_convention.bloch_ratom = 0;
+            ds->atoms.set(std::vector<int>{0}, std::vector<coord_t>{{0.0, 0.0, 0.0}});
+            ds->mf.set(1, 1, 1, 1, 1);
+            ds->mf.get_efermi() = 0.0;
+            ds->mf.get_eigenvals()[0](0, 0) = -0.5;
+            ds->mf.get_weight()[0](0, 0) = 2.0;
+            ComplexMatrix wfc(1, 1);
+            wfc(0, 0) = 1.0;
+            ds->mf.get_eigenvectors()[0][0][0] = std::move(wfc);
+            ds->cs_data.use_libri = true;
+
+            LibrpaOptions opts;
+            librpa_init_options(&opts);
+            opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+            opts.replace_w_head = LIBRPA_SWITCH_OFF;
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.update_hartree = 1;
+            controls.export_hamiltonian = 0;
+            LibrpaQsgwTask* task = librpa_create_qsgw_task(handler, &opts, &controls);
+            bool rejected = false;
+            std::string message;
+            try
+            {
+                librpa_prepare_qsgw_task(task);
+                const double vxc_ri[2] = {-0.1, 0.0};
+                const LibrpaQsgwMatrix vxc_view{0, 0, 1, 1, vxc_ri};
+                const double dummy_metric_ri[2] = {1.0, 0.0};
+                LibrpaQsgwInput input{};
+                input.n_vxc = 1;
+                input.vxc = &vxc_view;
+                input.hartree_n_aux = 46341;
+                input.hartree_coulomb_q0_ri = dummy_metric_ri;
+                librpa_set_qsgw_input(task, comm.is_root() ? &input : nullptr);
+            }
+            catch (const std::exception& e)
+            {
+                rejected = true;
+                message = e.what();
+            }
+            librpa_delete_qsgw_task(task);
+            const char* expected = comm.is_root() ? "QSGW matrix dimensions/storage are invalid"
+                                                  : "failed on another rank";
+            const int ok = rejected && message.find(expected) != std::string::npos;
+            int all_ok = 0;
+            comm.allreduce(&ok, &all_ok, 1, MPI_MIN);
+            require(all_ok, "Expected collective rejection of the oversized QSGW Hartree metric");
+        }
+        catch (...)
+        {
+            librpa_destroy_handler(handler);
+            throw;
+        }
+        librpa_destroy_handler(handler);
+    }
+
+    // 2. Oversized QSGW Hartree LRI product (4096 * 4096 * 128 = 2,147,483,648 > INT_MAX)
+    //    with an admissible 128x128 metric must fail in decode_hartree_lri before payload access.
+    {
+        LibrpaHandler* handler = librpa_create_handler(comm.comm);
+        try
+        {
+            auto ds = api::get_dataset_instance(handler);
+            ds->basis_wfc = AtomicBasis(std::vector<std::size_t>{4096});
+            ds->basis_aux = AtomicBasis(std::vector<std::size_t>{128});
+            ds->pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+            ds->pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+            ds->basis_convention.bloch_ratom = 0;
+            ds->atoms.set(std::vector<int>{0}, std::vector<coord_t>{{0.0, 0.0, 0.0}});
+            ds->mf.set(1, 1, 1, 4096, 1);
+            ds->mf.get_efermi() = 0.0;
+            ds->mf.get_eigenvals()[0](0, 0) = -0.5;
+            ds->mf.get_weight()[0](0, 0) = 2.0;
+            ComplexMatrix wfc(1, 4096);
+            wfc(0, 0) = 1.0;
+            ds->mf.get_eigenvectors()[0][0][0] = std::move(wfc);
+            ds->cs_data.use_libri = true;
+
+            LibrpaOptions opts;
+            librpa_init_options(&opts);
+            opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+            opts.replace_w_head = LIBRPA_SWITCH_OFF;
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.update_hartree = 1;
+            controls.export_hamiltonian = 0;
+            LibrpaQsgwTask* task = librpa_create_qsgw_task(handler, &opts, &controls);
+            bool rejected = false;
+            std::string message;
+            try
+            {
+                librpa_prepare_qsgw_task(task);
+                const double vxc_ri[2] = {-0.1, 0.0};
+                const LibrpaQsgwMatrix vxc_view{0, 0, 1, 1, vxc_ri};
+                std::vector<double> metric_ri(2 * 128 * 128, 0.0);
+                for (int i = 0; i < 128; ++i) metric_ri[2 * (i * 128 + i)] = 1.0;
+                const double dummy_lri_val = 0.0;
+                LibrpaQsgwLriBlock lri_blk{};
+                lri_blk.atom_i = 0;
+                lri_blk.atom_j = 0;
+                lri_blk.n_aos_i = 4096;
+                lri_blk.n_aos_j = 4096;
+                lri_blk.n_aux_i = 128;
+                lri_blk.values = &dummy_lri_val;
+                LibrpaQsgwInput input{};
+                input.n_vxc = 1;
+                input.vxc = &vxc_view;
+                input.hartree_n_aux = 128;
+                input.hartree_coulomb_q0_ri = metric_ri.data();
+                input.n_hartree_lri_blocks = 1;
+                input.hartree_lri_blocks = &lri_blk;
+                librpa_set_qsgw_input(task, comm.is_root() ? &input : nullptr);
+            }
+            catch (const std::exception& e)
+            {
+                rejected = true;
+                message = e.what();
+            }
+            librpa_delete_qsgw_task(task);
+            const char* expected = comm.is_root() ? "LRI" : "failed on another rank";
+            const int ok = rejected && message.find(expected) != std::string::npos;
+            int all_ok = 0;
+            comm.allreduce(&ok, &all_ok, 1, MPI_MIN);
+            require(all_ok,
+                    "Expected collective rejection of oversized QSGW Hartree LRI block product");
+        }
+        catch (...)
+        {
+            librpa_destroy_handler(handler);
+            throw;
+        }
+        librpa_destroy_handler(handler);
+    }
+
+    // 3. Spatial AO square overflow (512 atoms x 96 AOs = 49152, 49152^2 > INT_MAX) rejected
+    //    collectively without allocation in both build_hartree_density_k and QSGW Task::set_input.
+    {
+        LibrpaHandler* handler = librpa_create_handler(comm.comm);
+        try
+        {
+            auto ds = api::get_dataset_instance(handler);
+            const std::vector<std::size_t> nbs_ao(512, 96);
+            const std::vector<std::size_t> nbs_aux(512, 1);
+            ds->basis_wfc = AtomicBasis(nbs_ao);
+            ds->basis_aux = AtomicBasis(nbs_aux);
+            ds->pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+            ds->pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+            ds->basis_convention.bloch_ratom = 0;
+            ds->atoms.set(std::vector<int>(512, 0), std::vector<coord_t>(512, {0.0, 0.0, 0.0}));
+            ds->mf.set(1, 1, 1, 49152, 1);
+            ds->mf.get_efermi() = 0.0;
+            ds->mf.get_eigenvals()[0](0, 0) = -0.5;
+            ds->mf.get_weight()[0](0, 0) = 2.0;
+            ds->cs_data.use_libri = true;
+
+            bool density_rejected = false;
+            try
+            {
+                (void)build_hartree_density_k(*ds);
+            }
+            catch (const std::exception& e)
+            {
+                density_rejected =
+                    std::string(e.what()).find("exceed dense MPI limits") != std::string::npos ||
+                    std::string(e.what()).find("failed on another rank") != std::string::npos;
+            }
+            int ok_density = density_rejected ? 1 : 0, all_ok_density = 0;
+            comm.allreduce(&ok_density, &all_ok_density, 1, MPI_MIN);
+            require(all_ok_density,
+                    "Expected collective rejection of oversized spatial AO square in Hartree density");
+
+            LibrpaOptions opts;
+            librpa_init_options(&opts);
+            opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+            opts.replace_w_head = LIBRPA_SWITCH_OFF;
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.update_hartree = 1;
+            controls.export_hamiltonian = 0;
+            LibrpaQsgwTask* task = librpa_create_qsgw_task(handler, &opts, &controls);
+            bool task_rejected = false;
+            std::string task_msg;
+            try
+            {
+                librpa_prepare_qsgw_task(task);
+                const double vxc_ri[2] = {-0.1, 0.0};
+                const LibrpaQsgwMatrix vxc_view{0, 0, 1, 1, vxc_ri};
+                std::vector<double> metric_ri(2 * 512 * 512, 0.0);
+                for (int i = 0; i < 512; ++i) metric_ri[2 * (i * 512 + i)] = 1.0;
+                std::vector<double> tiny_lri(96 * 96, 0.0);
+                LibrpaQsgwLriBlock lri_blk{};
+                lri_blk.atom_i = 0;
+                lri_blk.atom_j = 0;
+                lri_blk.n_aos_i = 96;
+                lri_blk.n_aos_j = 96;
+                lri_blk.n_aux_i = 1;
+                lri_blk.values = tiny_lri.data();
+                LibrpaQsgwInput input{};
+                input.n_vxc = 1;
+                input.vxc = &vxc_view;
+                input.hartree_n_aux = 512;
+                input.hartree_coulomb_q0_ri = metric_ri.data();
+                input.n_hartree_lri_blocks = 1;
+                input.hartree_lri_blocks = &lri_blk;
+                librpa_set_qsgw_input(task, comm.is_root() ? &input : nullptr);
+            }
+            catch (const std::exception& e)
+            {
+                task_rejected = true;
+                task_msg = e.what();
+            }
+            librpa_delete_qsgw_task(task);
+            const char* exp_ao =
+                comm.is_root() ? "AO density dimensions exceed dense MPI limits"
+                               : "failed on root";
+            const int ok_task = task_rejected && task_msg.find(exp_ao) != std::string::npos;
+            int all_ok_task = 0;
+            comm.allreduce(&ok_task, &all_ok_task, 1, MPI_MIN);
+            require(all_ok_task,
+                    "Expected collective rejection of oversized spatial AO square in QSGW Task");
+        }
+        catch (...)
+        {
+            librpa_destroy_handler(handler);
+            throw;
+        }
+        librpa_destroy_handler(handler);
+    }
+
+    // 4. Lifted spinor projection dimension overflow (nao=25000, nspinor=2 -> lifted=50000,
+    //    nao^2 fits in int while lifted^2 = 2.5e9 > INT_MAX) rejected without allocation.
+    {
+        LibrpaHandler* handler = librpa_create_handler(comm.comm);
+        try
+        {
+            auto ds = api::get_dataset_instance(handler);
+            ds->basis_wfc = AtomicBasis(std::vector<std::size_t>{24999, 1});
+            ds->basis_aux = AtomicBasis(std::vector<std::size_t>{1, 1});
+            ds->pbc.set_latvec({1, 0, 0, 0, 1, 0, 0, 0, 1});
+            ds->pbc.set_kgrids_kvec(1, 1, 1, {0, 0, 0});
+            ds->basis_convention.bloch_ratom = 0;
+            ds->atoms.set(std::vector<int>{0, 0},
+                          std::vector<coord_t>{{0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}});
+            ds->mf.set(1, 1, 1, 25000, 2);
+            ds->mf.get_efermi() = 0.0;
+            ds->mf.get_eigenvals()[0](0, 0) = -0.5;
+            ds->mf.get_weight()[0](0, 0) = 1.0;
+            ds->cs_data.use_libri = true;
+
+            LibrpaOptions opts;
+            librpa_init_options(&opts);
+            opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+            opts.replace_w_head = LIBRPA_SWITCH_OFF;
+            LibrpaQsgwControls controls;
+            librpa_init_qsgw_controls(&controls);
+            controls.update_hartree = 1;
+            controls.export_hamiltonian = 0;
+            LibrpaQsgwTask* task = librpa_create_qsgw_task(handler, &opts, &controls);
+            bool spinor_rejected = false;
+            std::string spinor_msg;
+            try
+            {
+                librpa_prepare_qsgw_task(task);
+                const double vxc_ri[2] = {-0.1, 0.0};
+                const LibrpaQsgwMatrix vxc_view{0, 0, 1, 1, vxc_ri};
+                const double metric_ri[8] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+                const double one_lri_val = 0.25;
+                LibrpaQsgwLriBlock lri_blk{};
+                lri_blk.atom_i = 1;
+                lri_blk.atom_j = 1;
+                lri_blk.n_aos_i = 1;
+                lri_blk.n_aos_j = 1;
+                lri_blk.n_aux_i = 1;
+                lri_blk.values = &one_lri_val;
+                LibrpaQsgwInput input{};
+                input.n_vxc = 1;
+                input.vxc = &vxc_view;
+                input.hartree_n_aux = 2;
+                input.hartree_coulomb_q0_ri = metric_ri;
+                input.n_hartree_lri_blocks = 1;
+                input.hartree_lri_blocks = &lri_blk;
+                librpa_set_qsgw_input(task, comm.is_root() ? &input : nullptr);
+            }
+            catch (const std::exception& e)
+            {
+                spinor_rejected = true;
+                spinor_msg = e.what();
+            }
+            librpa_delete_qsgw_task(task);
+            const char* exp_spinor =
+                comm.is_root() ? "lifted spinor projection dimension exceeds dense MPI limits"
+                               : "failed on root";
+            const int ok_spinor =
+                spinor_rejected && spinor_msg.find(exp_spinor) != std::string::npos;
+            int all_ok_spinor = 0;
+            comm.allreduce(&ok_spinor, &all_ok_spinor, 1, MPI_MIN);
+            require(all_ok_spinor,
+                    "Expected collective rejection of oversized lifted spinor projection dimension");
+        }
+        catch (...)
+        {
+            librpa_destroy_handler(handler);
+            throw;
+        }
+        librpa_destroy_handler(handler);
+    }
+}
+
+void check_qsgw_default_two_ev_hamiltonian_cut(const MpiCommHandler& comm)
+{
+    constexpr int nbands = 12;  // 1 occupied + 11 empty -> band 11 is excluded by default keep=10
+    constexpr double expected_shift_ha = 2.0 / 27.211386245988;
+    librpa::Handler handler(comm.comm);
+    const double lattice[9] = {10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const double reciprocal[9] = {two_pi / 10, 0, 0, 0, two_pi / 10, 0, 0, 0, two_pi / 10};
+    handler.set_scf_dimension(1, 1, nbands, nbands, 1);
+    handler.set_ao_basis_wfc({static_cast<std::size_t>(nbands)});
+    handler.set_ao_basis_aux({2});
+    handler.set_latvec_and_G(lattice, reciprocal);
+    handler.set_atoms({0}, {0.0, 0.0, 0.0});
+    handler.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+
+    std::vector<double> energies(nbands), weights(nbands, 0.0);
+    std::vector<cplxdb> wfc(static_cast<std::size_t>(nbands) * nbands, 0.0);
+    for (int b = 0; b != nbands; ++b)
+    {
+        energies[b] = b == 0 ? -0.5 : 0.3 + 0.08 * b;
+        weights[b] = b == 0 ? 2.0 : 0.0;
+        wfc[static_cast<std::size_t>(b) * nbands + b] = 1.0;
+    }
+    handler.set_wg_ekb_efermi(1, 1, nbands, weights.data(), energies.data(), 0.0);
+    handler.set_wfc_packed(0, 0, nbands, nbands, wfc.data());
+
+    const auto ds = api::get_dataset_instance(handler);
+    initialize_ds_atpairs_local(*ds, LIBRPA_ROUTING_LIBRI);
+    if (comm.is_root())
+    {
+        // Cs_in layout for set_lri_coeff: (nbasis_i, nbasis_j, naux_mu) row-major
+        std::vector<double> cs_vals(static_cast<std::size_t>(nbands) * nbands * 2);
+        for (int i = 0; i != nbands; ++i)
+            for (int j = 0; j != nbands; ++j)
+                for (int mu = 0; mu != 2; ++mu)
+                    cs_vals[(i * nbands + j) * 2 + mu] =
+                        0.06 * (mu + 1) / (1.0 + 0.2 * std::abs(i - j));
+        const int origin[3] = {0, 0, 0};
+        handler.set_lri_coeff(LIBRPA_ROUTING_LIBRI, 0, 0, nbands, nbands, 2, origin,
+                              cs_vals.data());
+    }
+    if (std::find(ds->atpairs_local.begin(), ds->atpairs_local.end(), atpair_t{0, 0}) !=
+        ds->atpairs_local.end())
+    {
+        const cplxdb vq[4] = {1.4, 0.2, 0.2, 0.9};
+        handler.set_aux_bare_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+        handler.set_aux_cut_coulomb_k_atom_pair_packed(0, 0, 0, 2, 2, vq, 0.0);
+    }
+
+    librpa::Options opts;
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
+    opts.nfreq = 6;
+    opts.use_shrink_abfs = LIBRPA_SWITCH_OFF;
+    opts.use_shrink_chi = LIBRPA_SWITCH_OFF;
+    opts.replace_w_head = LIBRPA_SWITCH_OFF;
+
+    // Leave cut_mode, unoccupied_keep, and cut_shift_ha untouched at their initialized defaults.
+    LibrpaQsgwControls controls;
+    librpa_init_qsgw_controls(&controls);
+    controls.min_iterations = 1;
+    controls.max_iterations = 1;
+    controls.update_hartree = 0;
+    controls.export_hamiltonian = 0;
+    controls.output_qp = 0;
+    controls.output_matrices = 1;
+    controls.checkpoint_file = "none";
+
+    auto task = handler.create_qsgw_task(opts, controls);
+    std::string matrix_trace;
+    librpa_prepare_qsgw_task(task.get());
+    std::vector<double> vxc_ri(static_cast<std::size_t>(nbands) * nbands * 2, 0.0);
+    for (int i = 0; i != nbands; ++i)
+        for (int j = 0; j != nbands; ++j)
+            vxc_ri[2 * (i * nbands + j)] =
+                i == j ? -0.15 + 0.01 * i : 0.02 / (1.0 + std::abs(i - j));
+    const LibrpaQsgwMatrix vxc_view{0, 0, nbands, 1, vxc_ri.data()};
+    LibrpaQsgwInput input{};
+    input.n_vxc = 1;
+    input.vxc = &vxc_view;
+    librpa_set_qsgw_input(task.get(), comm.is_root() ? &input : nullptr);
+    librpa_set_qsgw_output_sink(
+        task.get(),
+        [](const LibrpaQsgwOutput* event, void* ctx) -> int
+        {
+            if (event && event->kind == LIBRPA_QSGW_MATRICES && event->text)
+                static_cast<std::string*>(ctx)->append(event->text, event->text_size);
+            return 0;
+        },
+        &matrix_trace);
+    librpa_run_qsgw_task(task.get());
+
+    int check_ok = 1;
+    std::string diag;
+    if (comm.is_root())
+    {
+        Matz h0(nbands, nbands, MAJOR::ROW), exx(nbands, nbands, MAJOR::ROW),
+            mixed_h(nbands, nbands, MAJOR::ROW);
+        bool saw_h0 = false, saw_exx = false, saw_mixed = false;
+        std::istringstream in(matrix_trace);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream row_in(line);
+            int iter = 0, ch = 0, sp = 0, kp = 0, fi = 0, r = 0, c = 0;
+            std::string comp;
+            double freq = 0.0, re = 0.0, im = 0.0;
+            if (!(row_in >> iter >> ch >> comp >> sp >> kp >> fi >> freq >> r >> c >> re >> im))
+                continue;
+            if (ch != 0 || sp != 0 || kp != 0) continue;
+            if (iter == 0 && comp == "h0")
+            {
+                h0(r, c) = {re, im};
+                saw_h0 = true;
+            }
+            else if (iter == 1 && comp == "exx")
+            {
+                exx(r, c) = {re, im};
+                saw_exx = true;
+            }
+            else if (iter == 1 && comp == "mixed_h")
+            {
+                mixed_h(r, c) = {re, im};
+                saw_mixed = true;
+            }
+        }
+        if (!saw_h0 || !saw_exx || !saw_mixed)
+        {
+            check_ok = 0;
+            diag = "Missing h0/exx/mixed_h rows in QSGW matrix trace";
+        }
+        else if (!(std::abs(exx(0, 11)) > 1.0e-4))
+        {
+            check_ok = 0;
+            diag = "Pre-cut EXX coupling to excluded state 11 is unexpectedly zero";
+        }
+        else if (!(std::abs(mixed_h(0, 10)) > 1.0e-4))
+        {
+            check_ok = 0;
+            diag = "Retained 10th empty state lost its off-diagonal coupling";
+        }
+        else if (std::abs(mixed_h(11, 11) - (h0(11, 11) + expected_shift_ha)) > 1.0e-13)
+        {
+            check_ok = 0;
+            diag = "Excluded state 11 diagonal does not equal h0 + 2 eV";
+        }
+        else
+        {
+            for (int j = 0; j != nbands - 1; ++j)
+            {
+                if (std::abs(mixed_h(11, j)) > 1.0e-15 || std::abs(mixed_h(j, 11)) > 1.0e-15)
+                {
+                    check_ok = 0;
+                    diag = "Excluded state 11 retains non-zero off-diagonal coupling";
+                    break;
+                }
+            }
+        }
+    }
+    int all_ok = 0;
+    comm.allreduce(&check_ok, &all_ok, 1, MPI_MIN);
+    if (!all_ok)
+        throw std::runtime_error(comm.is_root() ? diag
+                                                : "Default 2 eV QSGW cut check failed on root");
 }
 
 void check_qsgw_hartree_inner_api_contracts(const MpiCommHandler& comm)
@@ -1012,6 +1501,8 @@ int main(int argc, char** argv)
             check_density(spins.first, spins.second, false, false);
             check_density(spins.first, spins.second, false, true);
         }
+        check_qsgw_dense_hartree_dimension_limit(comm);
+        check_qsgw_default_two_ev_hamiltonian_cut(comm);
         if (comm.is_root())
             std::cout << "HARTREE_RESULT ranks=" << comm.nprocs << " max_ao_eri_error=" << error
                       << '\n';

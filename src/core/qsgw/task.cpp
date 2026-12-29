@@ -508,10 +508,31 @@ void Task::set_input(TaskInput input)
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree requires a dedicated G0=0 q0 metric and unwrapped Cs on "
                         "root");
+                if (aux.nb_total == 0 ||
+                    aux.nb_total >
+                        static_cast<std::size_t>(std::numeric_limits<int>::max()) / aux.nb_total)
+                    throw LIBRPA_INVALID_ARGUMENT(
+                        "QSGW Hartree auxiliary basis is empty or exceeds dense MPI limits");
+                const int nao = dataset_->mf.get_n_aos();
+                const int nspinor = dataset_->mf.get_n_spinor();
+                constexpr auto max_dense =
+                    static_cast<std::size_t>(std::numeric_limits<int>::max());
+                if (nao <= 0 || nspinor <= 0 ||
+                    static_cast<std::size_t>(nao) > max_dense / static_cast<std::size_t>(nao) ||
+                    static_cast<std::size_t>(nao) > max_dense / static_cast<std::size_t>(nspinor))
+                    throw LIBRPA_INVALID_ARGUMENT(
+                        "QSGW Hartree AO density dimensions exceed dense MPI limits");
+                const std::size_t lifted_dim =
+                    static_cast<std::size_t>(nao) * static_cast<std::size_t>(nspinor);
+                if (lifted_dim > max_dense / lifted_dim)
+                    throw LIBRPA_INVALID_ARGUMENT(
+                        "QSGW Hartree lifted spinor projection dimension exceeds dense MPI limits");
                 const auto& v = *input_.hartree_coulomb_q0;
                 if (v.nr() != static_cast<int>(aux.nb_total) || v.nc() != v.nr())
                     throw LIBRPA_INVALID_ARGUMENT(
                         "QSGW Hartree metric does not match the selected auxiliary basis");
+                const auto max_mpi_count =
+                    static_cast<std::size_t>(std::numeric_limits<int>::max());
                 for (const auto& row : input_.hartree_cs_raw->data_libri)
                     for (const auto& entry : row.second)
                     {
@@ -523,6 +544,7 @@ void Task::set_input(TaskInput input)
                             t.shape[0] != aux.get_atom_nb(row.first) ||
                             t.shape[1] != dataset_->basis_wfc.get_atom_nb(row.first) ||
                             t.shape[2] != dataset_->basis_wfc.get_atom_nb(entry.first.first) ||
+                            t.data->size() > max_mpi_count ||
                             t.data->size() != t.shape[0] * t.shape[1] * t.shape[2])
                             throw LIBRPA_INVALID_ARGUMENT(
                                 "QSGW Hartree raw Cs has an incompatible tensor");

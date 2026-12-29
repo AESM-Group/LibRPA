@@ -1182,13 +1182,24 @@ static int handle_sinvS_file(const std::string &file_path,
             infile.read((char *)&ecol, sizeof(int));
             infile.read((char *)&iq, sizeof(int));
             infile.read((char *)&q_weight, sizeof(double));
+            if (!infile.good()) return 2;
 
             brow--;
             erow--;
             bcol--;
             ecol--;
             iq--;
-            if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0 || iq >= nk_ibz) return 4;
+            constexpr auto max_dense =
+                static_cast<std::size_t>(std::numeric_limits<int>::max());
+            if (nbasbas_s <= 0 || nbasbas <= 0 ||
+                static_cast<std::size_t>(nbasbas_s) != pds->basis_aux_shrink.nb_total ||
+                static_cast<std::size_t>(nbasbas) != pds->basis_aux.nb_total ||
+                static_cast<std::size_t>(nbasbas_s) >
+                    max_dense / static_cast<std::size_t>(nbasbas))
+                return 9;
+            if (brow < 0 || bcol < 0 || erow < brow || ecol < bcol ||
+                erow >= nbasbas_s || ecol >= nbasbas || iq < 0 || iq >= nk_ibz)
+                return 4;
             const auto qvec = pbc.klist_coul[iq];
 
             if (!sinvS.count(qvec))
@@ -1198,16 +1209,18 @@ static int handle_sinvS_file(const std::string &file_path,
 
             const int nrow = erow - brow + 1;
             const int ncol = ecol - bcol + 1;
-            const size_t n = nrow * ncol;
+            const size_t n = static_cast<size_t>(nrow) * static_cast<size_t>(ncol);
             std::vector<std::complex<double>> tmp(n);
-            infile.read((char *)tmp.data(), 2 * n * sizeof(double));
+            infile.read((char *)tmp.data(),
+                        static_cast<std::streamsize>(2 * n * sizeof(double)));
+            if (!infile.good()) return 8;
             for (int i = 0; i < nrow; i++)
             {
                 for (int j = 0; j < ncol; j++)
                 {
                     const auto i_mu = i + brow;
                     const auto i_nu = j + bcol;
-                    sinvS[qvec](i_mu, i_nu) = tmp[i * ncol + j];
+                    sinvS[qvec](i_mu, i_nu) = tmp[static_cast<size_t>(i) * ncol + j];
                 }
             }
         }
@@ -1216,15 +1229,12 @@ static int handle_sinvS_file(const std::string &file_path,
     {
         string nbasbas_s, nbasbas, begin_row, end_row, begin_col, end_col, q1, q2, q3, vq_r, vq_i,
             q_num, q_weight;
-        while (infile.peek() != EOF)
+        while (infile >> nbasbas_s)
         {
             // row is mu_s, col is mu
-            infile >> nbasbas_s >> nbasbas >> begin_row >> end_row >> begin_col >> end_col;
-            if (infile.peek() == EOF) break;
-            if (!infile.good()) return 2;
+            if (!(infile >> nbasbas >> begin_row >> end_row >> begin_col >> end_col)) return 2;
 
-            infile >> q_num >> q_weight;
-            if (!infile.good()) return 3;
+            if (!(infile >> q_num >> q_weight)) return 3;
             int mu = stoi(nbasbas_s);
             int nu = stoi(nbasbas);
             int brow = stoi(begin_row) - 1;
@@ -1233,8 +1243,17 @@ static int handle_sinvS_file(const std::string &file_path,
             int ecol = stoi(end_col) - 1;
             int iq = stoi(q_num) - 1;
 
+            constexpr auto max_dense =
+                static_cast<std::size_t>(std::numeric_limits<int>::max());
+            if (mu <= 0 || nu <= 0 ||
+                static_cast<std::size_t>(mu) != pds->basis_aux_shrink.nb_total ||
+                static_cast<std::size_t>(nu) != pds->basis_aux.nb_total ||
+                static_cast<std::size_t>(mu) > max_dense / static_cast<std::size_t>(nu))
+                return 9;
             // skip empty coulumb_file
-            if ((erow - brow < 0) || (ecol - bcol < 0) || iq < 0 || iq >= nk_ibz) return 4;
+            if (brow < 0 || bcol < 0 || erow < brow || ecol < bcol ||
+                erow >= mu || ecol >= nu || iq < 0 || iq >= nk_ibz)
+                return 4;
             const auto qvec = pbc.klist_coul[iq];
             if (!sinvS.count(qvec))
             {
@@ -1244,7 +1263,7 @@ static int handle_sinvS_file(const std::string &file_path,
             {
                 for (int i_nu = bcol; i_nu <= ecol; i_nu++)
                 {
-                    infile >> vq_r >> vq_i;
+                    if (!(infile >> vq_r >> vq_i)) return 8;
                     sinvS[qvec](i_mu, i_nu) =
                         std::complex<double>(stod(vq_r), stod(vq_i));
                 }
@@ -1366,6 +1385,16 @@ static int handle_sinvS_v1_file(const std::string &file_path,
         if (iq < 0 || iq >= nk_ibz)
         {
             return 5;
+        }
+        constexpr auto max_dense =
+            static_cast<std::size_t>(std::numeric_limits<int>::max());
+        if (record.nrow_total <= 0 || record.ncol_total <= 0 ||
+            static_cast<std::size_t>(record.nrow_total) != pds->basis_aux_shrink.nb_total ||
+            static_cast<std::size_t>(record.ncol_total) != pds->basis_aux.nb_total ||
+            static_cast<std::size_t>(record.nrow_total) >
+                max_dense / static_cast<std::size_t>(record.ncol_total))
+        {
+            return 9;
         }
         if (record.begin_row < 1 || record.begin_col < 1 || record.end_row < record.begin_row ||
             record.end_col < record.begin_col || record.end_row > record.nrow_total ||

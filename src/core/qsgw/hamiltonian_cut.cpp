@@ -123,8 +123,8 @@ SpinKMatrixMap apply_hamiltonian_cut(
                             "QSGW Hamiltonian cut eigenvalue is non-finite");
                     if (energy < live_meanfield.get_efermi()) ++occupied;
                 }
-                const int active_limit = std::min(
-                    dimension, occupied + options.unoccupied_keep);
+                const int active_limit =
+                    occupied + std::min(options.unoccupied_keep, dimension - occupied);
                 for (int row = 0; row < dimension; ++row)
                 {
                     for (int column = 0; column < dimension; ++column)
