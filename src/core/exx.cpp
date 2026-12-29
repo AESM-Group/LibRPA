@@ -601,6 +601,23 @@ void Exx::build(const LibrpaParallelRouting routing,
                 const atpair_R_mat_t &coul_mat,
                 const bool coul_mat_is_replicated)
 {
+    this->build_impl(routing, atbasis_abf, Cs, coul_mat, nullptr, coul_mat_is_replicated);
+}
+
+void Exx::build(const LibrpaParallelRouting routing,
+                const AtomicBasis &atbasis_abf, const Cs_LRI &Cs,
+                atpair_R_mat_t &&coul_mat,
+                const bool coul_mat_is_replicated)
+{
+    this->build_impl(routing, atbasis_abf, Cs, coul_mat, &coul_mat, coul_mat_is_replicated);
+}
+
+void Exx::build_impl(const LibrpaParallelRouting routing,
+                     const AtomicBasis &atbasis_abf, const Cs_LRI &Cs,
+                     const atpair_R_mat_t &coul_mat,
+                     atpair_R_mat_t *mutable_coul_mat,
+                     const bool coul_mat_is_replicated)
+{
     using std::endl;
     using global::profiler;
     using global::ofs_myid;
@@ -762,6 +779,7 @@ void Exx::build(const LibrpaParallelRouting routing,
 
     atpair_R_mat_t exx_coul_mat_restored;
     const atpair_R_mat_t* exx_coul_mat_ptr = &coul_mat;
+    atpair_R_mat_t* mutable_exx_coul_mat = mutable_coul_mat;
     const bool use_input_exx_coulomb_restore =
         use_symmetry_exx
         && symmetry_species_layouts_match_atom_counts(
@@ -797,6 +815,10 @@ void Exx::build(const LibrpaParallelRouting routing,
                             "Failed to match an irreducible EXX Coulomb real-space block with the symmetry restore map");
                     }
                     const ComplexMatrix v_ir(*R_V.second);
+                    if (mutable_coul_mat != nullptr)
+                    {
+                        mutable_coul_mat->at(ir_I).at(ir_J).at(ir_R).reset();
+                    }
                     for (const auto& restore_member : star_iter->second)
                     {
                         // Charge-channel Coulomb blocks: the spin trace cancels
@@ -823,20 +845,51 @@ void Exx::build(const LibrpaParallelRouting routing,
                 }
             }
         }
+        if (mutable_coul_mat != nullptr)
+        {
+            mutable_coul_mat->clear();
+        }
         exx_coul_mat_ptr = &exx_coul_mat_restored;
+        mutable_exx_coul_mat = &exx_coul_mat_restored;
     }
     const auto& exx_coul_mat = *exx_coul_mat_ptr;
-    // Identity-only q-stars can replicate V(R) without reducing any spatial
-    // sector. Ownership is independent of whether a symmetry restore ran.
-    const bool use_replicated_symmetry_exx_coulomb =
-        (coul_mat_is_replicated || use_input_exx_coulomb_restore) && comm_h.nprocs > 1;
-    if (use_replicated_symmetry_exx_coulomb)
-        global::lib_printf_root("Partitioning replicated EXX Coulomb blocks before additive LibRI communication\n");
+    // Keep FT_Vq's explicit replication receipt distinct from local
+    // irreducible-sector restoration: only a verified full-sector replica may
+    // skip LibRI's additive all-to-all communication.
+    const bool skip_coulomb_comm =
+        routing != LIBRPA_ROUTING_RTAU && coul_mat_is_replicated && comm_h.nprocs > 1;
+    const bool partition_replicated_exx_coulomb =
+        routing != LIBRPA_ROUTING_RTAU && use_input_exx_coulomb_restore
+        && !coul_mat_is_replicated && comm_h.nprocs > 1;
+    if (skip_coulomb_comm)
+        printf_comm_root(comm_h, "Using replicated EXX Coulomb blocks locally without LibRI redistribution\n");
+    else if (partition_replicated_exx_coulomb)
+        printf_comm_root(comm_h, "Partitioning replicated EXX Coulomb blocks before additive LibRI communication\n");
 
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<double>>> V_libri;
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<cplxdb>>> V_libri_cplx;
 
     global::profiler.start("build_real_space_exx_2_1");
+    auto append_v_block = [&](const atom_t I, const atom_t J,
+                              const Vector3_Order<int>& R,
+                              const std::shared_ptr<matrix>& V)
+    {
+        const std::array<int, 3> Ra{R.x, R.y, R.z};
+        if (use_complex_exx_r)
+        {
+            auto pv = std::make_shared<std::valarray<cplxdb>>(V->size);
+            for (size_t i = 0; i < V->size; ++i)
+                (*pv)[i] = cplxdb(V->c[i], 0.0);
+            V_libri_cplx[I][{J, Ra}] =
+                RI::Tensor<cplxdb>({size_t(V->nr), size_t(V->nc)}, pv);
+        }
+        else
+        {
+            auto pv = std::make_shared<std::valarray<double>>(V->c, V->size);
+            V_libri[I][{J, Ra}] =
+                RI::Tensor<double>({size_t(V->nr), size_t(V->nc)}, pv);
+        }
+    };
     if (routing == LIBRPA_ROUTING_RTAU)
     {
         // Full Coulomb case, have to re-distribute
@@ -849,82 +902,65 @@ void Exx::build(const LibrpaParallelRouting routing,
             const auto& VIJR = exx_coul_mat.at(I).at(J).at(R);
             // debug
             // printf("I J R %zu %zu %d %d %d, max(V) %f\n", I, J, R.x, R.y, R.z, VIJR->max());
-            std::array<int,3> Ra{R.x,R.y,R.z};
-            if (use_complex_exx_r)
-            {
-                auto pv = std::make_shared<std::valarray<cplxdb>>(VIJR->size);
-                for (size_t i = 0; i < VIJR->size; ++i)
-                    (*pv)[i] = cplxdb(VIJR->c[i], 0.0);
-                V_libri_cplx[I][{J, Ra}] = RI::Tensor<cplxdb>({size_t(VIJR->nr), size_t(VIJR->nc)}, pv);
-            }
-            else
-            {
-                auto pv = std::make_shared<std::valarray<double>>(VIJR->c, VIJR->size);
-                V_libri[I][{J, Ra}] = RI::Tensor<double>({size_t(VIJR->nr), size_t(VIJR->nc)}, pv);
-            }
+            append_v_block(I, J, R, VIJR);
         }
+        if (mutable_exx_coul_mat != nullptr)
+        {
+            mutable_exx_coul_mat->clear();
+            release_free_mem();
+        }
+    }
+    else if (partition_replicated_exx_coulomb)
+    {
+        for (const auto& IJR : dispatch_vector_prod(
+                 get_atom_pair(exx_coul_mat), Rlist, comm_h.myid, comm_h.nprocs, true, true))
+        {
+            const auto I = IJR.first.first;
+            const auto J = IJR.first.second;
+            const auto& R = IJR.second;
+            if (exx_coul_mat.count(I) == 0 || exx_coul_mat.at(I).count(J) == 0
+                || exx_coul_mat.at(I).at(J).count(R) == 0)
+            {
+                continue;
+            }
+            append_v_block(I, J, R, exx_coul_mat.at(I).at(J).at(R));
+        }
+        if (mutable_exx_coul_mat != nullptr)
+        {
+            mutable_exx_coul_mat->clear();
+            release_free_mem();
+        }
+    }
+    else if (mutable_exx_coul_mat != nullptr)
+    {
+        for (auto i_it = mutable_exx_coul_mat->begin(); i_it != mutable_exx_coul_mat->end();)
+        {
+            const auto I = i_it->first;
+            for (auto j_it = i_it->second.begin(); j_it != i_it->second.end();)
+            {
+                const auto J = j_it->first;
+                for (auto r_it = j_it->second.begin(); r_it != j_it->second.end();)
+                {
+                    append_v_block(I, J, r_it->first, r_it->second);
+                    r_it = j_it->second.erase(r_it);
+                }
+                j_it = i_it->second.erase(j_it);
+            }
+            i_it = mutable_exx_coul_mat->erase(i_it);
+        }
+        release_free_mem();
     }
     else
     {
-        if (use_replicated_symmetry_exx_coulomb)
+        for (const auto &I_JRV: exx_coul_mat)
         {
-            for (const auto& IJR : dispatch_vector_prod(
-                     get_atom_pair(exx_coul_mat), Rlist, comm_h.myid, comm_h.nprocs, true, true))
+            const auto I = I_JRV.first;
+            for (const auto &J_RV: I_JRV.second)
             {
-                const auto I = IJR.first.first;
-                const auto J = IJR.first.second;
-                const auto& R = IJR.second;
-                if (exx_coul_mat.count(I) == 0 || exx_coul_mat.at(I).count(J) == 0
-                    || exx_coul_mat.at(I).at(J).count(R) == 0)
+                const auto J = J_RV.first;
+                for (const auto &R_V: J_RV.second)
                 {
-                    continue;
-                }
-                const auto& V = exx_coul_mat.at(I).at(J).at(R);
-                std::array<int, 3> Ra{R.x, R.y, R.z};
-                if (use_complex_exx_r)
-                {
-                    auto pv = std::make_shared<std::valarray<cplxdb>>(V->size);
-                    for (size_t i = 0; i < V->size; ++i)
-                        (*pv)[i] = cplxdb(V->c[i], 0.0);
-                    V_libri_cplx[I][{J, Ra}] =
-                        RI::Tensor<cplxdb>({size_t(V->nr), size_t(V->nc)}, pv);
-                }
-                else
-                {
-                    auto pv = std::make_shared<std::valarray<double>>(V->c, V->size);
-                    V_libri[I][{J, Ra}] =
-                        RI::Tensor<double>({size_t(V->nr), size_t(V->nc)}, pv);
-                }
-            }
-        }
-        else
-        {
-            for (const auto &I_JRV: exx_coul_mat)
-            {
-                const auto I = I_JRV.first;
-                for (const auto &J_RV: I_JRV.second)
-                {
-                    const auto J = J_RV.first;
-                    for (const auto &R_V: J_RV.second)
-                    {
-                        const auto &R = R_V.first;
-                        const auto &V = R_V.second;
-                        std::array<int,3> Ra{R.x,R.y,R.z};
-                        if (use_complex_exx_r)
-                        {
-                            auto pv = std::make_shared<std::valarray<cplxdb>>(V->size);
-                            for (size_t i = 0; i < V->size; ++i)
-                                (*pv)[i] = cplxdb(V->c[i], 0.0);
-                            V_libri_cplx[I][{J, Ra}] =
-                                RI::Tensor<cplxdb>({size_t(V->nr), size_t(V->nc)}, pv);
-                        }
-                        else
-                        {
-                            auto pv = std::make_shared<std::valarray<double>>(V->c, V->size);
-                            V_libri[I][{J, Ra}] =
-                                RI::Tensor<double>({size_t(V->nr), size_t(V->nc)}, pv);
-                        }
-                    }
+                    append_v_block(I, J, R_V.first, R_V.second);
                 }
             }
         }
@@ -936,13 +972,37 @@ void Exx::build(const LibrpaParallelRouting routing,
     if (use_complex_exx_r)
     {
         global::ofs_myid << "Number of V keys: " << get_num_keys(V_libri_cplx) << endl;
-        exx_libri_cplx.set_Vs(V_libri_cplx, libri_threshold_V);
+        if (skip_coulomb_comm)
+        {
+            // Keep flag_period and flag_filter at their LibRI defaults so
+            // periodic folding and threshold filtering match Exx::set_Vs.
+            exx_libri_cplx.lri.set_tensors_map2(
+                V_libri_cplx, {RI::Label::ab::a0b0},
+                {{"flag_comm", 0.0}, {"threshold_filter", libri_threshold_V}}, "Vs_");
+            exx_libri_cplx.flag_finish.Vs = true;
+        }
+        else
+        {
+            exx_libri_cplx.set_Vs(V_libri_cplx, libri_threshold_V);
+        }
         V_libri_cplx.clear();
     }
     else
     {
         global::ofs_myid << "Number of V keys: " << get_num_keys(V_libri) << endl;
-        exx_libri.set_Vs(V_libri, libri_threshold_V);
+        if (skip_coulomb_comm)
+        {
+            // Keep flag_period and flag_filter at their LibRI defaults so
+            // periodic folding and threshold filtering match Exx::set_Vs.
+            exx_libri.lri.set_tensors_map2(
+                V_libri, {RI::Label::ab::a0b0},
+                {{"flag_comm", 0.0}, {"threshold_filter", libri_threshold_V}}, "Vs_");
+            exx_libri.flag_finish.Vs = true;
+        }
+        else
+        {
+            exx_libri.set_Vs(V_libri, libri_threshold_V);
+        }
         V_libri.clear();
     }
     // exx_libri.set_Vs({}, libri_threshold_V);

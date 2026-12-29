@@ -488,7 +488,7 @@ void test_cut_avoids_unused_continuations()
     // An empty active window must still validate the continuation method and parameters.
     {
         CorrelationPotentialSettings bad;
-        bad.anacon_method = static_cast<LibrpaAnalyContMethod>(99);
+        bad.anacon_method = static_cast<LibrpaAnalyContMethod>(3);
         expect_invalid(0, bad);
     }
     for (const double tol : {0.0, -1.0e-6, std::numeric_limits<double>::quiet_NaN(),
@@ -513,9 +513,9 @@ void test_cut_avoids_unused_continuations()
         expect_invalid(0, bad_weight);
     }
 
-    // Exercise the production window selector and parallel map on grid and band channels.
-    // With exact powers-of-two frequencies {1, 2}, f(i*w) = 1/(i*w) gives a bit-exact
-    // zero denominator at real energy 0 in Thiele Pade, passing validation but failing if fitted.
+    // Exercise the shared selector and mapper with one and two k points.
+    // The (1, 1) samples at i and 2i give a valid Pade fit to 1/z.
+    // Evaluating that fit at the Fermi energy (z = 0) hits the pole.
     HamiltonianCutOptions partial_cut;
     partial_cut.mode = HamiltonianCutMode::ShiftedReferenceDiagonal;
     partial_cut.unoccupied_keep = 0;

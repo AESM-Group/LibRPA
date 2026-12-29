@@ -224,7 +224,6 @@ Matz build_active_correlation_potential(
     }
 
     Matz result(dimension, dimension, MAJOR::ROW);
-    if (active != dimension) result.zero_out();
     for (int row = 0; row < active; ++row)
     {
         const double row_energy = meanfield.get_eigenvals()[spin](kpoint, row) - fermi_energy;
