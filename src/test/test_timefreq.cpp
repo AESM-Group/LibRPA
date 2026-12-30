@@ -416,6 +416,33 @@ void check_time_grid_reuse_and_bounds()
     grid.generate_finite_beta_matsubara(4, beta);
     assert(grid.get_fourier_t2f().size == 8 && grid.get_costrans_t2f().size == 0);
 
+    // Repeated generation with a different time count must replace the Fourier
+    // matrix without leaving a freed buffer behind, and same-shape reuse must
+    // clear the previous coefficients.
+    TFGrids resized(2);
+    resized.generate_finite_beta_matsubara(6, beta);
+    assert(resized.get_n_time_grids() == 6);
+    assert(resized.get_fourier_t2f().nr == 2 && resized.get_fourier_t2f().nc == 6);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 6.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(10, beta);
+    assert(resized.get_fourier_t2f().nr == 2 && resized.get_fourier_t2f().nc == 10);
+    assert(resized.get_fourier_t2f().size == 20);
+    const std::complex<double> expected_factor =
+        (beta / 10.0)
+        * std::exp(std::complex<double>(0.0, 1.0) * resized.get_freq_nodes()[1]
+                   * resized.get_time_nodes()[9]);
+    require_close(resized.get_time_to_frequency_factor(1, 9), expected_factor, 1.0e-14);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 10.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(10, beta);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 10.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(4, beta);
+    assert(resized.get_fourier_t2f().size == 8);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 4.0, 0.0), 1.0e-14);
+
     // 1024 x 4194304 would overflow the int element count of ComplexMatrix.
     rejected = false;
     try

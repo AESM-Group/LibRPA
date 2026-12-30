@@ -21,6 +21,29 @@
 
 namespace librpa_int {
 
+namespace
+{
+//! ComplexMatrix::create and matrix::create delete the old buffer before the
+//! replacement allocation. Construct the replacement first and move-assign it
+//! so a failed allocation leaves the live grid untouched (no dangling pointer
+//! for the destructor to delete a second time).
+template <class MatrixT>
+void reset_transform_matrix(MatrixT &target, const int rows, const int cols)
+{
+    if (rows == 0 || cols == 0)
+    {
+        target = MatrixT();
+        return;
+    }
+    if (target.nr == rows && target.nc == cols)
+    {
+        target.zero_out();
+        return;
+    }
+    target = MatrixT(rows, cols);
+}
+} // namespace
+
 const string TFGrids::GRID_TYPES_NOTES[LIBRPA_TFGRID_COUNT] =
     {
         "Gauss-Legendre grids",
@@ -60,20 +83,20 @@ void TFGrids::set_time(const size_t n_time, const bool finite_beta)
     time_weights.resize(n_time_grids);
     if (finite_beta)
     {
-        costrans_t2f.create(0, 0);
-        sintrans_t2f.create(0, 0);
-        costrans_f2t.create(0, 0);
-        sintrans_f2t.create(0, 0);
-        fourier_t2f.create(as_int(n_grids), as_int(n_time_grids));
+        reset_transform_matrix(costrans_t2f, 0, 0);
+        reset_transform_matrix(sintrans_t2f, 0, 0);
+        reset_transform_matrix(costrans_f2t, 0, 0);
+        reset_transform_matrix(sintrans_f2t, 0, 0);
+        reset_transform_matrix(fourier_t2f, as_int(n_grids), as_int(n_time_grids));
     }
     else
     {
-        fourier_t2f.create(0, 0);
+        reset_transform_matrix(fourier_t2f, 0, 0);
         const int n = as_int(n_grids);
-        costrans_t2f.create(n, n);
-        sintrans_t2f.create(n, n);
-        costrans_f2t.create(n, n);
-        sintrans_f2t.create(n, n);
+        reset_transform_matrix(costrans_t2f, n, n);
+        reset_transform_matrix(sintrans_t2f, n, n);
+        reset_transform_matrix(costrans_f2t, n, n);
+        reset_transform_matrix(sintrans_f2t, n, n);
     }
 }
 
@@ -84,11 +107,11 @@ void TFGrids::clear_time_state()
     time_weights.clear();
     finite_beta_ha_inv = 0.0;
     sparse_finite_beta_rpa_sum = false;
-    costrans_t2f.create(0, 0);
-    sintrans_t2f.create(0, 0);
-    costrans_f2t.create(0, 0);
-    sintrans_f2t.create(0, 0);
-    fourier_t2f.create(0, 0);
+    reset_transform_matrix(costrans_t2f, 0, 0);
+    reset_transform_matrix(sintrans_t2f, 0, 0);
+    reset_transform_matrix(costrans_f2t, 0, 0);
+    reset_transform_matrix(sintrans_f2t, 0, 0);
+    reset_transform_matrix(fourier_t2f, 0, 0);
 }
 
 void TFGrids::show() const
@@ -388,7 +411,9 @@ void TFGrids::set_finite_beta_time_grid(const std::vector<double> &times, double
     finite_beta_ha_inv = beta_ha_inv;
     sparse_finite_beta_rpa_sum = false;
     time_nodes = times_copy;
-    fourier_t2f = transform_copy;
+    // set_time already sized the matrix; copy in place so no allocation can
+    // leave a dangling buffer if it fails.
+    std::copy_n(transform_copy.c, static_cast<std::size_t>(fourier_t2f.size), fourier_t2f.c);
     for (std::size_t j = 0; j < times_copy.size(); ++j)
         time_weights[j] = transform_copy(0, j).real();
     const double two_pi = 2.0 * std::acos(-1.0);
