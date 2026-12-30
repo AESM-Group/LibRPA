@@ -58,7 +58,12 @@ class TFGrids
         //! allocate the pointers of array, e.g. nodes and weights
         void set_freq();
         void set_time();
-        void set_time(size_t n_time);
+        //! Allocate only the transform family used by the requested grid.
+        //! finite_beta selects the rectangular complex Fourier matrix; legacy
+        //! space-time grids use the four square real cosine/sine matrices.
+        void set_time(size_t n_time, bool finite_beta);
+        //! Drop all time-grid state when switching to a frequency-only grid.
+        void clear_time_state();
         //! delete the pointers
         void unset();
     public:

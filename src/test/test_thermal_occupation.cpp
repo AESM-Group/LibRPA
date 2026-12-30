@@ -13,11 +13,11 @@ namespace
 {
 void require_near(const double actual, const double expected, const double tolerance)
 {
-    if (std::abs(actual - expected) > tolerance)
-        throw std::runtime_error("values differ beyond tolerance");
+    // Negate the positive comparison so NaN cannot silently pass.
+    if (!std::isfinite(actual) || !std::isfinite(expected)
+        || !(std::abs(actual - expected) <= tolerance))
+        throw std::runtime_error("values differ beyond tolerance or are nonfinite");
 }
-
-std::string valid_metadata_text();
 
 void test_stable_fermi_dirac_functions()
 {
@@ -29,38 +29,6 @@ void test_stable_fermi_dirac_functions()
     assert(std::isfinite(stable_log1pexp(1000.0)));
     require_near(stable_log1pexp(1000.0), 1000.0, 1.0e-13);
     require_near(stable_log1pexp(-1000.0), 0.0, 1.0e-300);
-}
-
-void test_band_out_occupation_recovery_for_full_and_ibz_grids()
-{
-    constexpr int band_out_kpoint_count = 19;
-    constexpr int full_grid_count = 144;
-    constexpr double max_occupation = 2.0;
-    const double fermi_values[]{0.75, 0.25};
-    const double weights[]{1.0 / full_grid_count, 2.0 / full_grid_count};
-    const double energies[]{0.125 - 0.0025 * std::log(3.0),
-                            0.125 + 0.0025 * std::log(3.0)};
-    std::vector<ThermalOccupationSample> samples;
-    for (int ik = 0; ik != 2; ++ik)
-    {
-        const double stored = max_occupation * fermi_values[ik]
-                              * band_out_kpoint_count * weights[ik];
-        const double occupation = recover_band_out_occupation(
-            stored, weights[ik], band_out_kpoint_count);
-        require_near(occupation, max_occupation * fermi_values[ik], 1.0e-15);
-        samples.push_back({energies[ik], occupation * weights[ik], weights[ik]});
-    }
-
-    std::istringstream input(valid_metadata_text());
-    const auto metadata = parse_thermal_occupation_metadata(input);
-    const double max_error = validate_thermal_occupations(metadata, 0.125, samples, 1.0e-13);
-    assert(max_error < 1.0e-14);
-
-    const double full_grid_weight = 1.0 / full_grid_count;
-    const double full_grid_stored = max_occupation * fermi_values[0];
-    require_near(recover_band_out_occupation(full_grid_stored, full_grid_weight,
-                                              full_grid_count),
-                 full_grid_stored, 1.0e-15);
 }
 
 void test_stable_thermal_green_amplitudes()
@@ -88,58 +56,28 @@ void test_stable_thermal_green_amplitudes()
     assert(rejected);
 }
 
-std::string valid_metadata_text()
+// Host-independent core interface: the driver reader supplies these explicit
+// reference parameters after translating its producer-specific metadata.
+double validate_samples(const std::vector<ThermalOccupationSample> &samples,
+                        const double meanfield_mu, const double tolerance)
 {
-    return "format thermal_occupation_v1\n"
-           "occupation_model fermi_dirac\n"
-           "chemical_potential_ha 1.25000000000000000e-01\n"
-           "kbt_ha 2.50000000000000005e-03\n"
-           "smearing_sigma_ry 5.00000000000000010e-03\n"
-           "occupation_storage band_out_times_nk\n"
-           "max_occupation_per_band 2.00000000000000000e+00\n"
-           "spin_channels 1\n"
-           "kpoints_per_spin 2\n"
-           "bands 1\n";
+    return validate_thermal_occupations(0.0025, 0.125, 2.0, meanfield_mu,
+                                        samples.size(), samples, tolerance);
 }
 
-void test_metadata_parser()
+std::vector<ThermalOccupationSample> reference_samples()
 {
-    std::istringstream input(valid_metadata_text());
-    const auto metadata = parse_thermal_occupation_metadata(input);
-    assert(metadata.occupation_model == "fermi_dirac");
-    assert(metadata.occupation_storage == "band_out_times_nk");
-    require_near(metadata.chemical_potential_ha, 0.125, 0.0);
-    require_near(metadata.kbt_ha, 0.0025, 0.0);
-    require_near(metadata.smearing_sigma_ry, 0.005, 0.0);
-    require_near(metadata.max_occupation_per_band, 2.0, 0.0);
-    assert(metadata.spin_channels == 1);
-    assert(metadata.kpoints_per_spin == 2);
-    assert(metadata.bands == 1);
-
-    bool rejected = false;
-    std::istringstream invalid(valid_metadata_text() + "unexpected value\n");
-    try
-    {
-        (void)parse_thermal_occupation_metadata(invalid);
-    }
-    catch (const std::invalid_argument&)
-    {
-        rejected = true;
-    }
-    assert(rejected);
+    const double log_three = std::log(3.0);
+    return {
+        {0.125 - 0.0025 * log_three, 0.2 * 2.0 * 0.75, 0.2},
+        {0.125 + 0.0025 * log_three, 0.8 * 2.0 * 0.25, 0.8},
+    };
 }
 
 void test_occupation_validation_uses_kpoint_and_spin_normalization()
 {
-    std::istringstream input(valid_metadata_text());
-    const auto metadata = parse_thermal_occupation_metadata(input);
-    const double log_three = std::log(3.0);
-    const std::vector<ThermalOccupationSample> samples{
-        {0.125 - metadata.kbt_ha * log_three, 0.2 * 2.0 * 0.75, 0.2},
-        {0.125 + metadata.kbt_ha * log_three, 0.8 * 2.0 * 0.25, 0.8},
-    };
-    const double max_error =
-        validate_thermal_occupations(metadata, 0.125, samples, 1.0e-13);
+    const auto samples = reference_samples();
+    const double max_error = validate_samples(samples, 0.125, 1.0e-13);
     assert(max_error < 1.0e-14);
 
     auto inconsistent = samples;
@@ -147,7 +85,19 @@ void test_occupation_validation_uses_kpoint_and_spin_normalization()
     bool rejected = false;
     try
     {
-        (void)validate_thermal_occupations(metadata, 0.125, inconsistent, 1.0e-6);
+        (void)validate_samples(inconsistent, 0.125, 1.0e-6);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    rejected = false;
+    try
+    {
+        (void)validate_thermal_occupations(0.0025, 0.125, 2.0, 0.125,
+                                           samples.size() + 1, samples, 1.0e-13);
     }
     catch (const std::invalid_argument&)
     {
@@ -158,21 +108,14 @@ void test_occupation_validation_uses_kpoint_and_spin_normalization()
 
 void test_occupation_validation_accepts_band_header_roundoff()
 {
-    std::istringstream input(valid_metadata_text());
-    const auto metadata = parse_thermal_occupation_metadata(input);
-    const double log_three = std::log(3.0);
-    const std::vector<ThermalOccupationSample> samples{
-        {0.125 - metadata.kbt_ha * log_three, 0.2 * 2.0 * 0.75, 0.2},
-        {0.125 + metadata.kbt_ha * log_three, 0.8 * 2.0 * 0.25, 0.8},
-    };
-    const double maximum_error =
-        validate_thermal_occupations(metadata, 0.125 + 7.3e-14, samples, 1.0e-13);
+    const auto samples = reference_samples();
+    const double maximum_error = validate_samples(samples, 0.125 + 7.3e-14, 1.0e-13);
     assert(maximum_error < 1.0e-14);
 
     bool rejected = false;
     try
     {
-        (void)validate_thermal_occupations(metadata, 0.125 + 2.0e-12, samples, 1.0e-13);
+        (void)validate_samples(samples, 0.125 + 2.0e-12, 1.0e-13);
     }
     catch (const std::invalid_argument&)
     {
@@ -228,9 +171,7 @@ void test_invalid_temperature_is_rejected()
 int main()
 {
     test_stable_fermi_dirac_functions();
-    test_band_out_occupation_recovery_for_full_and_ibz_grids();
     test_stable_thermal_green_amplitudes();
-    test_metadata_parser();
     test_occupation_validation_uses_kpoint_and_spin_normalization();
     test_occupation_validation_accepts_band_header_roundoff();
     test_normalized_fermi_dirac_band_weight();

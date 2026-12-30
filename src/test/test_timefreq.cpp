@@ -28,8 +28,18 @@ namespace
 {
 void require_near(const double actual, const double expected, const double tolerance)
 {
-    if (std::abs(actual - expected) > tolerance)
-        throw std::runtime_error("values differ beyond tolerance");
+    // Negating the positive comparison also rejects NaN, which would otherwise
+    // make abs(actual - expected) > tolerance false and silently pass.
+    if (!std::isfinite(actual) || !std::isfinite(expected) ||
+        !(std::abs(actual - expected) <= tolerance))
+        throw std::runtime_error("values differ beyond tolerance or are nonfinite");
+}
+
+void require_near_complex(const std::complex<double> actual,
+                          const std::complex<double> expected, const double tolerance)
+{
+    require_near(actual.real(), expected.real(), tolerance);
+    require_near(actual.imag(), expected.imag(), tolerance);
 }
 }
 
@@ -284,6 +294,142 @@ void check_finite_beta_matsubara_grid()
     assert(rejected);
 }
 
+void check_finite_beta_external_grid_contract()
+{
+    constexpr double beta = 8.0;
+    constexpr double tol = 1.0e-12;
+    constexpr int nfreq = 3;
+    constexpr int ntau = 4;
+    const std::vector<double> times{(0.5) * beta / ntau, (1.5) * beta / ntau,
+                                    (2.5) * beta / ntau, (3.5) * beta / ntau};
+    ComplexMatrix transform(nfreq, ntau);
+    for (int row = 0; row != nfreq; ++row)
+        for (int col = 0; col != ntau; ++col)
+            transform(row, col) = (beta / ntau)
+                * std::exp(std::complex<double>(0.0, TWO_PI * row * (col + 0.5) / ntau));
+
+    // External rectangular time grid: exact factors, constant mode and the
+    // consecutive-mode contract of the next reader step.
+    TFGrids external(nfreq);
+    external.set_finite_beta_time_grid(times, beta, transform);
+    assert(external.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(external.get_n_time_grids() == ntau);
+    assert(external.get_fourier_t2f().nr == nfreq && external.get_fourier_t2f().nc == ntau);
+    assert(external.get_costrans_t2f().size == 0 && external.get_sintrans_t2f().size == 0);
+    const auto &stored = external.get_fourier_t2f();
+    for (int row = 0; row != nfreq; ++row)
+    {
+        std::complex<double> constant_mode = 0.0;
+        require_near(external.get_freq_nodes()[row], TWO_PI * row / beta, tol);
+        require_near(external.get_freq_weights()[row], (row == 0 ? 0.5 : 1.0) * TWO_PI / beta, tol);
+        require_near(external.find_correlation_frequency_weight(external.get_freq_nodes()[row]),
+                     (row == 0 ? 0.5 : 1.0) / beta, tol);
+        for (int col = 0; col != ntau; ++col)
+        {
+            require_near_complex(stored(row, col), transform(row, col), tol);
+            require_near_complex(external.get_time_to_frequency_factor(row, col),
+                                 transform(row, col), tol);
+            require_near(external.get_time_weights()[col], transform(0, col).real(), tol);
+            constant_mode += stored(row, col);
+        }
+        require_near_complex(constant_mode, std::complex<double>(row == 0 ? beta : 0.0, 0.0), tol);
+    }
+
+    // External sparse RPA grid: nonconsecutive labels and independently
+    // specified complete weights, with no additional tail correction.
+    const std::vector<int> indices{0, 2, 5};
+    const std::vector<double> weights{1.0 / (2.0 * beta), 0.3, 0.7};
+    TFGrids sparse(nfreq);
+    sparse.set_finite_beta_rpa_grid(times, beta, indices, weights, transform);
+    assert(sparse.has_sparse_finite_beta_rpa_sum());
+    for (int row = 0; row != nfreq; ++row)
+    {
+        require_near(sparse.get_freq_nodes()[row], TWO_PI * indices[row] / beta, tol);
+        require_near(sparse.get_freq_weights()[row], TWO_PI * weights[row], tol);
+        require_near(sparse.find_correlation_frequency_weight(sparse.get_freq_nodes()[row]),
+                     weights[row], tol);
+    }
+    bool rejected = false;
+    try
+    {
+        sparse.finite_beta_power4_tail_weight(1);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    auto bad_weights = weights;
+    bad_weights.front() = 0.2;
+    rejected = false;
+    try
+    {
+        TFGrids bad(nfreq);
+        bad.set_finite_beta_rpa_grid(times, beta, indices, bad_weights, transform);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+    rejected = false;
+    try
+    {
+        TFGrids bad(nfreq);
+        bad.set_finite_beta_rpa_grid(times, beta, std::vector<int>{0, 5, 2}, weights, transform);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+void check_time_grid_reuse_and_bounds()
+{
+    constexpr double beta = 8.0;
+    // Only one transform family is live at a time.
+    TFGrids grid(2);
+    grid.generate_finite_beta_matsubara(4, beta);
+    assert(grid.has_time_grids());
+    assert(grid.get_fourier_t2f().size == 8 && grid.get_costrans_t2f().size == 0);
+
+    // Independently callable generators must drop inactive time-grid state.
+    grid.generate_GaussLegendre();
+    assert(!grid.has_time_grids());
+    assert(grid.get_fourier_t2f().size == 0);
+    bool rejected = false;
+    try
+    {
+        grid.get_time_to_frequency_factor(1, 3);
+    }
+    catch (const std::exception &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    // Switching back allocates the legacy family and drops the complex one.
+    grid.generate_evenspaced_tf(1.0, 1.0, 1.0, 1.0);
+    assert(grid.get_costrans_t2f().size > 0 && grid.get_fourier_t2f().size == 0);
+    grid.generate_finite_beta_matsubara(4, beta);
+    assert(grid.get_fourier_t2f().size == 8 && grid.get_costrans_t2f().size == 0);
+
+    // 1024 x 4194304 would overflow the int element count of ComplexMatrix.
+    rejected = false;
+    try
+    {
+        TFGrids large(1024);
+        large.generate_finite_beta_matsubara(4194304, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
 double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,
                                  const bool add_power4_tail)
 {
@@ -452,6 +598,8 @@ int main (int argc, char **argv)
     check_minimax_rejection();
     check_minimax_narrow_transition_interval();
     check_finite_beta_matsubara_grid();
+    check_finite_beta_external_grid_contract();
+    check_time_grid_reuse_and_bounds();
     check_finite_beta_rpa_sum_and_tail();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();

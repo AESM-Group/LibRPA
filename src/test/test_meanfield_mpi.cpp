@@ -194,9 +194,9 @@ static void test_thermal_gf_cplx_Rs_kpara()
             for (int ib = 0; ib != 2; ++ib)
             {
                 const auto value = gf_Rs.at(tau).at(R)(ib, ib);
-                if (std::abs(value - signed_expected) > expected * 1.0e-12)
-                    throw std::runtime_error(
-                        "k-parallel finite-temperature Green function is unstable");
+                require_close(value, std::complex<double>{signed_expected, 0.0},
+                              expected * 1.0e-12,
+                              "k-parallel finite-temperature Green function is unstable");
             }
         }
     }

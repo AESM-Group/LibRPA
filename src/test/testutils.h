@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <complex>
 #include <iostream>
 #include <stdexcept>
@@ -42,6 +43,30 @@ template <typename T>
 inline bool fequal(const T &a, const T &b, const T &thres = 1e-14)
 {
     return std::abs(a - b) < std::abs(thres);
+}
+
+//! Shared comparison for stability checks. std::abs(NaN - x) > tolerance is
+//! false, so the positive <= comparison must be used and nonfinite values must
+//! be rejected explicitly. A zero tolerance keeps exact equality semantics.
+template <typename T>
+inline bool close_enough(const T &actual, const T &expected, const double tolerance)
+{
+    return std::isfinite(actual) && std::isfinite(expected)
+           && std::abs(actual - expected) <= tolerance;
+}
+
+inline bool close_enough(const std::complex<double> &actual,
+                         const std::complex<double> &expected, const double tolerance)
+{
+    return close_enough(actual.real(), expected.real(), tolerance)
+           && close_enough(actual.imag(), expected.imag(), tolerance);
+}
+
+template <typename T>
+void require_close(const T &actual, const T &expected, const double tolerance,
+                   const std::string &message = "values differ beyond tolerance or are nonfinite")
+{
+    if (!close_enough(actual, expected, tolerance)) throw std::runtime_error(message);
 }
 
 template <typename T>

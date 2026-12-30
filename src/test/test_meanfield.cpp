@@ -83,15 +83,16 @@ void test_finite_temperature_green_function_uses_stable_combined_factors()
     // so a positive-time hole amplitude is negative and a negative-time particle
     // amplitude is positive. The magnitudes are still exp(-500).
     const auto gf_positive = occupied.get_gf_cplx_imagtime(0, 0, 0, 0, 0.5 * beta);
-    if (std::abs(gf_positive(0, 0) + expected) > expected * 1.0e-12)
-        throw std::runtime_error("finite-temperature positive-time Green function is unstable");
+    require_close(gf_positive(0, 0), std::complex<double>{-expected, 0.0},
+                  expected * 1.0e-12,
+                  "finite-temperature positive-time Green function is unstable");
     const std::vector<Vector3_Order<double>> kfrac_list{{0.0, 0.0, 0.0}};
     const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}};
     const auto gf_positive_R = occupied.get_gf_cplx_imagtimes_Rs(
         0, 0, 0, kfrac_list, {0.5 * beta}, Rs);
-    if (std::abs(gf_positive_R.at(0.5 * beta).at(Rs.front())(0, 0) + expected)
-        > expected * 1.0e-12)
-        throw std::runtime_error("finite-temperature real-space Green function is unstable");
+    require_close(gf_positive_R.at(0.5 * beta).at(Rs.front())(0, 0),
+                  std::complex<double>{-expected, 0.0}, expected * 1.0e-12,
+                  "finite-temperature real-space Green function is unstable");
 
     MeanField empty(1, 1, 1, 1);
     empty.get_efermi() = 0.0;
@@ -103,13 +104,61 @@ void test_finite_temperature_green_function_uses_stable_combined_factors()
         make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
 
     const auto gf_negative = empty.get_gf_cplx_imagtime(0, 0, 0, 0, -0.5 * beta);
-    if (std::abs(gf_negative(0, 0) - expected) > expected * 1.0e-12)
-        throw std::runtime_error("finite-temperature negative-time Green function is unstable");
+    require_close(gf_negative(0, 0), std::complex<double>{expected, 0.0},
+                  expected * 1.0e-12,
+                  "finite-temperature negative-time Green function is unstable");
     const auto gf_negative_R = empty.get_gf_cplx_imagtimes_Rs(
         0, 0, 0, kfrac_list, {-0.5 * beta}, Rs);
-    if (std::abs(gf_negative_R.at(-0.5 * beta).at(Rs.front())(0, 0) - expected)
-        > expected * 1.0e-12)
-        throw std::runtime_error("finite-temperature negative real-space Green function is unstable");
+    require_close(gf_negative_R.at(-0.5 * beta).at(Rs.front())(0, 0),
+                  std::complex<double>{expected, 0.0}, expected * 1.0e-12,
+                  "finite-temperature negative real-space Green function is unstable");
+}
+
+void test_finite_temperature_band_factor_on_three_point_mesh()
+{
+    using namespace librpa_int;
+
+    // Independent closed form: a flat state at xi = kBT log(3) has f = 1/4,
+    // 1-f = 3/4. At |tau| = beta/4 the time-ordered convention gives
+    // G(0,+t) = -(3/4)*3^(-1/4) and G(0,-t) = (1/4)*3^(1/4).
+    constexpr double kbt = 0.08;
+    const double t = 0.25 / kbt;
+    const double xi = kbt * std::log(3.0);
+    const double positive = -0.75 * std::pow(3.0, -0.25);
+    const double negative = 0.25 * std::pow(3.0, 0.25);
+    const std::vector<Vector3_Order<double>> kfrac{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}, {2.0 / 3.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
+
+    MeanField mf(1, 3, 1, 1);
+    mf.get_efermi() = 0.0;
+    for (int ik = 0; ik != 3; ++ik)
+    {
+        mf.get_eigenvals()[0](ik, 0) = xi;
+        mf.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        mf.get_eigenvectors()[0][0][ik].create(1, 1);
+        mf.get_eigenvectors()[0][0][ik](0, 0) = {1.0, 0.0};
+    }
+    mf.set_fermi_dirac_reference(make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+
+    // The single-k builder carries the 1/nk normalization.
+    require_close(mf.get_gf_cplx_imagtime(0, 0, 0, 0, t)(0, 0),
+                  std::complex<double>{positive / 3.0, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (direct, +tau)");
+    require_close(mf.get_gf_cplx_imagtime(0, 0, 0, 0, -t)(0, 0),
+                  std::complex<double>{negative / 3.0, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (direct, -tau)");
+
+    // The real-space builder must sum the three equally weighted stars to the
+    // same closed form at R=0 and cancel at the first nonzero translation.
+    const auto gf_R = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac, {t, -t}, Rs);
+    require_close(gf_R.at(t).at(Rs[0])(0, 0), std::complex<double>{positive, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (real space, +tau)");
+    require_close(gf_R.at(-t).at(Rs[0])(0, 0), std::complex<double>{negative, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (real space, -tau)");
+    for (const double tau : {t, -t})
+        require_close(gf_R.at(tau).at(Rs[1])(0, 0), std::complex<double>{0.0, 0.0},
+                      1.0e-12, "flat three-point state did not cancel at the first nonzero R");
 }
 
 void test_tetrahedron_fourier_weights_are_normalized()
@@ -595,12 +644,9 @@ void test_symmetry_context_ibz_thermal_green_reconstruction_matches_full_k()
     {
         for (const auto &R : Rs)
         {
-            if (!fequal(direct.at(tau).at(R)(0, 0),
-                        restored.at(tau).at(R)(0, 0), {1e-12, 0.0}))
-            {
-                throw std::runtime_error(
-                    "IBZ thermal k-star Green function differs from direct full-k");
-            }
+            require_close(direct.at(tau).at(R)(0, 0),
+                          restored.at(tau).at(R)(0, 0), 1e-12,
+                          "IBZ thermal k-star Green function differs from direct full-k");
         }
     }
 }
@@ -1734,6 +1780,7 @@ int main(int argc, char *argv[])
     test_mean_field_phase_cancellation();
     test_gf_band_mask();
     test_finite_temperature_green_function_uses_stable_combined_factors();
+    test_finite_temperature_band_factor_on_three_point_mesh();
     test_tetrahedron_fourier_weights_are_normalized();
     test_tetrahedron_unfolded_coefficients_reconstruct_source();
     test_tetrahedron_unfolded_grid_tiles_bvk_cell();

@@ -44,19 +44,51 @@ void TFGrids::set_freq()
 
 void TFGrids::set_time()
 {
-    set_time(n_grids);
+    set_time(n_grids, false);
 }
 
-void TFGrids::set_time(const size_t n_time)
+void TFGrids::set_time(const size_t n_time, const bool finite_beta)
 {
+    // matrix/ComplexMatrix use int dimensions and multiply them as int in
+    // ComplexMatrix::create. Reject overflowing shapes before any allocation.
+    const size_t int_limit = static_cast<size_t>(std::numeric_limits<int>::max());
+    if (n_time == 0 || n_time > int_limit || (!finite_beta && n_grids > int_limit) ||
+        (finite_beta && n_grids > int_limit / n_time))
+        throw LIBRPA_RUNTIME_ERROR("time-frequency transform matrix exceeds the int size limit");
     n_time_grids = n_time;
     time_nodes.resize(n_time_grids);
     time_weights.resize(n_time_grids);
-    costrans_t2f.create(n_grids, n_grids);
-    sintrans_t2f.create(n_grids, n_grids);
-    costrans_f2t.create(n_grids, n_grids);
-    sintrans_f2t.create(n_grids, n_grids);
-    fourier_t2f.create(n_grids, n_time_grids);
+    if (finite_beta)
+    {
+        costrans_t2f.create(0, 0);
+        sintrans_t2f.create(0, 0);
+        costrans_f2t.create(0, 0);
+        sintrans_f2t.create(0, 0);
+        fourier_t2f.create(as_int(n_grids), as_int(n_time_grids));
+    }
+    else
+    {
+        fourier_t2f.create(0, 0);
+        const int n = as_int(n_grids);
+        costrans_t2f.create(n, n);
+        sintrans_t2f.create(n, n);
+        costrans_f2t.create(n, n);
+        sintrans_f2t.create(n, n);
+    }
+}
+
+void TFGrids::clear_time_state()
+{
+    n_time_grids = 0;
+    time_nodes.clear();
+    time_weights.clear();
+    finite_beta_ha_inv = 0.0;
+    sparse_finite_beta_rpa_sum = false;
+    costrans_t2f.create(0, 0);
+    sintrans_t2f.create(0, 0);
+    costrans_f2t.create(0, 0);
+    sintrans_f2t.create(0, 0);
+    fourier_t2f.create(0, 0);
 }
 
 void TFGrids::show() const
@@ -79,18 +111,30 @@ void TFGrids::show() const
         for (size_t i = 0; i != n_time_grids; i++)
             lib_printf("%2d %23.16f %23.16f\n", i, time_nodes[i], time_weights[i]);
         cout << "t->f transform: " << endl;
-        if (costrans_t2f.size)
+        if (grid_type == LIBRPA_TFGRID_FD_MATSUBARA)
         {
-            print_matrix("Cosine transform matrix (row: freq, col: time)", costrans_t2f);
+            cout << "Complex Fourier transform matrix (row: freq, col: time): "
+                 << fourier_t2f.nr << " x " << fourier_t2f.nc << endl;
+            for (int row = 0; row < fourier_t2f.nr; ++row)
+                for (int col = 0; col < fourier_t2f.nc; ++col)
+                    lib_printf("%4d %4d %23.16f %23.16f\n", row, col,
+                               fourier_t2f(row, col).real(), fourier_t2f(row, col).imag());
         }
-        if (sintrans_t2f.size)
+        else
         {
-            print_matrix("Sine transform matrix (row: freq, col: time)", sintrans_t2f);
-        }
-        cout << "f->t transform: " << endl;
-        if (costrans_f2t.size)
-        {
-            print_matrix("Cosine transform matrix (row: time, col: freq)", costrans_f2t);
+            if (costrans_t2f.size)
+            {
+                print_matrix("Cosine transform matrix (row: freq, col: time)", costrans_t2f);
+            }
+            if (sintrans_t2f.size)
+            {
+                print_matrix("Sine transform matrix (row: freq, col: time)", sintrans_t2f);
+            }
+            cout << "f->t transform: " << endl;
+            if (costrans_f2t.size)
+            {
+                print_matrix("Cosine transform matrix (row: time, col: freq)", costrans_f2t);
+            }
         }
     }
     lib_printf("\n");
@@ -129,10 +173,22 @@ void TFGrids::reset(const unsigned &N)
 std::complex<double> TFGrids::get_time_to_frequency_factor(
     const size_t ifreq, const size_t itime) const
 {
+    const bool finite_beta = grid_type == LIBRPA_TFGRID_FD_MATSUBARA;
+    // Generation methods are independently callable: after a switch to a
+    // frequency-only grid no time transform is available.
+    if (!finite_beta && grid_type != LIBRPA_TFGRID_MINIMAX &&
+        grid_type != LIBRPA_TFGRID_EVEN_SPACED_TF)
+        throw LIBRPA_RUNTIME_ERROR("time-to-frequency transform unavailable for this grid type");
     if (ifreq >= n_grids || itime >= n_time_grids)
         throw std::out_of_range("time-to-frequency transform index out of range");
-    if (grid_type == LIBRPA_TFGRID_FD_MATSUBARA)
+    if (finite_beta)
+    {
+        if (fourier_t2f.nr != as_int(n_grids) || fourier_t2f.nc != as_int(n_time_grids))
+            throw LIBRPA_RUNTIME_ERROR("finite-beta Fourier matrix has inactive dimensions");
         return fourier_t2f(static_cast<int>(ifreq), static_cast<int>(itime));
+    }
+    if (costrans_t2f.nr != as_int(n_grids) || costrans_t2f.nc != as_int(n_time_grids))
+        throw LIBRPA_RUNTIME_ERROR("cosine time-to-frequency matrix has inactive dimensions");
     return costrans_t2f(static_cast<int>(ifreq), static_cast<int>(itime));
 }
 
@@ -211,6 +267,7 @@ void TFGrids::generate_static_export(const TFGrids &source)
 
 void TFGrids::generate_evenspaced(double emin, double interval)
 {
+    clear_time_state();
     if ( emin <= 0 )
         throw LIBRPA_RUNTIME_ERROR("emin must be positive");
     if ( interval < 0 )
@@ -258,10 +315,15 @@ void TFGrids::generate_finite_beta_matsubara(const size_t n_time,
             "finite-beta grid requests Matsubara modes above the midpoint-grid Nyquist limit");
     if (!std::isfinite(beta_ha_inv) || beta_ha_inv <= 0.0)
         throw LIBRPA_RUNTIME_ERROR("finite-beta grid requires positive finite beta");
+    // ComplexMatrix::create multiplies its int dimensions as int. Reject an
+    // overflowing element count before changing any grid state.
+    const size_t int_limit = static_cast<size_t>(std::numeric_limits<int>::max());
+    if (n_time > int_limit || n_grids > int_limit / n_time)
+        throw LIBRPA_RUNTIME_ERROR("finite-beta Fourier matrix exceeds the int size limit");
 
     finite_beta_ha_inv = beta_ha_inv;
     sparse_finite_beta_rpa_sum = false;
-    set_time(n_time);
+    set_time(n_time, true);
     const double time_weight = beta_ha_inv / n_time_grids;
     for (size_t itime = 0; itime != n_time_grids; ++itime)
     {
@@ -322,7 +384,7 @@ void TFGrids::set_finite_beta_time_grid(const std::vector<double> &times, double
     // Validate and copy before changing state, including when the input aliases this grid.
     const auto times_copy = times;
     const ComplexMatrix transform_copy = transform;
-    set_time(times_copy.size());
+    set_time(times_copy.size(), true);
     finite_beta_ha_inv = beta_ha_inv;
     sparse_finite_beta_rpa_sum = false;
     time_nodes = times_copy;
@@ -434,6 +496,7 @@ double TFGrids::generate_minimax(double emin, double emax, double regulation)
 
 void TFGrids::generate_GaussChebyshevI()
 {
+    clear_time_state();
     grid_type = LIBRPA_TFGRID_GAUSS_CHEBYSHEV_I;
     std::vector<double> nodes(n_grids), weights(n_grids);
     GaussChebyshevI_unit(n_grids, nodes.data(), weights.data());
@@ -448,6 +511,7 @@ void TFGrids::generate_GaussChebyshevI()
 
 void TFGrids::generate_GaussChebyshevII()
 {
+    clear_time_state();
     grid_type = LIBRPA_TFGRID_GAUSS_CHEBYSHEV_II;
     std::vector<double> nodes(n_grids), weights(n_grids);
     GaussChebyshevII_unit(n_grids, nodes.data(), weights.data());
@@ -462,6 +526,7 @@ void TFGrids::generate_GaussChebyshevII()
 
 void TFGrids::generate_GaussLegendre()
 {
+    clear_time_state();
     grid_type = LIBRPA_TFGRID_GAUSS_LEGENDRE;
     std::vector<double> nodes(n_grids), weights(n_grids);
     GaussLegendre_unit(n_grids, nodes.data(), weights.data());
@@ -476,6 +541,7 @@ void TFGrids::generate_GaussLegendre()
 
 void TFGrids::generate_SplitGaussLegendre(double emax)
 {
+    clear_time_state();
     if (n_grids < 2)
         throw LIBRPA_RUNTIME_ERROR("grid size must be at least 2 for split-GL grids");
     if (n_grids % 2 != 0)
