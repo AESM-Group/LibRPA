@@ -21,29 +21,6 @@
 
 namespace librpa_int {
 
-namespace
-{
-//! ComplexMatrix::create and matrix::create delete the old buffer before the
-//! replacement allocation. Construct the replacement first and move-assign it
-//! so a failed allocation leaves the live grid untouched (no dangling pointer
-//! for the destructor to delete a second time).
-template <class MatrixT>
-void reset_transform_matrix(MatrixT &target, const int rows, const int cols)
-{
-    if (rows == 0 || cols == 0)
-    {
-        target = MatrixT();
-        return;
-    }
-    if (target.nr == rows && target.nc == cols)
-    {
-        target.zero_out();
-        return;
-    }
-    target = MatrixT(rows, cols);
-}
-} // namespace
-
 const string TFGrids::GRID_TYPES_NOTES[LIBRPA_TFGRID_COUNT] =
     {
         "Gauss-Legendre grids",
@@ -72,32 +49,43 @@ void TFGrids::set_time()
 
 void TFGrids::set_time(const size_t n_time, const bool finite_beta)
 {
-    // matrix/ComplexMatrix use int dimensions and multiply them as int in
-    // ComplexMatrix::create. Reject overflowing shapes before any allocation.
+    // Both matrix constructors multiply their dimensions as signed int
+    // (matrix.cpp:41-42, complexmatrix.cpp). Reject any shape whose element
+    // count could overflow before allocating, for legacy and finite-beta grids.
     const size_t int_limit = static_cast<size_t>(std::numeric_limits<int>::max());
-    if (n_time == 0 || n_time > int_limit || (!finite_beta && n_grids > int_limit) ||
-        (finite_beta && n_grids > int_limit / n_time))
+    if (n_time == 0 || n_time > int_limit || n_grids > int_limit / n_time)
         throw LIBRPA_RUNTIME_ERROR("time-frequency transform matrix exceeds the int size limit");
-    n_time_grids = n_time;
-    time_nodes.resize(n_time_grids);
-    time_weights.resize(n_time_grids);
+
+    // Strong exception guarantee: prepare every replacement object before
+    // touching the live grid. The commit phase only performs pointer/metadata
+    // moves and scalar assignments, which neither allocate nor throw, so a
+    // failed allocation leaves the previous grid fully consistent and safe to
+    // inspect through has_time_grids()/show().
+    std::vector<double> new_time_nodes(n_time, 0.0);
+    std::vector<double> new_time_weights(n_time, 0.0);
+    ComplexMatrix new_fourier;
+    matrix new_cos_t2f, new_sin_t2f, new_cos_f2t, new_sin_f2t;
     if (finite_beta)
     {
-        reset_transform_matrix(costrans_t2f, 0, 0);
-        reset_transform_matrix(sintrans_t2f, 0, 0);
-        reset_transform_matrix(costrans_f2t, 0, 0);
-        reset_transform_matrix(sintrans_f2t, 0, 0);
-        reset_transform_matrix(fourier_t2f, as_int(n_grids), as_int(n_time_grids));
+        new_fourier = ComplexMatrix(as_int(n_grids), as_int(n_time));
     }
     else
     {
-        reset_transform_matrix(fourier_t2f, 0, 0);
         const int n = as_int(n_grids);
-        reset_transform_matrix(costrans_t2f, n, n);
-        reset_transform_matrix(sintrans_t2f, n, n);
-        reset_transform_matrix(costrans_f2t, n, n);
-        reset_transform_matrix(sintrans_f2t, n, n);
+        new_cos_t2f = matrix(n, n);
+        new_sin_t2f = matrix(n, n);
+        new_cos_f2t = matrix(n, n);
+        new_sin_f2t = matrix(n, n);
     }
+
+    n_time_grids = n_time;
+    time_nodes = std::move(new_time_nodes);
+    time_weights = std::move(new_time_weights);
+    fourier_t2f = std::move(new_fourier);
+    costrans_t2f = std::move(new_cos_t2f);
+    sintrans_t2f = std::move(new_sin_t2f);
+    costrans_f2t = std::move(new_cos_f2t);
+    sintrans_f2t = std::move(new_sin_f2t);
 }
 
 void TFGrids::clear_time_state()
@@ -107,11 +95,11 @@ void TFGrids::clear_time_state()
     time_weights.clear();
     finite_beta_ha_inv = 0.0;
     sparse_finite_beta_rpa_sum = false;
-    reset_transform_matrix(costrans_t2f, 0, 0);
-    reset_transform_matrix(sintrans_t2f, 0, 0);
-    reset_transform_matrix(costrans_f2t, 0, 0);
-    reset_transform_matrix(sintrans_f2t, 0, 0);
-    reset_transform_matrix(fourier_t2f, 0, 0);
+    costrans_t2f = matrix();
+    sintrans_t2f = matrix();
+    costrans_f2t = matrix();
+    sintrans_f2t = matrix();
+    fourier_t2f = ComplexMatrix();
 }
 
 void TFGrids::show() const
@@ -344,9 +332,12 @@ void TFGrids::generate_finite_beta_matsubara(const size_t n_time,
     if (n_time > int_limit || n_grids > int_limit / n_time)
         throw LIBRPA_RUNTIME_ERROR("finite-beta Fourier matrix exceeds the int size limit");
 
+    // set_time is the only allocating step; commit thermal metadata after it
+    // so a failed allocation leaves beta, the transform and the time vectors
+    // consistent with each other.
+    set_time(n_time, true);
     finite_beta_ha_inv = beta_ha_inv;
     sparse_finite_beta_rpa_sum = false;
-    set_time(n_time, true);
     const double time_weight = beta_ha_inv / n_time_grids;
     for (size_t itime = 0; itime != n_time_grids; ++itime)
     {

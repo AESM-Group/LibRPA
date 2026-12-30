@@ -1,7 +1,9 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -42,6 +44,50 @@ void require_near_complex(const std::complex<double> actual,
     require_near(actual.imag(), expected.imag(), tolerance);
 }
 }
+
+// Test-only allocation hook: inject a single controlled bad_alloc on the next
+// global allocation, without depending on host overcommit behaviour or
+// actually requesting gigabytes.
+namespace
+{
+bool fail_next_allocation = false;
+
+class FailNextAllocation
+{
+public:
+    FailNextAllocation() { fail_next_allocation = true; }
+    ~FailNextAllocation() { fail_next_allocation = false; }
+};
+}
+
+void* operator new(std::size_t size)
+{
+    if (fail_next_allocation)
+    {
+        fail_next_allocation = false;
+        throw std::bad_alloc();
+    }
+    if (size == 0) size = 1;
+    if (void* p = std::malloc(size)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(size); }
+    catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new[](size); }
+    catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 void check_initialize()
 {
@@ -455,6 +501,53 @@ void check_time_grid_reuse_and_bounds()
         rejected = true;
     }
     assert(rejected);
+
+    // 46341^2 exceeds INT_MAX: the legacy square matrices must be rejected
+    // before matrix::matrix evaluates the signed int product.
+    rejected = false;
+    try
+    {
+        TFGrids legacy(46341);
+        legacy.generate_evenspaced_tf(1.0, 1.0, 1.0, 1.0);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+void check_time_grid_allocation_failure_keeps_state()
+{
+    TFGrids grid(2);
+    grid.generate_finite_beta_matsubara(4, 8.0);
+    const auto nodes = grid.get_time_nodes();
+    const auto weights = grid.get_time_weights();
+    const std::complex<double> factor = grid.get_time_to_frequency_factor(1, 3);
+
+    // Both shapes satisfy the size and Nyquist checks, so the failure happens
+    // while preparing the replacement time vectors / transform storage.
+    bool failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            grid.generate_finite_beta_matsubara(67108864, 16.0);
+        }
+        catch (const std::bad_alloc &)
+        {
+            failed = true;
+        }
+    }
+    assert(failed);
+    assert(grid.has_time_grids());
+    assert(grid.get_n_time_grids() == 4);
+    assert(grid.get_time_nodes() == nodes);
+    assert(grid.get_time_weights() == weights);
+    require_close(grid.get_finite_beta_ha_inv(), 8.0, 0.0);
+    assert(grid.get_fourier_t2f().nr == 2 && grid.get_fourier_t2f().nc == 4);
+    require_close(grid.get_time_to_frequency_factor(1, 3), factor, 0.0);
+    grid.show(); // must not read past time_nodes after the failed regeneration
 }
 
 double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,
@@ -627,6 +720,7 @@ int main (int argc, char **argv)
     check_finite_beta_matsubara_grid();
     check_finite_beta_external_grid_contract();
     check_time_grid_reuse_and_bounds();
+    check_time_grid_allocation_failure_keeps_state();
     check_finite_beta_rpa_sum_and_tail();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();

@@ -1,12 +1,17 @@
 #include "../core/meanfield.h"
+#include "../core/meanfield_tiling.h"
 #include "../core/symmetry_context.h"
 #include <cassert>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <complex>
+#include <cstddef>
 #include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "testutils.h"
 
@@ -1773,6 +1778,43 @@ void test_spinor_kstar_dmat_restore_unitary_matches_scalar_with_gauge()
             "spinor unitary dmat restore: off-diagonal block unexpectedly zero");
 }
 
+void test_batched_transform_builds_do_not_scale_with_output_tiles()
+{
+    using namespace librpa_int;
+
+    constexpr std::size_t elem = 4;
+    constexpr std::size_t n_k = 2048;
+    // The phase budget gives r_chunk = 1024 here, so 2500 cells need three
+    // bounded cell tiles while 1024 cells need only one. The source blocks must
+    // still be built exactly once per member in both cases.
+    for (const std::size_t n_r : {std::size_t(1024), std::size_t(2500)})
+    {
+        std::vector<std::complex<double>> result(n_r * elem, {0.0, 0.0});
+        std::atomic<std::size_t> builds{0};
+        batched_k_to_r_zgemm(
+            n_r, n_k, elem, std::complex<double>{1.0, 0.0},
+            [&](const std::size_t k, std::complex<double>* dst)
+            {
+                builds.fetch_add(1);
+                for (std::size_t e = 0; e < elem; ++e)
+                    dst[e] = std::complex<double>(static_cast<double>(k + 1), 0.0);
+            },
+            [](const std::size_t, const std::size_t)
+            { return std::complex<double>(1.0, 0.0); },
+            [&](const std::size_t r0, const std::size_t rc,
+                const std::complex<double>* tile)
+            {
+                for (std::size_t j = 0; j < rc; ++j)
+                    for (std::size_t e = 0; e < elem; ++e)
+                        result[(r0 + j) * elem + e] += tile[j * elem + e];
+            });
+        assert(builds.load() == n_k);
+        const double expected = static_cast<double>(n_k) * (n_k + 1) / 2.0;
+        for (const auto& value : result)
+            require_close(value, std::complex<double>(expected, 0.0), 1.0e-6);
+    }
+}
+
 int main(int argc, char *argv[])
 {
     test_BCC_He_gamma_minimal_basis_aims();
@@ -1803,5 +1845,6 @@ int main(int argc, char *argv[])
     test_spinor_kstar_dmat_restore_antiunitary_matches_kronecker_reference();
     test_spinor_kstar_dmat_restore_zero_fills_missing_channels();
     test_spinor_kstar_dmat_restore_unitary_matches_scalar_with_gauge();
+    test_batched_transform_builds_do_not_scale_with_output_tiles();
     return 0;
 }

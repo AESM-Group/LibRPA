@@ -1,5 +1,6 @@
 #include "../math/spatial_fft.h"
 #include "meanfield.h"
+#include "meanfield_tiling.h"
 
 #include <algorithm>
 #include <array>
@@ -807,125 +808,6 @@ std::vector<Vector3_Order<int>> deduplicate_cells_preserving_order(
     return unique_Rs;
 }
 
-//! OpenMP requires exceptions to be caught inside the structured block, even
-//! when the `if` clause serializes the region. Record the first worker error
-//! and propagate it after the region instead of terminating the process.
-template <class Body>
-void parallel_for_checked(const std::size_t count, Body&& body,
-                          const std::size_t threshold = 1)
-{
-    std::exception_ptr worker_error;
-    std::atomic<bool> failed{false};
-    const auto count_signed = static_cast<std::ptrdiff_t>(count);
-#pragma omp parallel for schedule(static) if (count >= threshold)
-    for (std::ptrdiff_t i = 0; i < count_signed; ++i)
-    {
-        if (failed.load(std::memory_order_relaxed)) continue;
-        try
-        {
-            body(static_cast<std::size_t>(i));
-        }
-        catch (...)
-        {
-#pragma omp critical (librpa_meanfield_omp_error)
-            {
-                if (!worker_error) worker_error = std::current_exception();
-            }
-            failed.store(true, std::memory_order_relaxed);
-        }
-    }
-    if (worker_error) std::rethrow_exception(worker_error);
-}
-
-template <class BuildBlock, class GetPhase, class EmitTile>
-void batched_k_to_r_zgemm(
-    const std::size_t n_r,
-    const std::size_t n_k,
-    const std::size_t elem,
-    const std::complex<double> alpha,
-    BuildBlock&& build_block,
-    GetPhase&& get_phase,
-    EmitTile&& emit_tile)
-{
-    if (n_r == 0 || n_k == 0 || elem == 0) return;
-
-    // Scratch buffers and the output tile each have their own budget. A tile of
-    // cells is accumulated through all source chunks and handed to the caller
-    // before the next tile starts, so the full n_r*elem result is never a
-    // second live copy of the returned matrices. When the whole output fits in
-    // the budget there is exactly one output tile and no repeated block builds.
-    constexpr std::size_t kMaxWorkspaceValues =
-        (64ULL * 1024ULL * 1024ULL) / sizeof(std::complex<double>);
-    const std::size_t half_budget = kMaxWorkspaceValues / 2;
-    std::size_t k_chunk =
-        std::max<std::size_t>(1, half_budget / std::max<std::size_t>(1, elem));
-    k_chunk = std::min(k_chunk, n_k);
-    std::size_t r_chunk =
-        std::max<std::size_t>(1, half_budget / std::max<std::size_t>(1, k_chunk));
-    const std::size_t output_cap = std::max<std::size_t>(
-        1, std::min(n_r, kMaxWorkspaceValues / std::max<std::size_t>(1, elem)));
-    r_chunk = std::min(r_chunk, output_cap);
-
-    const bool blas_dims_ok =
-        r_chunk <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
-        elem <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
-        k_chunk <= static_cast<std::size_t>(std::numeric_limits<int>::max());
-
-    std::vector<std::complex<double>> g_k(k_chunk * elem);
-    std::vector<std::complex<double>> phase_chunk(blas_dims_ok ? r_chunk * k_chunk : 0);
-    std::vector<std::complex<double>> tile(output_cap * elem);
-
-    for (std::size_t r0 = 0; r0 < n_r; r0 += output_cap)
-    {
-        const std::size_t rc = std::min(output_cap, n_r - r0);
-        std::fill(tile.begin(), tile.begin() + rc * elem, std::complex<double>{0.0, 0.0});
-        for (std::size_t k0 = 0; k0 < n_k; k0 += k_chunk)
-        {
-            const std::size_t kc = std::min(k_chunk, n_k - k0);
-            parallel_for_checked(kc, [&](const std::size_t j)
-            {
-                build_block(k0 + j, g_k.data() + j * elem);
-            });
-
-            for (std::size_t rr = 0; rr < rc; rr += r_chunk)
-            {
-                const std::size_t rrc = std::min(r_chunk, rc - rr);
-                if (blas_dims_ok)
-                {
-                    parallel_for_checked(rrc * kc, [&](const std::size_t idx)
-                    {
-                        const std::size_t local_ir = idx / kc;
-                        phase_chunk[idx] = get_phase(r0 + rr + local_ir, k0 + idx % kc);
-                    }, 1024);
-                    const std::complex<double> beta =
-                        k0 == 0 ? std::complex<double>{0.0, 0.0} : std::complex<double>{1.0, 0.0};
-                    LapackConnector::gemm(
-                        'N', 'N',
-                        static_cast<int>(rrc), static_cast<int>(elem), static_cast<int>(kc),
-                        alpha, phase_chunk.data(), static_cast<int>(kc),
-                        g_k.data(), static_cast<int>(elem),
-                        beta, tile.data() + rr * elem, static_cast<int>(elem));
-                }
-                else
-                {
-                    parallel_for_checked(rrc, [&](const std::size_t local_ir)
-                    {
-                        const std::size_t ir = r0 + rr + local_ir;
-                        auto* dst = tile.data() + (rr + local_ir) * elem;
-                        for (std::size_t j = 0; j < kc; ++j)
-                        {
-                            const auto w = alpha * get_phase(ir, k0 + j);
-                            const auto* src = g_k.data() + j * elem;
-                            for (std::size_t e = 0; e < elem; ++e) dst[e] += w * src[e];
-                        }
-                    });
-                }
-            }
-        }
-        emit_tile(r0, rc, tile.data());
-    }
-}
-
 }  // namespace
 
 std::map<Vector3_Order<int>, ComplexMatrix> get_symmetry_restored_dmat_cplx_Rs(
@@ -984,6 +866,9 @@ std::map<Vector3_Order<int>, ComplexMatrix> get_symmetry_restored_dmat_cplx_Rs(
         }
     }
 
+    // The final matrices are allocated once and accumulated in place, so the
+    // batched transform only ever holds one bounded tile of contributions.
+    for (const auto& R : unique_Rs) dmat_R.emplace(R, ComplexMatrix(n_aos, n_aos));
     batched_k_to_r_zgemm(
         unique_Rs.size(), flat_members.size(), nao2, std::complex<double>{1.0, 0.0},
         [&](const std::size_t im, std::complex<double>* dst)
@@ -1014,9 +899,9 @@ std::map<Vector3_Order<int>, ComplexMatrix> get_symmetry_restored_dmat_cplx_Rs(
         {
             for (std::size_t j = 0; j < rc; ++j)
             {
-                ComplexMatrix mat(n_aos, n_aos, false);
-                std::copy_n(tile + j * nao2, nao2, mat.c);
-                dmat_R.emplace(unique_Rs[r0 + j], std::move(mat));
+                auto* dst = dmat_R.at(unique_Rs[r0 + j]).c;
+                const auto* src = tile + j * nao2;
+                for (std::size_t e = 0; e < nao2; ++e) dst[e] += src[e];
             }
         });
     return dmat_R;
@@ -1103,6 +988,10 @@ std::map<Vector3_Order<int>, SpinorBlocks4<ComplexMatrix>> get_symmetry_restored
         }
     }
 
+    for (const auto& R : unique_Rs)
+        dmat_R.emplace(R, SpinorBlocks4<ComplexMatrix>{
+            ComplexMatrix(n_aos, n_aos), ComplexMatrix(n_aos, n_aos),
+            ComplexMatrix(n_aos, n_aos), ComplexMatrix(n_aos, n_aos)});
     batched_k_to_r_zgemm(
         unique_Rs.size(), flat_members.size(), elem4, std::complex<double>{1.0, 0.0},
         [&](const std::size_t im, std::complex<double>* dst)
@@ -1152,14 +1041,14 @@ std::map<Vector3_Order<int>, SpinorBlocks4<ComplexMatrix>> get_symmetry_restored
             for (std::size_t j = 0; j < rc; ++j)
             {
                 const auto* src = tile + j * elem4;
-                SpinorBlocks4<ComplexMatrix> blk{
-                    ComplexMatrix(n_aos, n_aos, false), ComplexMatrix(n_aos, n_aos, false),
-                    ComplexMatrix(n_aos, n_aos, false), ComplexMatrix(n_aos, n_aos, false)};
-                std::copy_n(src, nao2, blk.b00.c);
-                std::copy_n(src + nao2, nao2, blk.b01.c);
-                std::copy_n(src + 2 * nao2, nao2, blk.b10.c);
-                std::copy_n(src + 3 * nao2, nao2, blk.b11.c);
-                dmat_R.emplace(unique_Rs[r0 + j], std::move(blk));
+                auto& blk = dmat_R.at(unique_Rs[r0 + j]);
+                for (std::size_t e = 0; e < nao2; ++e)
+                {
+                    blk.b00.c[e] += src[e];
+                    blk.b01.c[e] += src[nao2 + e];
+                    blk.b10.c[e] += src[2 * nao2 + e];
+                    blk.b11.c[e] += src[3 * nao2 + e];
+                }
             }
         });
     return dmat_R;
@@ -1276,6 +1165,9 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs(
             });
         }
 
+        auto& tau_map = gf_tau_R[tau];
+        for (const auto& R : unique_Rs) tau_map.emplace(R, ComplexMatrix(n_aos, n_aos));
+
         batched_k_to_r_zgemm(
             n_r, n_m, nao2, std::complex<double>{1.0, 0.0},
             [&](const std::size_t im, std::complex<double>* dst)
@@ -1304,12 +1196,11 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs(
             },
             [&](const std::size_t r0, const std::size_t rc, const std::complex<double>* tile)
             {
-                auto& tau_map = gf_tau_R[tau];
                 for (std::size_t j = 0; j < rc; ++j)
                 {
-                    ComplexMatrix mat(n_aos, n_aos, false);
-                    std::copy_n(tile + j * nao2, nao2, mat.c);
-                    tau_map.emplace(unique_Rs[r0 + j], std::move(mat));
+                    auto* dst = tau_map.at(unique_Rs[r0 + j]).c;
+                    const auto* src = tile + j * nao2;
+                    for (std::size_t e = 0; e < nao2; ++e) dst[e] += src[e];
                 }
             });
     }
@@ -1454,6 +1345,12 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_spinor(
             });
         }
 
+        auto& tau_map = gf_tau_R[tau];
+        for (const auto& R : unique_Rs)
+            tau_map.emplace(R, SpinorBlocks4<ComplexMatrix>{
+                ComplexMatrix(n_aos, n_aos), ComplexMatrix(n_aos, n_aos),
+                ComplexMatrix(n_aos, n_aos), ComplexMatrix(n_aos, n_aos)});
+
         batched_k_to_r_zgemm(
             n_r, n_m, elem4, std::complex<double>{1.0, 0.0},
             [&](const std::size_t im, std::complex<double>* dst)
@@ -1521,18 +1418,17 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_spinor(
             },
             [&](const std::size_t r0, const std::size_t rc, const std::complex<double>* tile)
             {
-                auto& tau_map = gf_tau_R[tau];
                 for (std::size_t j = 0; j < rc; ++j)
                 {
                     const auto* src = tile + j * elem4;
-                    SpinorBlocks4<ComplexMatrix> blk{
-                        ComplexMatrix(n_aos, n_aos, false), ComplexMatrix(n_aos, n_aos, false),
-                        ComplexMatrix(n_aos, n_aos, false), ComplexMatrix(n_aos, n_aos, false)};
-                    std::copy_n(src, nao2, blk.b00.c);
-                    std::copy_n(src + nao2, nao2, blk.b01.c);
-                    std::copy_n(src + 2 * nao2, nao2, blk.b10.c);
-                    std::copy_n(src + 3 * nao2, nao2, blk.b11.c);
-                    tau_map.emplace(unique_Rs[r0 + j], std::move(blk));
+                    auto& blk = tau_map.at(unique_Rs[r0 + j]);
+                    for (std::size_t e = 0; e < nao2; ++e)
+                    {
+                        blk.b00.c[e] += src[e];
+                        blk.b01.c[e] += src[nao2 + e];
+                        blk.b10.c[e] += src[2 * nao2 + e];
+                        blk.b11.c[e] += src[3 * nao2 + e];
+                    }
                 }
             });
     }
@@ -2009,9 +1905,9 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
                                  kMaxTileBytes / (n_elem * sizeof(cplxdb))));
     // The phase table must obey its own budget: k_tile_cap * n_R can otherwise
     // exceed the G_tile cap by orders of magnitude on a complete R mesh. The
-    // output tile has a separate budget too: retaining every R in G_R would
-    // keep a second full copy of the result matrices live. A completed R tile
-    // is copied into the result before the next tile starts.
+    // output tile has a separate budget too. A source chunk is built once and
+    // accumulated into the result matrices through bounded R tiles, so more
+    // output tiles do not multiply the number of source builds.
     const std::size_t phase_cap = std::max<std::size_t>(
         1, std::min<std::size_t>(n_R, kMaxTileBytes / (k_tile_cap * sizeof(cplxdb))));
     const std::size_t out_cap = std::max<std::size_t>(
@@ -2022,31 +1918,30 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
     std::vector<cplxdb> P_tile(k_tile_cap * r_tile_cap);
     std::vector<cplxdb> R_tile(n_elem * r_tile_cap);
 
-    for (std::size_t r0 = 0; r0 < n_R; r0 += r_tile_cap)
+    for (int tile_k0 = 0; tile_k0 < nk; tile_k0 += static_cast<int>(k_tile_cap))
     {
-        const std::size_t rc = std::min(r_tile_cap, n_R - r0);
-        std::fill(R_tile.begin(), R_tile.begin() + rc * n_elem, cplxdb(0.0, 0.0));
-        for (int tile_k0 = 0; tile_k0 < nk; tile_k0 += static_cast<int>(k_tile_cap))
+        const std::size_t n_act =
+            std::min(k_tile_cap, static_cast<std::size_t>(nk - tile_k0));
+        if (tile_k0 == 0)
         {
-            const std::size_t n_act =
-                std::min(k_tile_cap, static_cast<std::size_t>(nk - tile_k0));
-            if (tile_k0 == 0)
+            std::copy_n(first_block.c, n_elem, G_tile.data());
+            for (std::size_t a = 1; a < n_act; ++a)
             {
-                std::copy_n(first_block.c, n_elem, G_tile.data());
-                for (std::size_t a = 1; a < n_act; ++a)
-                {
-                    const ComplexMatrix block = build(static_cast<int>(a));
-                    std::copy_n(block.c, n_elem, G_tile.data() + a * n_elem);
-                }
+                const ComplexMatrix block = build(static_cast<int>(a));
+                std::copy_n(block.c, n_elem, G_tile.data() + a * n_elem);
             }
-            else
+        }
+        else
+        {
+            for (std::size_t a = 0; a < n_act; ++a)
             {
-                for (std::size_t a = 0; a < n_act; ++a)
-                {
-                    const ComplexMatrix block = build(tile_k0 + static_cast<int>(a));
-                    std::copy_n(block.c, n_elem, G_tile.data() + a * n_elem);
-                }
+                const ComplexMatrix block = build(tile_k0 + static_cast<int>(a));
+                std::copy_n(block.c, n_elem, G_tile.data() + a * n_elem);
             }
+        }
+        for (std::size_t r0 = 0; r0 < n_R; r0 += r_tile_cap)
+        {
+            const std::size_t rc = std::min(r_tile_cap, n_R - r0);
             for (std::size_t j = 0; j < rc; ++j)
             {
                 const auto &r = out_rs[r0 + j];
@@ -2058,11 +1953,15 @@ static std::map<Vector3_Order<int>, ComplexMatrix> transform_mean_field(
             LapackConnector::gemm_f('N', 'N', static_cast<int>(n_elem), static_cast<int>(rc),
                                     static_cast<int>(n_act), cplxdb(1.0, 0.0), G_tile.data(),
                                     static_cast<int>(n_elem), P_tile.data(),
-                                    static_cast<int>(n_act), cplxdb(1.0, 0.0),
+                                    static_cast<int>(n_act), cplxdb(0.0, 0.0),
                                     R_tile.data(), static_cast<int>(n_elem));
+            for (std::size_t j = 0; j < rc; ++j)
+            {
+                auto *dst = out_ptrs[r0 + j]->c;
+                const auto *src = R_tile.data() + j * n_elem;
+                for (std::size_t e = 0; e < n_elem; ++e) dst[e] += src[e];
+            }
         }
-        for (std::size_t j = 0; j < rc; ++j)
-            std::copy_n(R_tile.data() + j * n_elem, n_elem, out_ptrs[r0 + j]->c);
     }
     return result;
 }
