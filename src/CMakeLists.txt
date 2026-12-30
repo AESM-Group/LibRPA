@@ -156,6 +156,7 @@ list(APPEND lib_sources
         core/timefreq.cpp
         core/utils_atomic_basis_blacs.cpp
         core/utils_complexmatrix.cpp
+  core/thermal_occupation.cpp
 
         io/fs.cpp
         io/aux_basis_summary.cpp

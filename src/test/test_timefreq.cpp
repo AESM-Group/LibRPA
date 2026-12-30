@@ -11,11 +11,27 @@
 #include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
 #include "../mpi/global_mpi.h"
+#include "../utils/constants.h"
 #include "mpi_test_config.h"
 #include "testutils.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
 using namespace std;
 using namespace librpa_int;
+
+namespace
+{
+void require_near(const double actual, const double expected, const double tolerance)
+{
+    if (std::abs(actual - expected) > tolerance)
+        throw std::runtime_error("values differ beyond tolerance");
+}
+}
 
 void check_initialize()
 {
@@ -53,6 +69,8 @@ void check_gauss_grids()
         assert(std::isfinite(gl_weight[i]) && gl_weight[i] > 0.0);
         assert(std::fabs(gl_freq[i] - gl_ref_freq[i]) < tol);
         assert(std::fabs(gl_weight[i] - gl_ref_weight[i]) < tol);
+        require_near(gl.find_correlation_frequency_weight(gl_freq[i]), gl_ref_weight[i] / TWO_PI,
+                     tol);
         if (i > 0) assert(gl_freq[i - 1] < gl_freq[i]);
     }
 
@@ -192,6 +210,117 @@ void check_minimax_narrow_transition_interval()
     check_transform(narrow);
 }
 
+void check_finite_beta_matsubara_grid()
+{
+    constexpr std::size_t nfreq = 3;
+    constexpr std::size_t ntau = 4;
+    constexpr double beta = 8.0;
+    constexpr double tol = 1.0e-13;
+
+    TFGrids tfg(nfreq);
+    tfg.generate_finite_beta_matsubara(ntau, beta);
+    assert(tfg.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(tfg.get_n_grids() == nfreq);
+    assert(tfg.get_n_time_grids() == ntau);
+
+    const auto frequencies = tfg.get_freq_nodes();
+    const auto frequency_weights = tfg.get_freq_weights();
+    const auto times = tfg.get_time_nodes();
+    const auto time_weights = tfg.get_time_weights();
+    for (std::size_t itau = 0; itau != ntau; ++itau)
+    {
+        require_near(times[itau], (itau + 0.5) * beta / ntau, tol);
+        require_near(time_weights[itau], beta / ntau, tol);
+    }
+    for (std::size_t ifreq = 0; ifreq != nfreq; ++ifreq)
+    {
+        require_near(frequencies[ifreq], TWO_PI * ifreq / beta, tol);
+        require_near(frequency_weights[ifreq],
+                     (ifreq == 0 ? 0.5 * TWO_PI : TWO_PI) / beta, tol);
+        require_near(tfg.find_correlation_frequency_weight(frequencies[ifreq]),
+                     (ifreq == 0 ? 0.5 : 1.0) / beta, tol);
+    }
+
+    const auto &fourier = tfg.get_fourier_t2f();
+    assert(fourier.nr == static_cast<int>(nfreq));
+    assert(fourier.nc == static_cast<int>(ntau));
+    for (std::size_t ifreq = 0; ifreq != nfreq; ++ifreq)
+    {
+        std::complex<double> transformed_constant = 0.0;
+        for (std::size_t itau = 0; itau != ntau; ++itau)
+        {
+            const auto expected = (beta / ntau)
+                                  * std::exp(std::complex<double>(0.0, 1.0)
+                                             * frequencies[ifreq] * times[itau]);
+            require_near(std::abs(fourier(ifreq, itau) - expected), 0.0, tol);
+            require_near(
+                std::abs(tfg.get_time_to_frequency_factor(ifreq, itau) - expected), 0.0, tol);
+            transformed_constant += fourier(ifreq, itau);
+        }
+        require_near(std::abs(transformed_constant - (ifreq == 0 ? beta : 0.0)), 0.0, tol);
+    }
+
+    bool rejected = false;
+    try
+    {
+        tfg.generate_finite_beta_matsubara(0, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    rejected = false;
+    try
+    {
+        TFGrids aliased(4);
+        aliased.generate_finite_beta_matsubara(4, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,
+                                 const bool add_power4_tail)
+{
+    TFGrids tfg(nfreq);
+    const std::size_t ntime = std::max<std::size_t>(8, 2 * (nfreq - 1));
+    tfg.generate_finite_beta_matsubara(ntime, beta);
+    double sum = 0.0;
+    for (const double frequency : tfg.get_freq_nodes())
+    {
+        const double denominator = frequency * frequency + pole * pole;
+        const double integrand = std::pow(pole, 4) / (denominator * denominator);
+        sum += tfg.find_correlation_frequency_weight(frequency) * integrand;
+    }
+    if (add_power4_tail) sum += std::pow(pole, 4) * tfg.finite_beta_power4_tail_weight(nfreq);
+    return sum;
+}
+
+void check_finite_beta_rpa_sum_and_tail()
+{
+    constexpr double beta = 8.0;
+    constexpr double pole = 0.7;
+    const double x = 0.5 * beta * pole;
+    const double exact =
+        pole / (8.0 * std::tanh(x)) + beta * pole * pole / (16.0 * std::pow(std::sinh(x), 2));
+
+    const double raw_16_error = std::abs(finite_beta_rpa_model_sum(16, beta, pole, false) - exact);
+    const double raw_32_error = std::abs(finite_beta_rpa_model_sum(32, beta, pole, false) - exact);
+    const double corrected_32_error =
+        std::abs(finite_beta_rpa_model_sum(32, beta, pole, true) - exact);
+
+    if (!(raw_16_error > 5.0 * raw_32_error && raw_16_error < 12.0 * raw_32_error))
+        throw std::runtime_error(
+            "finite-beta RPA model tail does not show the expected N^-3 decay");
+    if (!(corrected_32_error < 0.02 * raw_32_error))
+        throw std::runtime_error("leading power-four Matsubara tail did not improve the model sum");
+}
+
 void check_minimax_ng16_diamond_k222()
 {
     TFGrids tfg(16);
@@ -322,6 +451,8 @@ int main (int argc, char **argv)
     check_gauss_grids();
     check_minimax_rejection();
     check_minimax_narrow_transition_interval();
+    check_finite_beta_matsubara_grid();
+    check_finite_beta_rpa_sum_and_tail();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();
     check_minimax_ng32_H2O();

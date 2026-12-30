@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -28,10 +30,11 @@ const string TFGrids::GRID_TYPES_NOTES[LIBRPA_TFGRID_COUNT] =
         "Even-spaced frequency grids",
         "Even-spaced time-frequency grids (debug use)",
         "Split Gauss-Legendre grids",
+        "Finite-beta Fermi-Dirac/Matsubara grids",
     };
 
 const bool TFGrids::SUPPORT_TIME_GRIDS[LIBRPA_TFGRID_COUNT] =
-    { false, false, false, true, false, true, false };
+    { false, false, false, true, false, true, false, true };
 
 void TFGrids::set_freq()
 {
@@ -41,13 +44,19 @@ void TFGrids::set_freq()
 
 void TFGrids::set_time()
 {
-    time_nodes.resize(n_grids);
-    time_weights.resize(n_grids);
+    set_time(n_grids);
+}
+
+void TFGrids::set_time(const size_t n_time)
+{
+    n_time_grids = n_time;
+    time_nodes.resize(n_time_grids);
+    time_weights.resize(n_time_grids);
     costrans_t2f.create(n_grids, n_grids);
     sintrans_t2f.create(n_grids, n_grids);
     costrans_f2t.create(n_grids, n_grids);
     sintrans_f2t.create(n_grids, n_grids);
-    // fourier_t2f.create(n_grids, n_grids);
+    fourier_t2f.create(n_grids, n_time_grids);
 }
 
 void TFGrids::show() const
@@ -67,7 +76,7 @@ void TFGrids::show() const
     if (has_time_grids())
     {
         cout << "Time node & weight: " << endl;
-        for ( size_t i = 0; i != n_grids; i++ )
+        for (size_t i = 0; i != n_time_grids; i++)
             lib_printf("%2d %23.16f %23.16f\n", i, time_nodes[i], time_weights[i]);
         cout << "t->f transform: " << endl;
         if (costrans_t2f.size)
@@ -89,7 +98,11 @@ void TFGrids::show() const
 
 void TFGrids::unset()
 {
+    grid_type = LIBRPA_TFGRID_UNSET;
     n_grids = 0;
+    n_time_grids = 0;
+    finite_beta_ha_inv = 0.0;
+    sparse_finite_beta_rpa_sum = false;
     freq_nodes.clear();
     freq_weights.clear();
     time_nodes.clear();
@@ -98,12 +111,11 @@ void TFGrids::unset()
     sintrans_t2f.create(0, 0);
     costrans_f2t.create(0, 0);
     sintrans_f2t.create(0, 0);
-    // fourier_t2f.create(0, 0);
+    fourier_t2f.create(0, 0);
 }
 
-TFGrids::TFGrids(const unsigned &N)
+TFGrids::TFGrids(const unsigned &N) : grid_type(LIBRPA_TFGRID_UNSET), n_grids(N), n_time_grids(0)
 {
-    n_grids = N;
     set_freq();
 }
 
@@ -112,6 +124,16 @@ void TFGrids::reset(const unsigned &N)
     unset();
     n_grids = N;
     set_freq();
+}
+
+std::complex<double> TFGrids::get_time_to_frequency_factor(
+    const size_t ifreq, const size_t itime) const
+{
+    if (ifreq >= n_grids || itime >= n_time_grids)
+        throw std::out_of_range("time-to-frequency transform index out of range");
+    if (grid_type == LIBRPA_TFGRID_FD_MATSUBARA)
+        return fourier_t2f(static_cast<int>(ifreq), static_cast<int>(itime));
+    return costrans_t2f(static_cast<int>(ifreq), static_cast<int>(itime));
 }
 
 TFGrids::~TFGrids()
@@ -222,6 +244,126 @@ void TFGrids::generate_evenspaced_tf(double emin, double eintv, double tmin, dou
         sintrans_f2t(i, i) = 1/weight;
     }
     grid_type = LIBRPA_TFGRID_EVEN_SPACED_TF;
+}
+
+void TFGrids::generate_finite_beta_matsubara(const size_t n_time,
+                                              const double beta_ha_inv)
+{
+    if (n_grids == 0)
+        throw LIBRPA_RUNTIME_ERROR("finite-beta grid requires at least one frequency");
+    if (n_time == 0)
+        throw LIBRPA_RUNTIME_ERROR("finite-beta grid requires at least one time point");
+    if (n_grids > n_time / 2 + 1)
+        throw LIBRPA_RUNTIME_ERROR(
+            "finite-beta grid requests Matsubara modes above the midpoint-grid Nyquist limit");
+    if (!std::isfinite(beta_ha_inv) || beta_ha_inv <= 0.0)
+        throw LIBRPA_RUNTIME_ERROR("finite-beta grid requires positive finite beta");
+
+    finite_beta_ha_inv = beta_ha_inv;
+    sparse_finite_beta_rpa_sum = false;
+    set_time(n_time);
+    const double time_weight = beta_ha_inv / n_time_grids;
+    for (size_t itime = 0; itime != n_time_grids; ++itime)
+    {
+        time_nodes[itime] = (itime + 0.5) * time_weight;
+        time_weights[itime] = time_weight;
+    }
+
+    const std::complex<double> imag_unit(0.0, 1.0);
+    for (size_t ifreq = 0; ifreq != n_grids; ++ifreq)
+    {
+        freq_nodes[ifreq] = 2.0 * std::acos(-1.0) * ifreq / beta_ha_inv;
+        // Existing RPA paths multiply these weights by 1/(2*pi). These
+        // equivalent integration weights therefore produce
+        // (1/(2*beta)) [F(0) + 2 sum_{l>0} F(nu_l)].
+        freq_weights[ifreq] =
+            (ifreq == 0 ? std::acos(-1.0) : 2.0 * std::acos(-1.0)) / beta_ha_inv;
+        for (size_t itime = 0; itime != n_time_grids; ++itime)
+        {
+            fourier_t2f(ifreq, itime) =
+                time_weight
+                * std::exp(imag_unit * freq_nodes[ifreq] * time_nodes[itime]);
+        }
+    }
+    grid_type = LIBRPA_TFGRID_FD_MATSUBARA;
+}
+
+void TFGrids::set_finite_beta_time_grid(const std::vector<double> &times, double beta_ha_inv,
+                                        const ComplexMatrix &transform)
+{
+    if (!std::isfinite(beta_ha_inv) || beta_ha_inv <= 0.0)
+        throw LIBRPA_RUNTIME_ERROR("external finite-beta grid requires positive finite beta");
+    if (n_grids == 0 || times.empty() ||
+        n_grids > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        times.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        n_grids > static_cast<std::size_t>(std::numeric_limits<int>::max()) / times.size())
+        throw LIBRPA_RUNTIME_ERROR("external finite-beta grid has invalid dimensions");
+    if (transform.nr != static_cast<int>(n_grids) || transform.nc != static_cast<int>(times.size()))
+        throw LIBRPA_RUNTIME_ERROR("external thermal transform shape must be nfreq by ntau");
+    double previous = 0.0;
+    for (const auto time : times)
+    {
+        if (!std::isfinite(time) || time <= previous || time >= beta_ha_inv)
+            throw LIBRPA_RUNTIME_ERROR(
+                "external thermal times must increase strictly inside (0,beta)");
+        previous = time;
+    }
+    for (int row = 0; row < transform.nr; ++row)
+        for (int col = 0; col < transform.nc; ++col)
+        {
+            const auto value = transform(row, col);
+            if (!std::isfinite(value.real()) || !std::isfinite(value.imag()))
+                throw LIBRPA_RUNTIME_ERROR("external thermal transform contains nonfinite values");
+            if (row == 0 && std::abs(value.imag()) > 1e-12 * std::max(1.0, std::abs(value.real())))
+                throw LIBRPA_RUNTIME_ERROR(
+                    "external zero-frequency integration weights must be real");
+        }
+
+    // Validate and copy before changing state, including when the input aliases this grid.
+    const auto times_copy = times;
+    const ComplexMatrix transform_copy = transform;
+    set_time(times_copy.size());
+    finite_beta_ha_inv = beta_ha_inv;
+    sparse_finite_beta_rpa_sum = false;
+    time_nodes = times_copy;
+    fourier_t2f = transform_copy;
+    for (std::size_t j = 0; j < times_copy.size(); ++j)
+        time_weights[j] = transform_copy(0, j).real();
+    const double two_pi = 2.0 * std::acos(-1.0);
+    for (std::size_t l = 0; l < n_grids; ++l)
+    {
+        freq_nodes[l] = two_pi * l / beta_ha_inv;
+        freq_weights[l] = (l == 0 ? 0.5 : 1.0) * two_pi / beta_ha_inv;
+    }
+    grid_type = LIBRPA_TFGRID_FD_MATSUBARA;
+}
+
+void TFGrids::set_finite_beta_rpa_grid(const std::vector<double> &times, double beta_ha_inv,
+                                       const std::vector<int> &indices,
+                                       const std::vector<double> &correlation_weights,
+                                       const ComplexMatrix &transform)
+{
+    if (!std::isfinite(beta_ha_inv) || beta_ha_inv <= 0.0 || indices.size() != n_grids ||
+        correlation_weights.size() != n_grids || indices.empty() || indices.front() != 0)
+        throw LIBRPA_RUNTIME_ERROR("invalid external sparse RPA grid dimensions or beta");
+    const double two_pi = 2.0 * std::acos(-1.0);
+    for (std::size_t row = 0; row < n_grids; ++row)
+    {
+        if (indices[row] < 0 || (row > 0 && indices[row] <= indices[row - 1]) ||
+            !std::isfinite(two_pi * indices[row] / beta_ha_inv) ||
+            !std::isfinite(two_pi * correlation_weights[row]))
+            throw LIBRPA_RUNTIME_ERROR("sparse RPA requires increasing modes and finite weights");
+    }
+    const double static_normalization = 2.0 * (beta_ha_inv * correlation_weights.front());
+    if (!std::isfinite(static_normalization) || std::abs(static_normalization - 1.0) > 1e-10)
+        throw LIBRPA_RUNTIME_ERROR("sparse RPA static weight must equal 1/(2 beta)");
+    set_finite_beta_time_grid(times, beta_ha_inv, transform);
+    for (std::size_t row = 0; row < n_grids; ++row)
+    {
+        freq_nodes[row] = two_pi * indices[row] / beta_ha_inv;
+        freq_weights[row] = two_pi * correlation_weights[row];
+    }
+    sparse_finite_beta_rpa_sum = true;
 }
 
 double TFGrids::generate_minimax(double emin, double emax, double regulation)
@@ -398,8 +540,52 @@ double TFGrids::find_freq_weight(const double & freq) const
     return freq_weights[get_freq_index(freq)];
 }
 
+double TFGrids::find_correlation_frequency_weight(const double freq) const
+{
+    return find_freq_weight(freq) / (2.0 * std::acos(-1.0));
+}
+
+double TFGrids::finite_beta_power4_tail_weight(const size_t first_omitted) const
+{
+    if (has_sparse_finite_beta_rpa_sum())
+        throw LIBRPA_RUNTIME_ERROR("sparse RPA sum already includes the infinite-frequency tail");
+    if (grid_type != LIBRPA_TFGRID_FD_MATSUBARA || !(finite_beta_ha_inv > 0.0))
+        throw LIBRPA_RUNTIME_ERROR("power-four Matsubara tail requires a finite-beta grid");
+    if (first_omitted == 0)
+        throw LIBRPA_RUNTIME_ERROR("power-four Matsubara tail must start above zero frequency");
+
+    // Sum a short explicit prefix, then use Euler--Maclaurin for the smooth
+    // positive-index remainder.  This avoids cancellation against zeta(4).
+    constexpr size_t explicit_terms = 64;
+    long double inverse_fourth_sum = 0.0L;
+    for (size_t index = first_omitted; index != first_omitted + explicit_terms; ++index)
+    {
+        const long double value = static_cast<long double>(index);
+        inverse_fourth_sum += 1.0L / (value * value * value * value);
+    }
+    const long double boundary = static_cast<long double>(first_omitted + explicit_terms);
+    const long double inverse = 1.0L / boundary;
+    const long double inverse2 = inverse * inverse;
+    const long double inverse3 = inverse2 * inverse;
+    const long double inverse4 = inverse2 * inverse2;
+    const long double inverse5 = inverse4 * inverse;
+    const long double inverse7 = inverse5 * inverse2;
+    const long double inverse9 = inverse7 * inverse2;
+    const long double inverse11 = inverse9 * inverse2;
+    inverse_fourth_sum += inverse3 / 3.0L + inverse4 / 2.0L + inverse5 / 3.0L - inverse7 / 6.0L +
+                          2.0L * inverse9 / 9.0L - inverse11 / 2.0L;
+
+    const long double two_pi = 2.0L * std::acos(-1.0L);
+    const long double beta = static_cast<long double>(finite_beta_ha_inv);
+    return static_cast<double>(beta * beta * beta * inverse_fourth_sum /
+                               (two_pi * two_pi * two_pi * two_pi));
+}
+
 void TFGrids::write_cos_sin_trans_matrices(const std::string &filename) const
 {
+    if (grid_type == LIBRPA_TFGRID_FD_MATSUBARA)
+        throw LIBRPA_RUNTIME_ERROR(
+            "finite-beta grids use a complex Fourier matrix, not cosine/sine matrices");
     std::ofstream ofs;
     const int n_grids_int = as_int(n_grids);
     std::vector<int> is_authentic(4, 0);

@@ -5,6 +5,7 @@
 #ifndef TIMEFREQ_H
 #define TIMEFREQ_H
 
+#include <complex>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,9 @@ class TFGrids
         //! whether to use time grids, i.e. space-time method
         bool _has_time_grids;
         size_t n_grids;
+        size_t n_time_grids;
+        double finite_beta_ha_inv = 0.0;
+        bool sparse_finite_beta_rpa_sum = false;
         std::vector<double> freq_nodes;
         std::vector<double> freq_weights;
         std::vector<double> time_nodes;
@@ -48,17 +52,18 @@ class TFGrids
         /*! Inverse Cosine transform matrix.
          */
         matrix sintrans_f2t;
-        //! General Fourier transformation matrix. Not implemented, maybe needed to for non-minimax grid approach
-        // ComplexMatrix fourier_t2f;
+        //! Complex finite-beta Fourier transformation matrix (frequency rows, time columns).
+        ComplexMatrix fourier_t2f;
         // ComplexMatrix fourier_f2t;
         //! allocate the pointers of array, e.g. nodes and weights
         void set_freq();
         void set_time();
+        void set_time(size_t n_time);
         //! delete the pointers
         void unset();
     public:
         LibrpaTimeFreqGrid get_grid_type() const { return grid_type; }
-        TFGrids(): n_grids(0) {};
+        TFGrids(): grid_type(LIBRPA_TFGRID_UNSET), n_grids(0), n_time_grids(0) {};
         TFGrids(const unsigned &N);
         // disable copy at present
         TFGrids(const TFGrids &tfg) {};
@@ -68,6 +73,7 @@ class TFGrids
         size_t get_n_grids() const { return n_grids; }
         //! alias to get_n_grids
         size_t size() const { return n_grids; }
+        size_t get_n_time_grids() const { return n_time_grids; }
         const std::vector<double> get_freq_nodes() const { return freq_nodes; }
         const std::vector<double> get_freq_weights() const { return freq_weights; }
         const std::vector<double> get_time_nodes() const { return time_nodes; }
@@ -77,6 +83,17 @@ class TFGrids
         const matrix &get_sintrans_t2f() const { return sintrans_t2f; }
         const matrix &get_costrans_f2t() const { return costrans_f2t; }
         const matrix &get_sintrans_f2t() const { return sintrans_f2t; }
+        const ComplexMatrix &get_fourier_t2f() const { return fourier_t2f; }
+        double get_finite_beta_ha_inv() const { return finite_beta_ha_inv; }
+        bool has_sparse_finite_beta_rpa_sum() const
+        {
+            return grid_type == LIBRPA_TFGRID_FD_MATSUBARA && sparse_finite_beta_rpa_sum;
+        }
+        //! Time-to-frequency factor for the active grid. Finite-beta grids use
+        //! the complex bosonic Fourier matrix; legacy space-time grids use the
+        //! real cosine transform.
+        std::complex<double> get_time_to_frequency_factor(size_t ifreq,
+                                                          size_t itime) const;
         int get_time_index(const double &time) const;
         int get_freq_index(const double &freq) const;
         const std::pair<int, int> get_tf_index(const std::pair<double, double> &tf) const;
@@ -84,6 +101,14 @@ class TFGrids
         // NOTE:(ZMY) attempt to use a map<double, double> to store,
         //      but will lead to a segfault in chi0tauR calculation, not knowing why
         double find_freq_weight(const double &freq) const;
+        //! Complete frequency prefactor used by the RPA trace-log sum.  For a
+        //! finite-beta grid this is 1/(2*beta) at zero frequency and 1/beta
+        //! for each positive Matsubara frequency, unless an external sparse RPA
+        //! quadrature supplies the complete integration weights instead.
+        double find_correlation_frequency_weight(double freq) const;
+        //! Weight multiplying A for an omitted asymptotic tail F(i*nu)=A/nu^4.
+        //! first_omitted is the first positive Matsubara index not in the sum.
+        double finite_beta_power4_tail_weight(size_t first_omitted) const;
         void write_cos_sin_trans_matrices(const std::string &filename) const;
 
         //! A wrapper around all grids generators
@@ -105,6 +130,22 @@ class TFGrids
         void generate_evenspaced(double emin, double interval);
         //! Generate the even-spaced time-frequency grid. @note Currently only for debug use
         void generate_evenspaced_tf(double emin, double eintv, double tmin, double tintv);
+        //! Generate midpoint imaginary-time and bosonic Matsubara grids at finite beta.
+        void generate_finite_beta_matsubara(size_t n_time, double beta_ha_inv);
+        //! Use external imaginary-time nodes and an integral-normalized complex
+        //! transform. Rows are the existing n_grids consecutive bosonic modes
+        //! starting at zero; columns are strictly increasing nodes in (0,beta).
+        //! No uniform-grid Nyquist restriction applies. This does not compress
+        //! the subsequent Matsubara sum or provide a GW inverse transform.
+        void set_finite_beta_time_grid(const std::vector<double> &times,
+                                      double beta_ha_inv, const ComplexMatrix &transform);
+        //! Opt-in sparse bosonic modes and complete RPA trace-log sum weights.
+        //! Weights already include 1/(2 beta) and the infinite-frequency tail;
+        //! the zero-mode weight must be exactly 1/(2 beta). No GW inverse is supplied.
+        void set_finite_beta_rpa_grid(const std::vector<double> &times, double beta_ha_inv,
+                                     const std::vector<int> &indices,
+                                     const std::vector<double> &correlation_weights,
+                                     const ComplexMatrix &transform);
         //! Generate the minimax time-frequency grid
         double generate_minimax(double emin, double emax, double regulation = 0.0);
         //! Generate Gauss-Chebyshev quadrature of first kind on [0, infty)
