@@ -2352,7 +2352,8 @@ WcFreqQResult compute_Wc_freq_q_impl(
     // This, however, is not optimal for matrix operations, and may lead to segment fault during
     // MPI operations with parallel linear algebra subroutine. Thus we define an optimal blocksize
     ArrayDesc desc_nabf_nabf_opt(blacs_h);
-    const int nb_opt = std::min(128, desc_nabf_nabf.nb());
+    const int nb_opt = get_capped_blacs_block_size(
+        n_abf, std::min(128, desc_nabf_nabf.nb()), blacs_h);
     desc_nabf_nabf_opt.init(n_abf, n_abf, nb_opt, nb_opt, 0, 0);
     // Prepared inputs already carry the request for this descriptor.
     const auto owned_request = prepared ? WcCollectionRequest{} :

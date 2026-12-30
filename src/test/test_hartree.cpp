@@ -23,6 +23,7 @@
 #include "../mpi/collective_stage.h"
 #include "../mpi/global_mpi.h"
 #include "../utils/constants.h"
+#include "../utils/profiler.h"
 #include "librpa_compute.h"
 #include "librpa_global.h"
 #include "librpa_handler.h"
@@ -643,9 +644,12 @@ void check_qsgw_hartree_output_sink(const MpiCommHandler& comm)
             require(saw_nonzero_updated, "Updated Hartree block should be nonzero in sink test");
         });
 
-    // 2. Verify callback rejection on an append stops subsequent appends and
-    //    propagates collectively to every rank (production stream close checks
-    //    are tested directly in driver/test/test_localized_operator_io.cpp).
+    // 2. Verify callback rejection on an append stops subsequent appends,
+    //    propagates collectively to every rank, and unwinds the `qsgw` profiler
+    //    timer cleanly (production stream close checks are tested directly in
+    //    driver/test/test_localized_operator_io.cpp).
+    global::profiler.start("qsgw_reject_probe_before");
+    global::profiler.stop("qsgw_reject_probe_before");
     int hartree_appends = 0;
     int local_caught = 0;
     try
@@ -674,17 +678,37 @@ void check_qsgw_hartree_output_sink(const MpiCommHandler& comm)
     {
         local_caught = 1;
     }
+    global::profiler.start("qsgw_reject_probe_after");
+    global::profiler.stop("qsgw_reject_probe_after");
     int all_caught = 0;
     MPI_Allreduce(&local_caught, &all_caught, 1, MPI_INT, MPI_MIN, comm.comm);
     require(all_caught == 1, "Failed Hartree append did not propagate to every MPI rank");
-    collective_all_stage(comm, "Hartree append stop check",
-                         [&]
-                         {
-                             if (comm.is_root())
-                                 require(hartree_appends == 1,
-                                         "Subsequent Hartree appends were not stopped after "
-                                         "callback rejection");
-                         });
+    collective_all_stage(
+        comm, "Hartree append stop and profiler unwind check",
+        [&]
+        {
+            const std::string profile = global::profiler.get_profile_string();
+            const auto find_indent = [&](const std::string& marker) -> std::size_t
+            {
+                std::istringstream in(profile);
+                std::string line;
+                while (std::getline(in, line))
+                {
+                    const auto pos = line.find(marker);
+                    if (pos != std::string::npos &&
+                        line.find_first_not_of(' ') == pos)
+                        return pos;
+                }
+                throw std::runtime_error("Missing profiler probe " + marker);
+            };
+            const auto before_indent = find_indent("qsgw_reject_probe_before");
+            const auto after_indent = find_indent("qsgw_reject_probe_after");
+            require(before_indent == after_indent,
+                    "Rejected QSGW run left the qsgw profiler timer active");
+            if (comm.is_root())
+                require(hartree_appends == 1,
+                        "Subsequent Hartree appends were not stopped after callback rejection");
+        });
 }
 
 void check_qsgw_hartree_inner_api_contracts(const MpiCommHandler& comm)

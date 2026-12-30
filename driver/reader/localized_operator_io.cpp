@@ -312,14 +312,19 @@ librpa_int::LocalizedMatrix read_headwing_hamiltonian_csr(const std::string& fil
     if (input >> trailing) throw std::runtime_error("Trailing head/wing Hamiltonian CSR data");
     return result;
 }
-void write_headwing_hamiltonian_csr_stream(std::ostream& output,
-                                           const std::function<void()>& close_stream,
-                                           const std::string& filename,
-                                           const librpa_int::LocalizedMatrix& blocks)
+static std::pair<int, std::set<librpa_int::Vector3_Order<int>>> validate_headwing_hamiltonian_csr(
+    const librpa_int::LocalizedMatrix& blocks)
 {
     if (blocks.empty()) throw std::runtime_error("Empty QSGW head/wing Hamiltonian");
     const int n = blocks.begin()->second.nr();
-    const auto support = csr_support(blocks, n, librpa_int::HA2EV);
+    return {n, csr_support(blocks, n, librpa_int::HA2EV)};
+}
+
+static void write_validated_headwing_hamiltonian_csr_stream(
+    std::ostream& output, const std::function<void()>& close_stream, const std::string& filename,
+    const librpa_int::LocalizedMatrix& blocks, const int n,
+    const std::set<librpa_int::Vector3_Order<int>>& support)
+{
     if (!output) throw std::runtime_error("Cannot write QSGW head/wing Hamiltonian: " + filename);
     write_full_hamiltonian_csr(output, blocks, support, n, librpa_int::HA2EV, 0, 17);
     output.flush();
@@ -328,12 +333,23 @@ void write_headwing_hamiltonian_csr_stream(std::ostream& output,
     if (!output) throw std::runtime_error("Cannot close QSGW head/wing Hamiltonian: " + filename);
 }
 
+void write_headwing_hamiltonian_csr_stream(std::ostream& output,
+                                           const std::function<void()>& close_stream,
+                                           const std::string& filename,
+                                           const librpa_int::LocalizedMatrix& blocks)
+{
+    const auto [n, support] = validate_headwing_hamiltonian_csr(blocks);
+    write_validated_headwing_hamiltonian_csr_stream(output, close_stream, filename, blocks, n,
+                                                    support);
+}
+
 void write_headwing_hamiltonian_csr(const std::string& filename,
                                     const librpa_int::LocalizedMatrix& blocks)
 {
+    const auto [n, support] = validate_headwing_hamiltonian_csr(blocks);
     std::ofstream output(filename);
-    write_headwing_hamiltonian_csr_stream(
-        output, [&]() { output.close(); }, filename, blocks);
+    write_validated_headwing_hamiltonian_csr_stream(
+        output, [&]() { output.close(); }, filename, blocks, n, support);
 }
 
 void write_qsgw_text_output_stream(std::ostream& output, const std::function<void()>& close_stream,
