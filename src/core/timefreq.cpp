@@ -260,8 +260,10 @@ void TFGrids::generate_static_export(const TFGrids &source)
     if (source.grid_type != LIBRPA_TFGRID_MINIMAX || !source.has_time_grids())
         throw LIBRPA_RUNTIME_ERROR("static chi0 export requires minimax time quadrature");
     reset(source.n_grids);
-    grid_type = source.grid_type;
+    // Same commit order as generate_minimax: keep the type of the previous
+    // grid until the allocating step has succeeded.
     set_time();
+    grid_type = source.grid_type;
     time_nodes = source.time_nodes; time_weights = source.time_weights;
     // GreenX scales its tabulated 1/x quadrature by 2*E_min for products
     // of responses. A single static response spans [E_min,E_max], so undo
@@ -446,8 +448,13 @@ void TFGrids::set_finite_beta_rpa_grid(const std::vector<double> &times, double 
 
 double TFGrids::generate_minimax(double emin, double emax, double regulation)
 {
-    grid_type = LIBRPA_TFGRID_MINIMAX;
+    // set_time() is the allocating step and has a strong exception guarantee.
+    // Commit the minimax type only after it succeeds: assigning the type first
+    // would label a retained finite-beta grid as minimax after a caught
+    // allocation failure, so static export could index n_grids time weights
+    // that are no longer there.
     set_time();
+    grid_type = LIBRPA_TFGRID_MINIMAX;
 
     double max_errors[3];
     double cosft_duality_error = 1e8;

@@ -548,6 +548,64 @@ void check_time_grid_allocation_failure_keeps_state()
     assert(grid.get_fourier_t2f().nr == 2 && grid.get_fourier_t2f().nc == 4);
     require_close(grid.get_time_to_frequency_factor(1, 3), factor, 0.0);
     grid.show(); // must not read past time_nodes after the failed regeneration
+
+    // A caught failure while switching a retained thermal grid to minimax
+    // must not relabel it as minimax. Otherwise generate_static_export would
+    // accept it and index n_grids time weights of a four-point thermal grid.
+    TFGrids thermal(16);
+    const std::vector<double> times{1.0, 3.0, 5.0, 7.0};
+    constexpr double beta = 8.0;
+    const double two_pi = 2.0 * std::acos(-1.0);
+    ComplexMatrix transform(16, 4);
+    for (int row = 0; row != 16; ++row)
+    {
+        const double w = two_pi * row / beta;
+        for (int col = 0; col != 4; ++col)
+        {
+            const double lo = 2.0 * col;
+            const double hi = lo + 2.0;
+            transform(row, col) = row == 0
+                ? std::complex<double>{2.0, 0.0}
+                : (std::exp(std::complex<double>{0.0, w * hi}) -
+                   std::exp(std::complex<double>{0.0, w * lo})) /
+                      std::complex<double>{0.0, w};
+        }
+    }
+    thermal.set_finite_beta_time_grid(times, beta, transform);
+    const auto thermal_weights = thermal.get_time_weights();
+    const std::complex<double> thermal_factor = thermal.get_time_to_frequency_factor(5, 3);
+    bool switch_failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            thermal.generate_minimax(0.0125, 10.75);
+        }
+        catch (const std::bad_alloc &)
+        {
+            switch_failed = true;
+        }
+    }
+    assert(switch_failed);
+    assert(thermal.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(thermal.get_n_time_grids() == 4);
+    assert(thermal.get_time_nodes() == times);
+    assert(thermal.get_time_weights() == thermal_weights);
+    require_close(thermal.get_finite_beta_ha_inv(), beta, 0.0);
+    require_close(thermal.get_time_to_frequency_factor(5, 3), thermal_factor, 0.0);
+    thermal.show();
+    bool export_rejected = false;
+    try
+    {
+        TFGrids export_grid(16);
+        export_grid.generate_static_export(thermal);
+    }
+    catch (const std::runtime_error &)
+    {
+        export_rejected = true;
+    }
+    assert(export_rejected);
+    cout << "caught minimax switch failure kept the thermal grid and rejected static export" << endl;
 }
 
 double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,

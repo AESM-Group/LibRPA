@@ -8,6 +8,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdlib>
+#include <iostream>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -164,6 +165,76 @@ void test_finite_temperature_band_factor_on_three_point_mesh()
     for (const double tau : {t, -t})
         require_close(gf_R.at(tau).at(Rs[1])(0, 0), std::complex<double>{0.0, 0.0},
                       1.0e-12, "flat three-point state did not cancel at the first nonzero R");
+
+    // The same flat state through the restored path with two representatives
+    // of different star sizes: Gamma (weight 1/3) and the time-reversed pair
+    // at +/-1/3 (weight 2/3). At R = 1 the pair's average phase is
+    // cos(2pi/3) = -1/2, so A(1/3 - (2/3)/2) = 0; equal representative
+    // weights would instead give A(1/2 - (1/2)/2) = A/4.
+    SymmetryContext ctx;
+    ctx.set_available();
+    const std::vector<SpeciesBasisLayout> wfc_layouts{{"X", {0}}};
+    ctx.atom_to_type[0] = 0;
+    ctx.input_coord_frac[0] = {0.0, 0.0, 0.0};
+    SymmetryOperation identity_operation;
+    identity_operation.rotation.Identity();
+    identity_operation.translation = {0.0, 0.0, 0.0};
+    ctx.rspace_operations.push_back(identity_operation);
+    ctx.rsh_rotations.emplace_back();
+    ctx.rsh_rotations.back()[0] = ComplexMatrix(1, 1);
+    ctx.rsh_rotations.back()[0](0, 0) = {1.0, 0.0};
+    SymmetryKAtomRotation atom_rotation;
+    atom_rotation.atom_from = 0;
+    atom_rotation.atom_to = 0;
+    atom_rotation.atom_type = 0;
+    atom_rotation.lmax = 0;
+    atom_rotation.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
+    atom_rotation.bloch_rsh_rotations[0](0, 0) = {1.0, 0.0};
+    const auto make_member = [&](const Vector3_Order<double> &k_bz)
+    {
+        SymmetryKStarMember member;
+        member.spatial_isym = 0;
+        member.k_bz = k_bz;
+        member.atom_rotations.push_back(atom_rotation);
+        return member;
+    };
+    SymmetryKStar gamma_star;
+    gamma_star.star_index = 0;
+    gamma_star.k_ibz = {0.0, 0.0, 0.0};
+    gamma_star.members.push_back(make_member({0.0, 0.0, 0.0}));
+    SymmetryKStar pair_star;
+    pair_star.star_index = 1;
+    pair_star.k_ibz = {1.0 / 3.0, 0.0, 0.0};
+    pair_star.members.push_back(make_member({1.0 / 3.0, 0.0, 0.0}));
+    pair_star.members.push_back(make_member({2.0 / 3.0, 0.0, 0.0}));
+    ctx.kstars.push_back(gamma_star);
+    ctx.kstars.push_back(pair_star);
+
+    MeanField mf_ibz(1, 2, 1, 1);
+    mf_ibz.get_efermi() = 0.0;
+    for (int ik = 0; ik != 2; ++ik)
+    {
+        mf_ibz.get_eigenvals()[0](ik, 0) = xi;
+        mf_ibz.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        mf_ibz.get_eigenvectors()[0][0][ik].create(1, 1);
+        mf_ibz.get_eigenvectors()[0][0][ik](0, 0) = {1.0, 0.0};
+    }
+    mf_ibz.set_fermi_dirac_reference(make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+    const std::vector<Vector3_Order<double>> kfrac_ibz{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}};
+    const std::map<atom_t, size_t> atom_nw{{0, 1}};
+    const auto restored = get_symmetry_restored_gf_cplx_imagtimes_Rs(
+        ctx, wfc_layouts, mf_ibz, 0, 0, 0, kfrac_ibz, {t, -t}, Rs, atom_nw);
+    require_close(restored.at(t).at(Rs[0])(0, 0), std::complex<double>{positive, 0.0},
+                  1.0e-12, "restored star weights differ from the closed form (+tau)");
+    require_close(restored.at(-t).at(Rs[0])(0, 0), std::complex<double>{negative, 0.0},
+                  1.0e-12, "restored star weights differ from the closed form (-tau)");
+    for (const double tau : {t, -t})
+        require_close(restored.at(tau).at(Rs[1])(0, 0), std::complex<double>{0.0, 0.0},
+                      1.0e-12, "restored 1/3 : 2/3 star weights did not cancel at R = 1");
+    // Equal representative weights would give A/4, well outside the tolerance.
+    assert(std::abs(positive / 4.0) > 1.0e-3 && std::abs(negative / 4.0) > 1.0e-3);
+    std::cout << "restored 1/3 : 2/3 star weights cancel at R = 1" << std::endl;
 }
 
 void test_tetrahedron_fourier_weights_are_normalized()

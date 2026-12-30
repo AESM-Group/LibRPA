@@ -323,6 +323,12 @@ static void test_dmat_cplx_Rs_kblacs_para_full_wfc(bool full_mesh = false)
     }
 }
 
+static void test_thermal_zero_time_rejected_collectively(
+    const MeanField &mf_base, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc_wfc, const ArrayDesc &desc_gf,
+    const std::vector<Vector3_Order<double>> &kfrac_list,
+    const std::vector<Vector3_Order<int>> &Rs);
+
 static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, bool full_mesh = false)
 {
     if (size_global < 2 || size_global % 2 != 0) return;
@@ -419,6 +425,38 @@ static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, 
             }
         }
     }
+
+    test_thermal_zero_time_rejected_collectively(
+        mf, context, desc_wfc, desc_gf, kfrac_list, Rs);
+}
+
+// A thermal reference with a single active band and tau == 0 makes
+// green_spectral_amplitude throw inside the distributed scaling loop. The
+// rejection must happen collectively before any BLACS/Fourier collective, and
+// every rank must report the error without aborting or hanging.
+static void test_thermal_zero_time_rejected_collectively(
+    const MeanField &mf_base, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc_wfc, const ArrayDesc &desc_gf,
+    const std::vector<Vector3_Order<double>> &kfrac_list,
+    const std::vector<Vector3_Order<int>> &Rs)
+{
+    MeanField mf = mf_base;
+    mf.set_fermi_dirac_reference(make_fermi_dirac_reference(0.1, 0.0, 2.0, 1.0e-12));
+    int caught = 0;
+    try
+    {
+        (void)get_gf_cplx_imagtimes_Rs_kblacs_para(
+            0, mf, kfrac_list, {0.0}, Rs, context, desc_wfc, desc_gf);
+    }
+    catch (const std::exception &e)
+    {
+        caught = 1;
+        if (myid_global == 0)
+            std::cout << "collective zero-time rejection: " << e.what() << std::endl;
+    }
+    int all_caught = 0;
+    MPI_Allreduce(&caught, &all_caught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    assert(all_caught == 1);
 }
 
 static void test_split_blacs_fft_density_and_gf()

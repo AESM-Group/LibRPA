@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string>
 #include <unordered_map>
 
 #include "../io/stl_io_helper.h"
@@ -22,6 +23,7 @@
 #include "atomic_basis.h"
 #include "dielecmodel.h"
 #include "librpa_enums.h"
+#include "meanfield_tiling.h"
 #include "symmetry_context.h"
 #include "sparse_symmetry_rotation.h"
 #include "utils_atomic_basis_blacs.h"
@@ -436,6 +438,46 @@ static void check_same_imagtimes(const std::vector<double> &imagtimes,
                 throw LIBRPA_RUNTIME_ERROR("imaginary-time lists differ in k-point BLACS context");
         }
     }
+}
+
+//! The finite-temperature branch of green_spectral_amplitude throws on tau == 0
+//! (and on nonfinite times). check_same_imagtimes already guarantees identical
+//! lists, but reject them collectively before the scaling loops: an exception
+//! from a worker inside OpenMP must not terminate one rank while its peers
+//! enter the BLACS/Fourier collectives.
+static void check_thermal_imagtimes(const std::vector<double> &imagtimes,
+                                     const MeanField &mf,
+                                     const MpiCommHandler &comm_h)
+{
+    int valid = 1;
+    if (mf.get_fermi_dirac_reference().enabled)
+    {
+        for (const double tau : imagtimes)
+        {
+            if (!std::isfinite(tau) || tau == 0.0)
+            {
+                valid = 0;
+                break;
+            }
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &valid, 1, MPI_INT, MPI_MIN, comm_h.comm);
+    if (!valid)
+        throw LIBRPA_RUNTIME_ERROR(
+            "finite-temperature Green's-function times must be finite and nonzero on every rank");
+}
+
+//! Worker exceptions captured by parallel_for_checked are rethrown locally.
+//! Agree on the failure across the ranks participating in the next collective
+//! before it is entered, so one failing rank cannot leave its peers hanging.
+static void agree_gf_scaling_status(int ok, const std::string &message,
+                                   const MpiCommHandler &comm_h)
+{
+    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm_h.comm);
+    if (!ok)
+        throw LIBRPA_RUNTIME_ERROR(
+            "finite-temperature Green's-function amplitude scaling failed collectively" +
+            (message.empty() ? std::string() : ": " + message));
 }
 
 static std::vector<const SymmetryKAtomRotation*> build_rotations_by_from(
@@ -1883,6 +1925,7 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
 
     global::profiler.start("gf_check_same_imagtimes", LIBRPA_VERBOSE_DEBUG);
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
+    check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
     global::profiler.stop("gf_check_same_imagtimes");
 
     std::vector<int> n_Rs_all, Rs_all;
@@ -1965,16 +2008,28 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
 
             global::profiler.start("gf_scale_wfc", LIBRPA_VERBOSE_DEBUG);
             std::vector<double> scales(n_states);
-#pragma omp parallel for schedule(static) if (n_states > 64)
-            for (int ib = 0; ib != n_states; ++ib)
+            int scaling_ok = 1;
+            std::string scaling_error;
+            try
             {
-                // green_spectral_amplitude carries the upstream time-ordered
-                // branch sign and covers the finite-temperature reference too.
-                scales[ib] = !band_mask.empty() && !band_mask[ib]
-                    ? 0.0
-                    : mf.green_spectral_amplitude(
-                          ispin, ik, ib, tau, 1.0 / static_cast<double>(n_kpoints));
+                parallel_for_checked(static_cast<std::size_t>(n_states),
+                    [&](const std::size_t ib_idx)
+                    {
+                        const int ib = static_cast<int>(ib_idx);
+                        // green_spectral_amplitude carries the upstream time-ordered
+                        // branch sign and covers the finite-temperature reference too.
+                        scales[ib] = !band_mask.empty() && !band_mask[ib]
+                            ? 0.0
+                            : mf.green_spectral_amplitude(
+                                  ispin, ik, ib, tau, 1.0 / static_cast<double>(n_kpoints));
+                    }, 65);
             }
+            catch (const std::exception &e)
+            {
+                scaling_ok = 0;
+                scaling_error = e.what();
+            }
+            agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
 
             scaled_wfc_ket = C_ZERO;
             if (wfc_ket != nullptr && wfc_size_loc > 0)
@@ -2172,6 +2227,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
     }
 
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
+    check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
     std::vector<int> n_Rs_all, Rs_all;
     int nR_max;
     collect_Rs(Rs, n_Rs_all, Rs_all, nR_max, kblacs_ctxt.comm_kpoint_h);
@@ -2273,15 +2329,27 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                     static_cast<double>(star.members.size()) / full_k_count;
 
                 std::vector<double> scales(n_states);
-#pragma omp parallel for schedule(static) if (n_states > 64)
-                for (int ib = 0; ib != n_states; ++ib)
+                int scaling_ok = 1;
+                std::string scaling_error;
+                try
                 {
-                    // green_spectral_amplitude carries the upstream time-ordered
-                    // branch sign and covers the finite-temperature reference too.
-                    scales[ib] = !band_mask.empty() && !band_mask[ib]
-                        ? 0.0
-                        : mf.green_spectral_amplitude(ispin, ik, ib, tau, kpoint_weight);
+                    parallel_for_checked(static_cast<std::size_t>(n_states),
+                        [&](const std::size_t ib_idx)
+                        {
+                            const int ib = static_cast<int>(ib_idx);
+                            // green_spectral_amplitude carries the upstream time-ordered
+                            // branch sign and covers the finite-temperature reference too.
+                            scales[ib] = !band_mask.empty() && !band_mask[ib]
+                                ? 0.0
+                                : mf.green_spectral_amplitude(ispin, ik, ib, tau, kpoint_weight);
+                        }, 65);
                 }
+                catch (const std::exception &e)
+                {
+                    scaling_ok = 0;
+                    scaling_error = e.what();
+                }
+                agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
 
                 scaled_wfc_ket = C_ZERO;
                 if (wfc_ket != nullptr && wfc_size_loc > 0)
@@ -2484,6 +2552,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
         throw LIBRPA_RUNTIME_ERROR("wave-function and Green's-function descriptors must use the same BLACS context");
 
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
+    check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
 
     const auto atom_nw = atbasis_wfc.get_atom_nb_map();
     const auto wfc_layouts = atbasis_wfc.has_l_shells()
@@ -2602,22 +2671,35 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
 
                 const bool thermal = mf.get_fermi_dirac_reference().enabled;
                 std::vector<double> scales(n_states);
-#pragma omp parallel for schedule(static) if (n_states > 64)
-                for (int ib = 0; ib != n_states; ++ib)
+                int scaling_ok = 1;
+                std::string scaling_error;
+                try
                 {
-                    // master_ghj: the finite-temperature Fermi-Dirac amplitude
-                    // carries its own exponential and branch sign.
-                    if (thermal)
-                    {
-                        scales[ib] = mf.green_spectral_amplitude(ispin, ik, ib, tau, kpoint_weight);
-                        continue;
-                    }
-                    const double wg_occ = mf.get_weight()[ispin](ik, ib) * scale_spin;
-                    const double prefac = gf_imagtime_weight(tau, wg_occ, kpoint_weight);
-                    double scale = -tau * (mf.get_eigenvals()[ispin](ik, ib) - mf.get_efermi());
-                    if (scale > 0.0) scale = 0.0;
-                    scales[ib] = std::exp(scale) * prefac;
+                    parallel_for_checked(static_cast<std::size_t>(n_states),
+                        [&](const std::size_t ib_idx)
+                        {
+                            const int ib = static_cast<int>(ib_idx);
+                            // master_ghj: the finite-temperature Fermi-Dirac amplitude
+                            // carries its own exponential and branch sign.
+                            if (thermal)
+                            {
+                                scales[ib] = mf.green_spectral_amplitude(
+                                    ispin, ik, ib, tau, kpoint_weight);
+                                return;
+                            }
+                            const double wg_occ = mf.get_weight()[ispin](ik, ib) * scale_spin;
+                            const double prefac = gf_imagtime_weight(tau, wg_occ, kpoint_weight);
+                            double scale = -tau * (mf.get_eigenvals()[ispin](ik, ib) - mf.get_efermi());
+                            if (scale > 0.0) scale = 0.0;
+                            scales[ib] = std::exp(scale) * prefac;
+                        }, 65);
                 }
+                catch (const std::exception &e)
+                {
+                    scaling_ok = 0;
+                    scaling_error = e.what();
+                }
+                agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
 
                 // Four source blocks G^{ab}(k_ibz, tau), zero-filled when a
                 // (bra, ket) wfc channel is missing. pgemm is collective over
