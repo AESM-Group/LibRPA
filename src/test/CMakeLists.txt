@@ -374,7 +374,7 @@ if(LIBRPA_USE_LIBRI)
   config_test(test_crpa_model 1)
 endif()
 
-if(LIBRPA_LIBRI_HAS_HARTREE)
+if(LIBRPA_LIBRI_HAS_HARTREE OR LIBRPA_USE_LIBGDLA)
   config_test(test_hartree 1)
   add_test(NAME test_hartree_mpi2 COMMAND mpirun -np 2 $<TARGET_FILE:test_hartree>)
   add_test(NAME test_hartree_mpi4 COMMAND mpirun -np 4 $<TARGET_FILE:test_hartree>)
