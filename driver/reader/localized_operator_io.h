@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
+#include <iosfwd>
 #include <string>
 
 #include "../../src/math/localized_operator.h"
@@ -18,8 +21,19 @@ librpa_int::LocalizedMatrix read_headwing_hamiltonian_csr(const std::string& fil
                                                           double energy_scale_ha);
 // Diagnostic model actually differentiated for one entering QSGW update.
 // Full complex CSR values are in eV; no entry threshold is applied.
+void write_headwing_hamiltonian_csr_stream(std::ostream& output,
+                                           const std::function<void()>& close_stream,
+                                           const std::string& filename,
+                                           const librpa_int::LocalizedMatrix& blocks);
 void write_headwing_hamiltonian_csr(const std::string& filename,
                                     const librpa_int::LocalizedMatrix& blocks);
+// Production text output writer for QSGW callback files, checking stream state
+// after explicit close so delayed close failures are never silently dropped.
+void write_qsgw_text_output_stream(std::ostream& output, const std::function<void()>& close_stream,
+                                   const char* text, std::size_t text_size,
+                                   const std::string& label);
+void write_qsgw_text_output(const std::string& path, const char* text, std::size_t text_size,
+                            bool append, const std::string& label);
 // Complete mixed/post-cut QSGW operator: Ha input, HContainer complex CSR17 in Ry.
 // Retain the complete H/S/r support union, padding missing H blocks with exact
 // zeros without changing the original S/r operators. Publish by atomic rename.
