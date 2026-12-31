@@ -467,11 +467,64 @@ static void check_thermal_imagtimes(const std::vector<double> &imagtimes,
             "finite-temperature Green's-function times must be finite and nonzero on every rank");
 }
 
-//! Worker exceptions captured by parallel_for_checked are rethrown locally.
-//! Agree on the failure across the ranks participating in the next collective
-//! before it is entered, so one failing rank cannot leave its peers hanging.
-static void agree_gf_scaling_status(int ok, const std::string &message,
-                                   const MpiCommHandler &comm_h)
+//! Besides the time argument, the thermal branch of green_spectral_amplitude
+//! rejects nonfinite energy relative to the chemical potential, a nonpositive
+//! temperature and a nonfinite k-point weight. Those values are owned by one
+//! k-point group, so rejecting them inside its local k loop would let the other
+//! groups enter the later comm_kpoint_h reductions and hang. Check the active
+//! inputs once, outside the unequal-length local k loops, on every rank.
+static void check_thermal_amplitude_inputs(const MeanField &mf,
+                                            const std::vector<bool> &band_mask,
+                                            const MpiCommHandler &comm_h)
+{
+    int valid = 1;
+    const auto &reference = mf.get_fermi_dirac_reference();
+    if (reference.enabled)
+    {
+        if (!std::isfinite(reference.kbt_ha) || !(reference.kbt_ha > 0.0)
+            || !std::isfinite(reference.chemical_potential_ha))
+            valid = 0;
+        const auto &eigenvals = mf.get_eigenvals();
+        for (std::size_t ispin = 0; valid && ispin != eigenvals.size(); ++ispin)
+        {
+            const auto &e = eigenvals[ispin];
+            for (int ik = 0; valid && ik != e.nr; ++ik)
+            {
+                for (int ib = 0; ib != e.nc; ++ib)
+                {
+                    if (static_cast<std::size_t>(ib) < band_mask.size() && !band_mask[ib])
+                        continue;
+                    if (!std::isfinite(e(ik, ib) - reference.chemical_potential_ha))
+                    {
+                        valid = 0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &valid, 1, MPI_INT, MPI_MIN, comm_h.comm);
+    if (!valid)
+        throw LIBRPA_RUNTIME_ERROR(
+            "finite-temperature Green's-function inputs must be finite on every rank");
+}
+
+//! Group-local agreement for a worker exception captured by
+//! parallel_for_checked. The ranks of one k-point BLACS group must reach the
+//! following pgemm collective together, so do not throw here: other k-point
+//! groups still have to reach the common global stage before any cross-group
+//! reduction. Returns the agreed status so the whole group can skip the work.
+static int agree_gf_scaling_status(int ok, const MpiCommHandler &comm_h)
+{
+    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm_h.comm);
+    return ok;
+}
+
+//! Common stage reached by every rank with the same number of calls, after the
+//! local k loops and before any comm_kpoint_h reduction. A failure confined to
+//! one k-point group is now visible globally, so every rank leaves together.
+static void finish_gf_scaling_status(int ok, const std::string &message,
+                                     const MpiCommHandler &comm_h)
 {
     MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm_h.comm);
     if (!ok)
@@ -1926,6 +1979,7 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
     global::profiler.start("gf_check_same_imagtimes", LIBRPA_VERBOSE_DEBUG);
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
     check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
+    check_thermal_amplitude_inputs(mf, band_mask, kblacs_ctxt.comm_global_h);
     global::profiler.stop("gf_check_same_imagtimes");
 
     std::vector<int> n_Rs_all, Rs_all;
@@ -1985,6 +2039,8 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
 
     for (const auto tau: imagtimes)
     {
+        int global_scaling_ok = 1;
+        std::string global_scaling_error;
         std::map<Vector3_Order<int>, Matz> gf_tau;
         for (const auto &R: Rs)
         {
@@ -2029,7 +2085,13 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
                 scaling_ok = 0;
                 scaling_error = e.what();
             }
-            agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
+            if (!agree_gf_scaling_status(scaling_ok, kblacs_ctxt.comm_blacs_h))
+            {
+                global_scaling_ok = 0;
+                if (global_scaling_error.empty()) global_scaling_error = scaling_error;
+                // The whole k-point BLACS group skips this source together.
+                continue;
+            }
 
             scaled_wfc_ket = C_ZERO;
             if (wfc_ket != nullptr && wfc_size_loc > 0)
@@ -2072,6 +2134,10 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
             global::profiler.stop("gf_pack_kmat");
         }
 
+        // Common stage: every rank finished its local k loop, and no
+        // comm_kpoint_h reduction has been entered yet.
+        finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
+                                 kblacs_ctxt.comm_global_h);
         wfc_gemm_workspace.release_device_buffers();
         if (fft)
         {
@@ -2228,6 +2294,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
 
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
     check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
+    check_thermal_amplitude_inputs(mf, band_mask, kblacs_ctxt.comm_global_h);
     std::vector<int> n_Rs_all, Rs_all;
     int nR_max;
     collect_Rs(Rs, n_Rs_all, Rs_all, nR_max, kblacs_ctxt.comm_kpoint_h);
@@ -2297,6 +2364,8 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
             const int nR_this = n_Rs_all[pid];
             if (nR_this < 1) continue;
 
+            int global_scaling_ok = 1;
+            std::string global_scaling_error;
             const std::size_t count =
                 static_cast<std::size_t>(nR_this) * block_size_total;
             if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()))
@@ -2349,7 +2418,13 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                     scaling_ok = 0;
                     scaling_error = e.what();
                 }
-                agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
+                if (!agree_gf_scaling_status(scaling_ok, kblacs_ctxt.comm_blacs_h))
+                {
+                    global_scaling_ok = 0;
+                    if (global_scaling_error.empty()) global_scaling_error = scaling_error;
+                    // The whole k-point BLACS group skips this source together.
+                    continue;
+                }
 
                 scaled_wfc_ket = C_ZERO;
                 if (wfc_ket != nullptr && wfc_size_loc > 0)
@@ -2445,6 +2520,9 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 }
             }
 
+            // Common stage before the cross-group reduction below.
+            finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
+                                     kblacs_ctxt.comm_global_h);
             if (batch.enabled()) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
             if (kblacs_ctxt.comm_kpoint_h.myid == pid)
             {
@@ -2553,6 +2631,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
 
     check_same_imagtimes(imagtimes, kblacs_ctxt.comm_global_h);
     check_thermal_imagtimes(imagtimes, mf, kblacs_ctxt.comm_global_h);
+    check_thermal_amplitude_inputs(mf, {}, kblacs_ctxt.comm_global_h);
 
     const auto atom_nw = atbasis_wfc.get_atom_nb_map();
     const auto wfc_layouts = atbasis_wfc.has_l_shells()
@@ -2648,6 +2727,8 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
             const int nR_this = n_Rs_all[pid];
             if (nR_this < 1) continue;
 
+            int global_scaling_ok = 1;
+            std::string global_scaling_error;
             const std::size_t count =
                 static_cast<std::size_t>(nR_this) * block_size_total;
             if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 4)
@@ -2699,7 +2780,13 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
                     scaling_ok = 0;
                     scaling_error = e.what();
                 }
-                agree_gf_scaling_status(scaling_ok, scaling_error, kblacs_ctxt.comm_blacs_h);
+                if (!agree_gf_scaling_status(scaling_ok, kblacs_ctxt.comm_blacs_h))
+                {
+                    global_scaling_ok = 0;
+                    if (global_scaling_error.empty()) global_scaling_error = scaling_error;
+                    // The whole k-point BLACS group skips this source together.
+                    continue;
+                }
 
                 // Four source blocks G^{ab}(k_ibz, tau), zero-filled when a
                 // (bra, ket) wfc channel is missing. pgemm is collective over
@@ -2850,6 +2937,9 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
                 }
             }
 
+            // Common stage before the cross-group reduction below.
+            finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
+                                     kblacs_ctxt.comm_global_h);
             const int packed_count = static_cast<int>(4 * count);
             if (kblacs_ctxt.comm_kpoint_h.myid == pid)
             {

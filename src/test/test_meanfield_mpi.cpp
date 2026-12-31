@@ -1,8 +1,10 @@
 #include "../core/meanfield_mpi.h"
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdlib>
+#include <limits>
 #include <dlfcn.h>
 #include <chrono>
 #include <iostream>
@@ -329,6 +331,12 @@ static void test_thermal_zero_time_rejected_collectively(
     const std::vector<Vector3_Order<double>> &kfrac_list,
     const std::vector<Vector3_Order<int>> &Rs);
 
+static void test_thermal_owner_only_input_rejected_collectively(
+    const MeanField &mf_base, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc_wfc, const ArrayDesc &desc_gf,
+    const std::vector<Vector3_Order<double>> &kfrac_list,
+    const std::vector<Vector3_Order<int>> &Rs);
+
 static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, bool full_mesh = false)
 {
     if (size_global < 2 || size_global % 2 != 0) return;
@@ -428,6 +436,8 @@ static void test_gf_cplx_imagtimes_Rs_kblacs_para_full_wfc(bool masked = false, 
 
     test_thermal_zero_time_rejected_collectively(
         mf, context, desc_wfc, desc_gf, kfrac_list, Rs);
+    test_thermal_owner_only_input_rejected_collectively(
+        mf, context, desc_wfc, desc_gf, kfrac_list, Rs);
 }
 
 // A thermal reference with a single active band and tau == 0 makes
@@ -453,6 +463,63 @@ static void test_thermal_zero_time_rejected_collectively(
         caught = 1;
         if (myid_global == 0)
             std::cout << "collective zero-time rejection: " << e.what() << std::endl;
+    }
+    int all_caught = 0;
+    MPI_Allreduce(&caught, &all_caught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    assert(all_caught == 1);
+}
+
+// A malformed thermal input owned by a single k-point group must be rejected
+// before the unequal-length local k loops: a group-local throw there would
+// leave the other groups waiting in the later comm_kpoint_h reductions.
+static void test_thermal_owner_only_input_rejected_collectively(
+    const MeanField &mf_base, const KPointBlacsParallelContext &context,
+    const ArrayDesc &desc_wfc, const ArrayDesc &desc_gf,
+    const std::vector<Vector3_Order<double>> &kfrac_list,
+    const std::vector<Vector3_Order<int>> &Rs)
+{
+    MeanField mf = mf_base;
+    mf.set_fermi_dirac_reference(make_fermi_dirac_reference(0.1, 0.0, 2.0, 1.0e-12));
+
+    // A healthy thermal reference must still complete on every rank, so the
+    // new collectives do not disturb the pgemm / Fourier sequence.
+    int healthy = 0;
+    try
+    {
+        const auto gf = get_gf_cplx_imagtimes_Rs_kblacs_para(
+            0, mf, kfrac_list, {0.5}, Rs, context, desc_wfc, desc_gf);
+        healthy = gf.size() == 1 ? 1 : 0;
+    }
+    catch (const std::exception &e)
+    {
+        if (myid_global == 0)
+            std::cout << "unexpected healthy thermal rejection: " << e.what() << std::endl;
+    }
+    int all_healthy = 0;
+    MPI_Allreduce(&healthy, &all_healthy, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    assert(all_healthy == 1);
+
+    // Corrupt eigenvalue (ik=1, ib=2) only on the ranks that own that k point.
+    const auto &iks_local = context.kpoints_local();
+    const bool owns = std::find(iks_local.begin(), iks_local.end(), 1) != iks_local.end();
+    if (owns)
+        mf.get_eigenvals()[0](1, 2) = std::numeric_limits<double>::quiet_NaN();
+    int owners_here = owns ? 1 : 0, owners_total = 0;
+    MPI_Allreduce(&owners_here, &owners_total, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    assert(owners_total > 0);
+    if (context.comm_kpoint_h.nprocs > 1) assert(owners_total < size_global);
+
+    int caught = 0;
+    try
+    {
+        (void)get_gf_cplx_imagtimes_Rs_kblacs_para(
+            0, mf, kfrac_list, {0.5}, Rs, context, desc_wfc, desc_gf);
+    }
+    catch (const std::exception &e)
+    {
+        caught = 1;
+        if (myid_global == 0)
+            std::cout << "owner-only thermal input rejection: " << e.what() << std::endl;
     }
     int all_caught = 0;
     MPI_Allreduce(&caught, &all_caught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
