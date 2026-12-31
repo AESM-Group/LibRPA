@@ -1,3 +1,4 @@
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../core/chi0.h"
 #include "../core/gw.h"
 #include "../io/global_io.h"
 #include "../io/output_matrix.h"
@@ -203,6 +205,88 @@ void test_shrink(bool reduced)
         if (comm.is_root()) fs::remove_all(gw.output_dir);
     });
 }
+
+void test_shrink_sheared_mesh_unfold()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    BlacsCtxtHandler blacs(comm.comm);
+    blacs.init();
+    blacs.set_square_grid();
+
+    // Sheared 5x1x1 mesh where Cartesian x keys 0, 1, 2 differ by integers.
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({0.4, 5.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 5.0});
+    const double k = TWO_PI / 5.0 / 0.4;
+    pbc.set_kgrids_kvec(
+        5, 1, 1,
+        {0.0, 0.0, 0.0, k, 0.0, 0.0, 2.0 * k, 0.0, 0.0, 3.0 * k, 0.0, 0.0, 4.0 * k, 0.0, 0.0},
+        {0.2, 0.2, 0.2, 0.2, 0.2});
+    pbc.set_kq_mapping({0, 1, 2, 3, 4}, {});
+
+    AtomicBasis basis(std::vector<std::size_t>{1});
+    AtomicBasis expanded(std::vector<std::size_t>{2});
+    MeanField mf(1, 5, 1, 1, 1);
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.5, 0.5, 0.5, 0.5);
+    KPointBlacsParallelContext ctx(KPointBlacsProcessShape{1, comm.nprocs}, comm.comm, 5);
+    auto desc = ctx.create_array_desc(1, 1, 1, 1);
+    SymmetryContext symmetry;
+    Chi0 chi0(mf, basis, basis, pbc, symmetry, grids, ctx, desc, false, false);
+
+    std::map<Vector3_Order<double>, ComplexMatrix> sinvS;
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old Wc_q;
+    // q = 2/5 and 3/5 (Cartesian x = 1.0 and 1.5) represent transfers screened to zero.
+    const std::array<double, 5> wc_vals = {1.8, 1.25, 0.0, 0.0, 0.75};
+    const auto local = dispatch_upper_triangular_tasks(1, blacs.myid, blacs.nprows, blacs.npcols,
+                                                       blacs.myprow, blacs.mypcol);
+    for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
+    {
+        const auto &q = pbc.klist_coul[iq];
+        auto &u = sinvS[q];
+        u.create(1, 2);
+        u(0, 0) = 1.0;
+        u(0, 1) = 0.25 * static_cast<double>(iq + 1);
+        if (!local.empty())
+        {
+            auto &tile = Wc_q[0][0][q] = Matz(1, 1, MAJOR::ROW);
+            tile(0, 0) = cplxdb(wc_vals[iq], 0.0);
+        }
+    }
+
+    chi0.unfold_abfs_Wc_q(sinvS, Wc_q, pbc.klist_coul, expanded, blacs);
+    if (!local.empty())
+    {
+        for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
+        {
+            const auto &q = pbc.klist_coul[iq];
+            const auto &tile = Wc_q.at(0).at(0).at(q);
+            assert(tile.nr() == 2 && tile.nc() == 2);
+            const auto &u = sinvS.at(q);
+            for (int r = 0; r < 2; ++r)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const cplxdb expected = std::conj(u(0, r)) * wc_vals[iq] * u(0, c);
+                    assert(std::abs(tile(r, c) - expected) < 1e-12);
+                }
+        }
+    }
+
+    // Wrong compressed dimensions must fail collectively rather than writing out of bounds.
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old bad_Wc_q;
+    if (!local.empty()) bad_Wc_q[0][0][pbc.klist_coul[0]] = Matz(2, 2, MAJOR::ROW);
+    int threw = 0;
+    try
+    {
+        chi0.unfold_abfs_Wc_q(sinvS, bad_Wc_q, pbc.klist_coul, expanded, blacs);
+    }
+    catch (const std::runtime_error &)
+    {
+        threw = 1;
+    }
+    int threw_all = 0;
+    comm.allreduce(&threw, &threw_all, 1, MPI_SUM);
+    assert(threw_all == comm.nprocs);
+}
 }
 
 int main(int argc, char **argv)
@@ -213,6 +297,7 @@ int main(int argc, char **argv)
     global::init_global_io(false, "stdout", false);
     test_shrink(false);
     test_shrink(true);
+    test_shrink_sheared_mesh_unfold();
     global::finalize_global_io();
     global::finalize_global_mpi();
     MPI_Finalize();
