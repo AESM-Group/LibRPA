@@ -597,6 +597,109 @@ void test_malformed_block_fails_collectively(bool gw)
 #endif
 }
 
+void test_screened_replacement_erases_stale_block()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    const bool owner = comm.myid == 0;
+    const double threshold = 0.1;
+
+    auto set_pair = [&](LibrpaHandler *h, int ik, int i, int j, std::complex<double> val, double thr) {
+        const double re = val.real(), im = val.imag();
+        const double packed[] = {re, im};
+        librpa_set_aux_bare_coulomb_k_atom_pair_packed(h, ik, i, j, 1, 1, packed, thr);
+        librpa_set_aux_cut_coulomb_k_atom_pair(h, ik, i, j, 1, 1, &re, &im, thr);
+    };
+    auto setup_delocalized_exx = [&](LibrpaHandler *h) {
+        const auto d = api::get_dataset_instance(h);
+        const double s = 1.0 / std::sqrt(2.0);
+        for (int ik = 0; ik < 3; ++ik)
+        {
+            ComplexMatrix wfc(2, 2);
+            wfc(0, 0) = s;
+            wfc(0, 1) = s;
+            wfc(1, 0) = s;
+            wfc(1, 1) = -s;
+            d->mf.get_eigenvectors()[0][0][ik] = std::move(wfc);
+        }
+#ifdef LIBRPA_USE_LIBRI
+        if (comm.is_root())
+        {
+            RI::Tensor<double> c({1, 1, 1});
+            c(0, 0, 0) = 0.5;
+            d->cs_data.data_libri[1][{1, {0, 0, 0}}] = c;
+        }
+#endif
+    };
+
+    auto handler = make_exx_handler(comm);
+    auto fresh = make_exx_handler(comm);
+    setup_delocalized_exx(handler.get());
+    setup_delocalized_exx(fresh.get());
+    const auto ds = api::get_dataset_instance(handler.get());
+    const auto ds_fresh = api::get_dataset_instance(fresh.get());
+
+    if (owner)
+    {
+        for (int ik = 0; ik < 3; ++ik)
+        {
+            set_pair(handler.get(), ik, 0, 0, {2.0, 0.0}, threshold);
+            set_pair(handler.get(), ik, 1, 1, {2.0, 0.0}, threshold);
+            set_pair(fresh.get(), ik, 0, 0, {2.0, 0.0}, threshold);
+            set_pair(fresh.get(), ik, 1, 1, {2.0, 0.0}, threshold);
+        }
+        // First supply off-diagonal blocks retained by the complex modulus.
+        set_pair(handler.get(), 1, 0, 1, {0.08, 0.08}, threshold);
+        set_pair(handler.get(), 2, 0, 1, {0.08, -0.08}, threshold);
+        set_pair(handler.get(), 1, 1, 0, {0.08, -0.08}, threshold);
+        set_pair(handler.get(), 2, 1, 0, {0.08, 0.08}, threshold);
+        assert(ds->vq.at(0).at(1).size() == 2 && ds->vq_cut.at(0).at(1).size() == 2);
+
+        // Replace those transfers with screened zeros on the same handler.
+        for (int ik : {1, 2})
+        {
+            set_pair(handler.get(), ik, 0, 1, {0.0, 0.0}, threshold);
+            set_pair(handler.get(), ik, 1, 0, {0.0, 0.0}, threshold);
+        }
+        assert(ds->vq.at(0).count(1) == 0 && ds->vq.at(1).count(0) == 0);
+        assert(ds->vq_cut.at(0).count(1) == 0 && ds->vq_cut.at(1).count(0) == 0);
+        assert(ds->vq.at(0).at(0).size() == 3 && ds->vq_cut.at(0).at(0).size() == 3);
+    }
+
+    const auto vr = FT_Vq(comm, ds->basis_aux, ds->symmetry_context, ds->vq_cut, ds->pbc, false, false);
+    const auto vr_fresh = FT_Vq(comm, ds_fresh->basis_aux, ds_fresh->symmetry_context, ds_fresh->vq_cut,
+                                ds_fresh->pbc, false, false);
+    assert(vr.count(0) == vr_fresh.count(0));
+    if (vr.count(0)) assert(vr.at(0).count(1) == 0);
+    for (const auto &[i, row] : vr_fresh)
+        for (const auto &[j, rmap] : row)
+            for (const auto &[r, mat] : rmap)
+                assert(std::abs((*vr.at(i).at(j).at(r))(0, 0) - (*mat)(0, 0)) < 1e-12);
+
+#ifdef LIBRPA_USE_LIBRI
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.use_symmetry_exx = LIBRPA_SWITCH_OFF;
+    opts.vq_threshold = threshold;
+    const int iks[] = {0, 1, 2};
+    std::array<double, 3> exx_replaced{}, exx_fresh{};
+    librpa_get_exx_pot_kgrid(handler.get(), &opts, 1, 3, iks, 0, 1, exx_replaced.data());
+    librpa_get_exx_pot_kgrid(fresh.get(), &opts, 1, 3, iks, 0, 1, exx_fresh.data());
+    for (std::size_t ik = 0; ik < exx_fresh.size(); ++ik)
+        assert(std::abs(exx_replaced[ik] - exx_fresh[ik]) < 1e-12);
+#endif
+
+    // Replacing one q-point removes only that key; replacing all prunes the outer atom map.
+    if (owner)
+    {
+        set_pair(handler.get(), 1, 0, 0, {0.05, -0.05}, threshold);
+        assert(ds->vq.at(0).at(0).size() == 2 && ds->vq.at(0).at(0).count(ds->pbc.klist.at(1)) == 0);
+        assert(ds->vq_cut.at(0).at(0).size() == 2 && ds->vq_cut.at(0).at(0).count(ds->pbc.klist.at(1)) == 0);
+        for (int ik : {0, 2}) set_pair(handler.get(), ik, 0, 0, {0.0, 0.0}, threshold);
+        assert(ds->vq.count(0) == 0 && ds->vq_cut.count(0) == 0);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -613,6 +716,7 @@ int main(int argc, char* argv[])
     test_screened_blocks_are_zero_in_qstar_restore();
     test_screened_qstars_on_sheared_lattice();
     test_input_threshold_uses_complex_modulus();
+    test_screened_replacement_erases_stale_block();
     test_malformed_symmetry_block_fails_collectively(true);
     test_malformed_symmetry_block_fails_collectively(false);
     test_malformed_block_fails_collectively(false);
