@@ -355,24 +355,136 @@ void test_symmetry_message_on_reordered_communicator()
     MPI_Comm_free(&split);
 }
 
-void test_malformed_symmetry_block_fails_collectively()
+void test_screened_blocks_are_zero_in_qstar_restore()
 {
     const auto &comm = global::mpi_comm_global_h;
-    if (comm.nprocs == 1) return;
+    // Without full_kmap the mesh lists only the representatives of the q-stars.
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    pbc.set_kgrids_kvec(3, 1, 1, {0.0, 0.0, 0.0, TWO_PI / 3.0, 0.0, 0.0}, {1.0 / 3.0, 2.0 / 3.0});
+    pbc.set_kq_mapping({0, 1}, {});
+    const auto symmetry = make_two_atom_inversion_context(pbc);
+    AtomicBasis basis(std::vector<std::size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+
+    // The off-diagonal pair is screened out at all q-points, then only at Gamma.
+    for (const double v01 : {0.0, 0.6})
+    {
+        atpair_k_cplx_mat_t vq;
+        for (const auto &q : pbc.klist)
+        {
+            add_scalar_vq_block(vq, 0, 0, q, 2.0);
+            add_scalar_vq_block(vq, 1, 1, q, 2.0);
+        }
+        if (v01 != 0.0) add_scalar_vq_block(vq, 0, 1, pbc.klist.at(1), v01);
+        scale_replicated_collective_input(vq);
+
+        bool replicated = false;
+        const auto vr = FT_Vq(comm, basis, symmetry, vq, pbc, true, true, &replicated);
+        for (const auto &r : pbc.Rlist)
+        {
+            const double diagonal = r == Vector3_Order<int>{0, 0, 0} ? 2.0 : 0.0;
+            const double off_diagonal = 2.0 * v01 * std::cos(TWO_PI * r.x / 3.0) / 3.0;
+            for (const atom_t i : {0, 1})
+                for (const atom_t j : {0, 1})
+                {
+                    const double expected = i == j ? diagonal : off_diagonal;
+                    const double actual = (*vr.at(i).at(j).at(r))(0, 0);
+                    if (std::abs(actual - expected) >= 1e-12)
+                        std::cerr << "Screened V(R): v01=" << v01 << " pair=(" << i << "," << j
+                                  << ") R=" << r.x << " actual=" << actual
+                                  << " expected=" << expected << std::endl;
+                    assert(std::abs(actual - expected) < 1e-12);
+                }
+        }
+        assert(replicated);
+    }
+}
+
+void test_screened_qstars_on_sheared_lattice()
+{
+    // The Cartesian components of q = 2/5 are integers here, as those of Gamma are.
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({0.4, 5.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 5.0});
+    const double k = TWO_PI / 5.0 / 0.4;
+    pbc.set_kgrids_kvec(5, 1, 1, {0.0, 0.0, 0.0, k, 0.0, 0.0, 2.0 * k, 0.0, 0.0}, {0.2, 0.4, 0.4});
+    pbc.set_kq_mapping({0, 1, 2}, {});
+    SymmetryContext symmetry;
+    symmetry.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}}, {{0, {0.0, 0.0, 0.0}}});
+    SymmetryOperation inversion;
+    inversion.rotation = Matrix3(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0);
+    symmetry.set_rspace_operations({SpaceGroupSymOp::IDENTITY, inversion});
+    symmetry.set_available();
+    symmetry.build_periodic_mappings(pbc, pbc.Rlist);
+    symmetry.build_rsh_rotations(
+        {-1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 0);
+    symmetry.build_kstar_member_rotations(0);
+    AtomicBasis basis(std::vector<std::size_t>{1});
+    basis.set_l_shells({{0}});
+
+    // V(q) = 1 + 0.8 cos(2 pi q) with a threshold of 1.5 keeps only Gamma.
+    atpair_k_cplx_mat_t vq;
+    add_scalar_vq_block(vq, 0, 0, pbc.klist.at(0), 1.8);
+    scale_replicated_collective_input(vq);
+    bool replicated = false;
+    const auto vr = FT_Vq(global::mpi_comm_global_h, basis, symmetry, vq, pbc, true, true, &replicated);
+    assert(replicated);
+    for (const auto &r : pbc.Rlist)
+        assert(std::abs((*vr.at(0).at(0).at(r))(0, 0) - 1.8 / 5.0) < 1e-12);
+}
+
+void test_input_threshold_uses_complex_modulus()
+{
+    std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> handler(
+        librpa_create_handler(global::mpi_comm_global_h.comm), librpa_destroy_handler);
+    const auto ds = api::get_dataset_instance(handler.get());
+    ds->pbc = make_full_pbc();
+    const auto stored = [&](const std::complex<double> value, const double threshold) {
+        const double re = value.real(), im = value.imag();
+        const double packed[] = {re, im};
+        ds->vq.clear();
+        ds->vq_cut.clear();
+        const auto h = handler.get();
+        librpa_set_aux_bare_coulomb_k_atom_pair(h, 1, 0, 0, 1, 1, &re, &im, threshold);
+        librpa_set_aux_bare_coulomb_k_atom_pair_packed(h, 1, 0, 1, 1, 1, packed, threshold);
+        librpa_set_aux_cut_coulomb_k_atom_pair(h, 1, 0, 0, 1, 1, &re, &im, threshold);
+        librpa_set_aux_cut_coulomb_k_atom_pair_packed(h, 1, 0, 1, 1, 1, packed, threshold);
+        if (!std::isnan(re))
+            for (auto *blocks : {&ds->vq, &ds->vq_cut})
+                for (const auto &entry : (*blocks)[0])
+                    assert((*entry.second.at(ds->pbc.klist.at(1)))(0, 0) == value);
+        return std::array<std::size_t, 2>{ds->vq[0].size(), ds->vq_cut[0].size()};
+    };
+    const std::array<std::size_t, 2> none{0, 0}, all{2, 2};
+    assert(stored({0.0, 0.5}, 0.1) == all);
+    assert(stored({0.5, 0.0}, 0.1) == all);
+    assert(stored({0.05, -0.05}, 0.1) == none);
+    // Only the modulus is above the threshold.
+    assert(stored({0.08, 0.08}, 0.1) == all);
+    assert(stored({0.1, 0.0}, 0.1) == all);
+    // A zero threshold keeps every block, also one with nonfinite input.
+    assert(stored({0.0, 0.0}, 0.0) == all);
+    assert(stored({std::nan(""), 0.0}, 0.0) == all);
+}
+
+void test_malformed_symmetry_block_fails_collectively(const bool wrong_atom)
+{
+    const auto &comm = global::mpi_comm_global_h;
     const auto pbc = make_reduced_pbc();
     auto symmetry = make_two_atom_inversion_context(pbc);
     AtomicBasis basis(std::vector<std::size_t>{1, 1});
     basis.set_l_shells({{0}, {0}});
     atpair_k_cplx_mat_t vq;
     const bool owner = comm.myid == comm.nprocs - 1;
-    if (owner) vq[0][1][pbc.klist.at(0)] = std::make_shared<ComplexMatrix>(2, 1);
+    if (owner && wrong_atom) add_scalar_vq_block(vq, 0, 2, pbc.klist.at(0), 1.0);
+    if (owner && !wrong_atom) vq[0][1][pbc.klist.at(0)] = std::make_shared<ComplexMatrix>(2, 1);
 
     std::string failure;
     try
     {
         FT_Vq(comm, basis, symmetry, vq, pbc, true, true);
     }
-    catch (const std::runtime_error &error)
+    catch (const std::exception &error)
     {
         failure = error.what();
     }
@@ -380,8 +492,10 @@ void test_malformed_symmetry_block_fails_collectively()
     int failed_ranks = 0;
     comm.allreduce(&failed, &failed_ranks, 1, MPI_SUM);
     assert(failed_ranks == comm.nprocs);
-    assert(failure.find(owner ? "block dimension mismatch" : "failed on another rank")
-           != std::string::npos);
+    if (!owner)
+        assert(failure.find("failed on another rank") != std::string::npos);
+    else if (!wrong_atom && comm.nprocs != 1)  // One rank finds the wrong shape later.
+        assert(failure.find("block dimension mismatch") != std::string::npos);
 }
 
 auto make_exx_handler(const MpiCommHandler &comm)
@@ -483,6 +597,109 @@ void test_malformed_block_fails_collectively(bool gw)
 #endif
 }
 
+void test_screened_replacement_erases_stale_block()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    const bool owner = comm.myid == 0;
+    const double threshold = 0.1;
+
+    auto set_pair = [&](LibrpaHandler *h, int ik, int i, int j, std::complex<double> val, double thr) {
+        const double re = val.real(), im = val.imag();
+        const double packed[] = {re, im};
+        librpa_set_aux_bare_coulomb_k_atom_pair_packed(h, ik, i, j, 1, 1, packed, thr);
+        librpa_set_aux_cut_coulomb_k_atom_pair(h, ik, i, j, 1, 1, &re, &im, thr);
+    };
+    auto setup_delocalized_exx = [&](LibrpaHandler *h) {
+        const auto d = api::get_dataset_instance(h);
+        const double s = 1.0 / std::sqrt(2.0);
+        for (int ik = 0; ik < 3; ++ik)
+        {
+            ComplexMatrix wfc(2, 2);
+            wfc(0, 0) = s;
+            wfc(0, 1) = s;
+            wfc(1, 0) = s;
+            wfc(1, 1) = -s;
+            d->mf.get_eigenvectors()[0][0][ik] = std::move(wfc);
+        }
+#ifdef LIBRPA_USE_LIBRI
+        if (comm.is_root())
+        {
+            RI::Tensor<double> c({1, 1, 1});
+            c(0, 0, 0) = 0.5;
+            d->cs_data.data_libri[1][{1, {0, 0, 0}}] = c;
+        }
+#endif
+    };
+
+    auto handler = make_exx_handler(comm);
+    auto fresh = make_exx_handler(comm);
+    setup_delocalized_exx(handler.get());
+    setup_delocalized_exx(fresh.get());
+    const auto ds = api::get_dataset_instance(handler.get());
+    const auto ds_fresh = api::get_dataset_instance(fresh.get());
+
+    if (owner)
+    {
+        for (int ik = 0; ik < 3; ++ik)
+        {
+            set_pair(handler.get(), ik, 0, 0, {2.0, 0.0}, threshold);
+            set_pair(handler.get(), ik, 1, 1, {2.0, 0.0}, threshold);
+            set_pair(fresh.get(), ik, 0, 0, {2.0, 0.0}, threshold);
+            set_pair(fresh.get(), ik, 1, 1, {2.0, 0.0}, threshold);
+        }
+        // First supply off-diagonal blocks retained by the complex modulus.
+        set_pair(handler.get(), 1, 0, 1, {0.08, 0.08}, threshold);
+        set_pair(handler.get(), 2, 0, 1, {0.08, -0.08}, threshold);
+        set_pair(handler.get(), 1, 1, 0, {0.08, -0.08}, threshold);
+        set_pair(handler.get(), 2, 1, 0, {0.08, 0.08}, threshold);
+        assert(ds->vq.at(0).at(1).size() == 2 && ds->vq_cut.at(0).at(1).size() == 2);
+
+        // Replace those transfers with screened zeros on the same handler.
+        for (int ik : {1, 2})
+        {
+            set_pair(handler.get(), ik, 0, 1, {0.0, 0.0}, threshold);
+            set_pair(handler.get(), ik, 1, 0, {0.0, 0.0}, threshold);
+        }
+        assert(ds->vq.at(0).count(1) == 0 && ds->vq.at(1).count(0) == 0);
+        assert(ds->vq_cut.at(0).count(1) == 0 && ds->vq_cut.at(1).count(0) == 0);
+        assert(ds->vq.at(0).at(0).size() == 3 && ds->vq_cut.at(0).at(0).size() == 3);
+    }
+
+    const auto vr = FT_Vq(comm, ds->basis_aux, ds->symmetry_context, ds->vq_cut, ds->pbc, false, false);
+    const auto vr_fresh = FT_Vq(comm, ds_fresh->basis_aux, ds_fresh->symmetry_context, ds_fresh->vq_cut,
+                                ds_fresh->pbc, false, false);
+    assert(vr.count(0) == vr_fresh.count(0));
+    if (vr.count(0)) assert(vr.at(0).count(1) == 0);
+    for (const auto &[i, row] : vr_fresh)
+        for (const auto &[j, rmap] : row)
+            for (const auto &[r, mat] : rmap)
+                assert(std::abs((*vr.at(i).at(j).at(r))(0, 0) - (*mat)(0, 0)) < 1e-12);
+
+#ifdef LIBRPA_USE_LIBRI
+    LibrpaOptions opts;
+    librpa_init_options(&opts);
+    opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+    opts.use_symmetry_exx = LIBRPA_SWITCH_OFF;
+    opts.vq_threshold = threshold;
+    const int iks[] = {0, 1, 2};
+    std::array<double, 3> exx_replaced{}, exx_fresh{};
+    librpa_get_exx_pot_kgrid(handler.get(), &opts, 1, 3, iks, 0, 1, exx_replaced.data());
+    librpa_get_exx_pot_kgrid(fresh.get(), &opts, 1, 3, iks, 0, 1, exx_fresh.data());
+    for (std::size_t ik = 0; ik < exx_fresh.size(); ++ik)
+        assert(std::abs(exx_replaced[ik] - exx_fresh[ik]) < 1e-12);
+#endif
+
+    // Replacing one q-point removes only that key; replacing all prunes the outer atom map.
+    if (owner)
+    {
+        set_pair(handler.get(), 1, 0, 0, {0.05, -0.05}, threshold);
+        assert(ds->vq.at(0).at(0).size() == 2 && ds->vq.at(0).at(0).count(ds->pbc.klist.at(1)) == 0);
+        assert(ds->vq_cut.at(0).at(0).size() == 2 && ds->vq_cut.at(0).at(0).count(ds->pbc.klist.at(1)) == 0);
+        for (int ik : {0, 2}) set_pair(handler.get(), ik, 0, 0, {0.0, 0.0}, threshold);
+        assert(ds->vq.count(0) == 0 && ds->vq_cut.count(0) == 0);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -496,7 +713,12 @@ int main(int argc, char* argv[])
     test_vq_to_full_vr_inversion_matches_full_bz();
     test_vq_to_full_vr_antiunitary_matches_full_bz();
     test_symmetry_message_on_reordered_communicator();
-    test_malformed_symmetry_block_fails_collectively();
+    test_screened_blocks_are_zero_in_qstar_restore();
+    test_screened_qstars_on_sheared_lattice();
+    test_input_threshold_uses_complex_modulus();
+    test_screened_replacement_erases_stale_block();
+    test_malformed_symmetry_block_fails_collectively(true);
+    test_malformed_symmetry_block_fails_collectively(false);
     test_malformed_block_fails_collectively(false);
     test_malformed_block_fails_collectively(true);
 

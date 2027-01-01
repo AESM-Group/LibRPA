@@ -1028,6 +1028,25 @@ void librpa_set_lri_coeff(LibrpaHandler* h, LibrpaParallelRouting routing, int I
                        use_shrink_aux ? "api_set_lri_coeff_shrink" : "api_set_lri_coeff");
 }
 
+static void _store_or_erase_aux_coulomb_block(
+    const librpa_int::Vector3_Order<double> &qvec, librpa_int::atom_t I, librpa_int::atom_t J,
+    const std::shared_ptr<librpa_int::ComplexMatrix> &vq_ptr,
+    librpa_int::atpair_k_cplx_mat_t &coulomb_mat, double vq_threshold)
+{
+    if (!(vq_ptr->get_max_abs() < vq_threshold))  // Retain the block if the computed maximum is NaN.
+    {
+        coulomb_mat[I][J][qvec] = vq_ptr;
+        return;
+    }
+    const auto row_it = coulomb_mat.find(I);
+    if (row_it == coulomb_mat.end()) return;
+    const auto col_it = row_it->second.find(J);
+    if (col_it == row_it->second.end()) return;
+    col_it->second.erase(qvec);
+    if (col_it->second.empty()) row_it->second.erase(col_it);
+    if (row_it->second.empty()) coulomb_mat.erase(row_it);
+}
+
 static void _set_aux_coulomb_k_atom_pair(const librpa_int::Vector3_Order<double> &qvec,
                                          librpa_int::atom_t I, librpa_int::atom_t J, size_t naux_mu, size_t naux_nu,
                                          const double* Vq_real_in, const double* Vq_imag_in,
@@ -1049,10 +1068,7 @@ static void _set_aux_coulomb_k_atom_pair(const librpa_int::Vector3_Order<double>
         }
     }
 
-    if ((*vq_ptr).real().absmax() >= vq_threshold)
-    {
-        coulomb_mat[I][J][qvec] = vq_ptr;
-    }
+    _store_or_erase_aux_coulomb_block(qvec, I, J, vq_ptr, coulomb_mat, vq_threshold);
 }
 
 static void _set_aux_coulomb_k_atom_pair_packed(
@@ -1075,10 +1091,7 @@ static void _set_aux_coulomb_k_atom_pair_packed(
         }
     }
 
-    if ((*vq_ptr).real().absmax() >= vq_threshold)
-    {
-        coulomb_mat[I][J][qvec] = vq_ptr;
-    }
+    _store_or_erase_aux_coulomb_block(qvec, I, J, vq_ptr, coulomb_mat, vq_threshold);
 }
 
 void librpa_set_aux_bare_coulomb_k_atom_pair(LibrpaHandler* h, int ik, int I, int J, int naux_mu,
