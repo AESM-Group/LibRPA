@@ -297,14 +297,17 @@ void test_shrink_reduced_full_kmap_boundary_unfold()
 
     // Reduced 4x1x1 mesh where the full_kmap boundary point is -1/2 while the
     // SCF representative is +1/2 (differing by one reciprocal lattice vector).
+    // With a1 = (0.75, 5, 0), +1/2 (Cartesian x = 2/3) and -1/4 (x = -1/3)
+    // differ by 1 in Cartesian x despite belonging to different q-stars.
     PeriodicBoundaryData pbc;
-    pbc.set_latvec({1.0, 5.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 5.0});
+    pbc.set_latvec({0.75, 5.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 5.0});
+    const double kx_unit = 1.0 / 0.75;
     pbc.set_irreducible_kgrids_kvec(
         4, 1, 1,
-        {0.0, 0.0, 0.0, TWO_PI * 0.25, 0.0, 0.0, TWO_PI * 0.5, 0.0, 0.0},
+        {0.0, 0.0, 0.0, TWO_PI * 0.25 * kx_unit, 0.0, 0.0, TWO_PI * 0.5 * kx_unit, 0.0, 0.0},
         {{{0.0, 0.0, 0.0}},
-         {{0.25, 0.0, 0.0}, {-0.25, 0.0, 0.0}},
-         {{-0.5, 0.0, 0.0}}});
+         {{0.25 * kx_unit, 0.0, 0.0}, {-0.25 * kx_unit, 0.0, 0.0}},
+         {{-0.5 * kx_unit, 0.0, 0.0}}});
     pbc.set_kq_mapping({0, 1, 2}, {});
 
     SymmetryContext symmetry;
@@ -324,6 +327,7 @@ void test_shrink_reduced_full_kmap_boundary_unfold()
     expanded.set_l_shells({{0, 0}});
 
     // Restore sinvS onto full_kmap keys (storing -1/2 instead of +1/2).
+    // U(f) = [1, 0.2 cos(2 pi f)] gives [1, -0.2] at +/-1/2 and [1, 0] at +/-1/4.
     const auto view = build_symmetry_qpoint_view(symmetry, pbc, true);
     std::map<Vector3_Order<double>, ComplexMatrix> input_sinvS;
     for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
@@ -331,7 +335,7 @@ void test_shrink_reduced_full_kmap_boundary_unfold()
         auto &u = input_sinvS[pbc.klist[iq]];
         u.create(1, 2);
         u(0, 0) = 1.0;
-        u(0, 1) = 0.0;
+        u(0, 1) = 0.2 * std::cos(TWO_PI * pbc.kfrac_list[iq].x);
     }
     auto sinvS = restore_symmetry_rectangular_q_map(
         input_sinvS, pbc, view, symmetry, basis, expanded);
@@ -360,11 +364,16 @@ void test_shrink_reduced_full_kmap_boundary_unfold()
     {
         for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
         {
-            const auto &tile = Wc_q.at(0).at(0).at(pbc.klist_coul[iq]);
+            const auto &q = pbc.klist_coul[iq];
+            const auto &tile = Wc_q.at(0).at(0).at(q);
+            const auto &u = input_sinvS.at(q);
             assert(tile.nr() == 2 && tile.nc() == 2);
-            assert(std::abs(tile(0, 0) - cplxdb(wc_vals[iq], 0.0)) < 1e-12);
-            assert(std::abs(tile(0, 1)) < 1e-12 && std::abs(tile(1, 0)) < 1e-12);
-            assert(std::abs(tile(1, 1)) < 1e-12);
+            for (int r = 0; r < 2; ++r)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const cplxdb expected = std::conj(u(0, r)) * wc_vals[iq] * u(0, c);
+                    assert(std::abs(tile(r, c) - expected) < 1e-12);
+                }
         }
     }
 

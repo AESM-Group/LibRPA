@@ -4,27 +4,34 @@
 
 ### Fixed
 
-- Fixed four errors in Coulomb screening and missing-block handling. For
-  complete inputs, the default `vq_threshold = 0` is not affected; for sparse
-  v1 inputs where the producer omits zero blocks before screening, the last
-  three errors also affect `vq_threshold = 0`.
+- Fixed Coulomb screening, missing-block handling, and compressed-GW unfolding
+  errors. Most affect positive `vq_threshold` or sparse v1 inputs where the
+  producer omits zero blocks; the compressed-GW unfolding fixes also affect
+  complete inputs at `vq_threshold = 0` on sheared lattices.
   - Coulomb input by atom pair compared only the real part of a block with
-    `vq_threshold`, so a block with a large imaginary part was lost. The error
-    depends on the input. It is present in releases through v0.10.0.
+    `vq_threshold`, so a block with a large imaginary part was lost, and
+    overwriting a retained block with a screened block left the stale block
+    active. Present in releases through v0.10.0.
   - On one MPI rank with `use_symmetry_exx = true` and a symmetry-reduced
     k-mesh, one screened or producer-omitted block turned off the q-star
     reconstruction, and EXX used an incorrect `V(R)`. Missing blocks now count
     as zero, as they do on several ranks. In a two-atom BN test with a
     threshold of 5 Ha, exchange energies differed from the four-rank result by
-    up to 76 eV. This error is present in v0.7.0 through v0.10.0.
+    up to 76 eV. Present in v0.7.0 through v0.10.0.
   - The q-star reconstruction could replace a screened or missing block with
-    the block of another q-point. This needs a lattice where the Cartesian
-    components of the two q-points differ by integers, in units of 2π/Bohr. It
-    is present in v0.7.0 through v0.10.0.
+    the block of another q-point when their Cartesian components differed by
+    integers in units of 2π/Bohr. Present in v0.7.0 through v0.10.0.
   - RPA with the LibRI or atom-pair routing and GW stopped with an error when
     screening or sparse input omitted a block at some q-points only, or the
     block between two atoms. These blocks now count as zero. RPA with the R-tau
-    routing and Gamma head/wing still need all blocks.
+    routing still needs all blocks.
+  - Compressed-basis GW unfolding (`use_shrink_abfs = true`) matched q-points
+    by Cartesian components modulo integers, which could overwrite distinct
+    `Wc` blocks (and write out of bounds when compressed and full basis sizes
+    differed, v0.7.0–v0.10.0) or select another star's projection on reduced
+    grids (v0.9.0–v0.10.0). Unfolding now uses exact `Wc` keys, validates
+    compressed block shapes collectively, and resolves equivalent `sinvS`
+    projections in fractional coordinates with reciprocal-lattice gauge phases.
 
 - Fixed a signed-integer overflow in the QSGW shifted-reference cut (`qsgw_cut_mode = 1`)
   when `qsgw_unoccupied_keep > INT_MAX - occupied` (present from v0.9.0 through v0.10.0).
