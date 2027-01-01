@@ -1379,40 +1379,41 @@ class StarFourierBatch
     std::vector<cplxdb> data_;
     std::size_t elements_;
     bool ready_ = false;
+    bool prepared_ = true;
 
 public:
     StarFourierBatch(const SymmetryContext &ctx, const std::vector<int> &counts,
                      const std::vector<int> &rs, int stride, int nao, std::size_t elements)
         : elements_(elements)
     {
-        // Use global dimensions so empty BLACS owners make the same choice.
-        constexpr std::size_t limit = (192u << 20) / sizeof(cplxdb);
-        const auto n = ctx.count_kstar_members();
-        if (nao <= 0 || n <= 1 || n > limit / nao / nao) return;
-        std::vector<K> full;
-        for (const auto &star : ctx.kstars)
-            for (const auto &member : star.members) full.push_back(member.k_bz);
-        auto mesh = SpatialFFT::mesh_period(full);
-        if (!mesh) return;
-
-        std::map<R, std::size_t> index;
-        slots_.resize(rs.size() / 3);
-        for (std::size_t p = 0; p < counts.size(); ++p)
-            for (int i = 0; i < counts[p]; ++i)
-            {
-                const auto j = p * stride + i;
-                const R r{rs[3*j], rs[3*j+1], rs[3*j+2]};
-                auto slot = index.emplace(r, cells_.size());
-                if (slot.second) cells_.push_back(r);
-                slots_[j] = slot.first->second;
-            }
-        if (cells_.size() > n || cells_.size() <= 1) return;
-        mesh_ = mesh;
-        data_.resize(n * elements);
+        // A rank-local allocation failure here must not become a rank-local
+        // throw: the caller agrees on the status across comm_global_h and
+        // selects one common path before anybody enters its local k loop.
+        try
+        {
+            prepare(ctx, counts, rs, stride, nao);
+        }
+        catch (...)
+        {
+            prepared_ = false;
+            disable();
+        }
     }
 
+    //! False only when preparation threw (normally bad_alloc on this rank).
+    bool prepared() const { return prepared_; }
     bool enabled() const { return mesh_.has_value(); }
     bool ready() const { return ready_; }
+    //! Common fallback: drop the FFT workspace and use direct phase sums.
+    void disable()
+    {
+        mesh_.reset();
+        local_k_.clear();
+        cells_.clear();
+        slots_.clear();
+        std::vector<cplxdb>().swap(data_);
+        ready_ = false;
+    }
     void append(const K &k, const symmetry_atom_block_matrix_map_t &blocks,
                 const std::map<atpair_t, std::size_t> &offsets, double scale)
     {
@@ -1454,7 +1455,49 @@ public:
             std::copy_n(data_.data() + slots_[start + i] * elements_, elements_,
                         dest.data() + i * elements_);
     }
+
+private:
+    void prepare(const SymmetryContext &ctx, const std::vector<int> &counts,
+                 const std::vector<int> &rs, int stride, int nao)
+    {
+        // Use global dimensions so empty BLACS owners make the same choice.
+        constexpr std::size_t limit = (192u << 20) / sizeof(cplxdb);
+        const auto n = ctx.count_kstar_members();
+        if (nao <= 0 || n <= 1 || n > limit / nao / nao) return;
+        std::vector<K> full;
+        for (const auto &star : ctx.kstars)
+            for (const auto &member : star.members) full.push_back(member.k_bz);
+        auto mesh = SpatialFFT::mesh_period(full);
+        if (!mesh) return;
+
+        std::map<R, std::size_t> index;
+        slots_.resize(rs.size() / 3);
+        for (std::size_t p = 0; p < counts.size(); ++p)
+            for (int i = 0; i < counts[p]; ++i)
+            {
+                const auto j = p * stride + i;
+                const R r{rs[3*j], rs[3*j+1], rs[3*j+2]};
+                auto slot = index.emplace(r, cells_.size());
+                if (slot.second) cells_.push_back(r);
+                slots_[j] = slot.first->second;
+            }
+        if (cells_.size() > n || cells_.size() <= 1) return;
+        mesh_ = mesh;
+        data_.resize(n * elements_);
+    }
 };
+
+//! Collective participation for the reduced-star Fourier workspace. Agree on
+//! preparation over comm_global_h before any rank enters its local k loop; if
+//! any rank failed the extra allocation, all ranks take the direct phase-sum
+//! fallback so no k-point group can be left waiting in a reduction.
+static void agree_star_fourier_batch(StarFourierBatch &batch,
+                                    const MpiCommHandler &comm_global_h)
+{
+    int ok = batch.prepared() ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm_global_h.comm);
+    if (!ok) batch.disable();
+}
 
 std::map<Vector3_Order<int>, Matz> get_symmetry_restored_dmat_cplx_Rs_kblacs_para(
     int ispin, int ispinor_bra, int ispinor_ket, const MeanField &mf,
@@ -1550,6 +1593,7 @@ std::map<Vector3_Order<int>, Matz> get_symmetry_restored_dmat_cplx_Rs_kblacs_par
         build_symmetry_kstar_member_kfrac_targets(symmetry_context, pbc);
 
     StarFourierBatch batch(symmetry_context, n_Rs_all, Rs_all, nR_max, n_aos, block_size_total);
+    agree_star_fourier_batch(batch, kblacs_ctxt.comm_global_h);
     for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
     {
         const int nR_this = n_Rs_all[pid];
@@ -2364,6 +2408,7 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
         // The Green's-function amplitude already carries the tau branch sign.
         const double tau_sign = 1.0;
         StarFourierBatch batch(symmetry_context, n_Rs_all, Rs_all, nR_max, n_aos, block_size_total);
+        agree_star_fourier_batch(batch, kblacs_ctxt.comm_global_h);
         for (int pid = 0; pid != kblacs_ctxt.comm_kpoint_h.nprocs; ++pid)
         {
             const int nR_this = n_Rs_all[pid];

@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iterator>
 #include <map>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,6 +20,8 @@
 #include "../math/matrix_m.h"
 #include "../math/scalapack_connector.h"
 
+#include "../core/utils_atomic_basis_blacs.h"
+#include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
 #include "../utils/constants.h"
 #include "../utils/profiler.h"
@@ -32,6 +35,45 @@
 using namespace std;
 using namespace librpa_int;
 using namespace librpa_int::global;
+
+// Test-only allocation hook: fail exactly one allocation of a chosen size on
+// one rank, so the reduced-star Fourier batch can be exercised with a
+// controlled rank-local bad_alloc without relying on host overcommit.
+namespace
+{
+std::size_t fail_allocation_size = 0;
+int fail_allocation_hits = 0;
+}
+
+void* operator new(std::size_t size)
+{
+    if (fail_allocation_size != 0 && size == fail_allocation_size)
+    {
+        fail_allocation_size = 0;
+        ++fail_allocation_hits;
+        throw std::bad_alloc();
+    }
+    if (size == 0) size = 1;
+    if (void* p = std::malloc(size)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(size); }
+    catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new[](size); }
+    catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 static ArrayDesc make_permanent_wfc_desc(
     const KPointBlacsParallelContext &context, const int nao, const int nstates)
@@ -964,8 +1006,9 @@ static void test_gf_full_grid_representatives(bool antiunitary)
         auto mf = build_two_atom_full_bz_meanfield_from_kstar(antiunitary);
         const auto direct = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, taus, Rs_all);
         const auto desc = context.create_array_desc(2, 2);
-        double max_diff = 0.0;
-        const auto compare = [&](const auto &expected) {
+        double max_diff_serial = 0.0;
+        double max_diff_ordinary = 0.0;
+        const auto compare = [&](const auto &expected, double &max_out) {
             const auto result = get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 0, 0, 0, mf, ks, taus, Rs, context, desc, desc, ctx, pbc, basis);
             for (double tau : taus)
@@ -976,7 +1019,7 @@ static void test_gf_full_grid_representatives(bool antiunitary)
                             const double diff = std::abs(result.at(tau).at(r)(i, j)
                                                          - expected.at(tau).at(r)(i, j));
                             assert(diff < 1e-12);
-                            max_diff = std::max(max_diff, diff);
+                            max_out = std::max(max_out, diff);
                         }
         };
         assert(symmetry_allows_gf_reuse(mf, ctx, ks));
@@ -986,32 +1029,36 @@ static void test_gf_full_grid_representatives(bool antiunitary)
         mf.get_weight()[0](1, 0) = 0.5;
         assert(!symmetry_allows_gf_reuse(mf, ctx, ks));
         mf.get_weight()[0](1, 0) = 1.0;
-        compare(direct);
+        compare(direct, max_diff_serial);
         // With equivalent spectra the second wavefunction is never read.
         mf.get_eigenvectors()[0][0][1](0, 0) += cplxdb{0.3, 0.2};
-        compare(direct);
+        compare(direct, max_diff_serial);
         // Breaking the virtual spectrum requires a second source for
         // the pair. Its own Bloch phase and antiunitary map must cancel.
         mf.get_eigenvals()[0](1, 1) += 0.01;
         assert(symmetry_allows_gf_reuse(mf, ctx, ks));
         compare(get_gf_cplx_imagtimes_Rs_kblacs_para(
-            0, 0, 0, mf, ks, taus, Rs, context, desc, desc));
-        double sub_max = 0.0;
-        MPI_Allreduce(&max_diff, &sub_max, 1, MPI_DOUBLE, MPI_MAX,
+            0, 0, 0, mf, ks, taus, Rs, context, desc, desc), max_diff_ordinary);
+        double sub_max_serial = 0.0, sub_max_ordinary = 0.0;
+        MPI_Allreduce(&max_diff_serial, &sub_max_serial, 1, MPI_DOUBLE, MPI_MAX,
                       context.comm_global_h.comm);
-        if (myid_global == 0)
-            cout << "reduced-star zero-T layout k_groups="
-                 << context.comm_kpoint_h.nprocs
-                 << " distinct cells max|head - serial reference|=" << sub_max << endl;
+        MPI_Allreduce(&max_diff_ordinary, &sub_max_ordinary, 1, MPI_DOUBLE, MPI_MAX,
+                      context.comm_global_h.comm);
+        lib_printf_root("full-grid representative zero-T k_groups=%d distinct cells"
+                        " max|head - serial reference|=%g"
+                        " max|head - ordinary distributed builder|=%g\n",
+                        context.comm_kpoint_h.nprocs, sub_max_serial, sub_max_ordinary);
     }
     MPI_Comm_free(&comm);
 }
 
-// Zero-temperature density and Green-function results must agree with the
-// independent full-BZ Fourier sum. A single IBZ k-point cannot be split over
+// The reduced-star density/Green-function transform must agree with the
+// independent full-BZ Fourier sum. Its single IBZ k-point cannot be split over
 // several k-point groups (resolve_two_level_process_shape rejects that), so
-// this is the one-group layout; the multi-group layout with distinct cells is
-// covered by test_gf_full_grid_representatives below.
+// this measurement covers the one-group layout of this transform. The
+// multi-group full-grid representative transform is measured separately by
+// test_gf_full_grid_representatives above, and the reduced-star transform with
+// two reduction roots by test_reduced_kstar_two_owner_signs.
 static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
     bool masked = false, bool exclude_lowest = false, bool time_reversal = false)
 {
@@ -1095,9 +1142,208 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
     }
     double global_max = 0.0;
     MPI_Allreduce(&max_diff, &global_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
-    if (myid_global == 0)
-        cout << "reduced-star zero-T layout k_groups=1"
-             << " max|head - full-BZ reference|=" << global_max << endl;
+    lib_printf_root("reduced-star zero-T layout k_groups=1"
+                    " max|head - full-BZ reference|=%g\n", global_max);
+}
+
+// A three-point mesh reduced by time reversal has two representatives: Gamma
+// and the +/-1/3 pair. That is the smallest reduced star that can be split
+// over two k-point groups, so two different reduction roots can be checked.
+static SymmetryContext build_three_point_tr_kstar_context()
+{
+    SymmetryContext ctx;
+    ctx.set_available();
+    ctx.atom_to_type = {{0, 0}, {1, 0}};
+    ctx.input_coord_frac = {{0, {0.0, 0.0, 0.0}}, {1, {0.5, 0.0, 0.0}}};
+
+    SymmetryOperation identity_operation;
+    identity_operation.rotation.Identity();
+    identity_operation.translation = {0.0, 0.0, 0.0};
+    ctx.rspace_operations.push_back(identity_operation);
+    ctx.rsh_rotations.emplace_back();
+    ctx.rsh_rotations.back()[0] = ComplexMatrix(1, 1);
+    ctx.rsh_rotations.back()[0](0, 0) = {1.0, 0.0};
+
+    const auto identity_rotation = [](const atom_t atom) {
+        SymmetryKAtomRotation rotation;
+        rotation.atom_from = atom;
+        rotation.atom_to = atom;
+        rotation.atom_type = 0;
+        rotation.lmax = 0;
+        rotation.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
+        rotation.bloch_rsh_rotations[0](0, 0) = {1.0, 0.0};
+        return rotation;
+    };
+    const auto make_member = [&](const Vector3_Order<double> &k_bz, const bool time_reversal) {
+        SymmetryKStarMember member;
+        member.spatial_isym = 0;
+        member.k_bz = k_bz;
+        member.time_reversal = time_reversal;
+        member.atom_rotations = {identity_rotation(0), identity_rotation(1)};
+        return member;
+    };
+    SymmetryKStar gamma;
+    gamma.star_index = 0;
+    gamma.k_ibz = {0.0, 0.0, 0.0};
+    gamma.members.push_back(make_member({0.0, 0.0, 0.0}, false));
+    SymmetryKStar pair;
+    pair.star_index = 1;
+    pair.k_ibz = {1.0 / 3.0, 0.0, 0.0};
+    pair.members.push_back(make_member({1.0 / 3.0, 0.0, 0.0}, false));
+    pair.members.push_back(make_member({2.0 / 3.0, 0.0, 0.0}, true));
+    ctx.kstars = {gamma, pair};
+    return ctx;
+}
+
+static MeanField build_three_point_full_bz_meanfield()
+{
+    // Occupied orbitals (1,0) at Gamma and (1,+/-i)/sqrt(2) at the pair,
+    // eigenenergy -1 Ha and mu = 0; one occupied state with spin weight 2/3.
+    MeanField mf(1, 3, 1, 2);
+    mf.get_efermi() = 0.0;
+    const double s = 1.0 / std::sqrt(2.0);
+    for (int ik = 0; ik != 3; ++ik)
+    {
+        mf.get_eigenvals()[0](ik, 0) = -1.0;
+        mf.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        auto &wfc = mf.get_eigenvectors()[0][0][ik];
+        wfc.create(1, 2);
+        wfc(0, 0) = ik == 0 ? cplxdb{1.0, 0.0} : cplxdb{s, 0.0};
+        wfc(0, 1) = ik == 1 ? cplxdb{0.0, s}
+                  : ik == 2 ? cplxdb{0.0, -s}
+                            : cplxdb{0.0, 0.0};
+    }
+    return mf;
+}
+
+static MeanField build_three_point_reduced_meanfield(
+    const KPointBlacsParallelContext &context)
+{
+    // The reduced representative carries the weight of its whole star.
+    MeanField mf(1, 2, 1, 2);
+    mf.get_efermi() = 0.0;
+    const double s = 1.0 / std::sqrt(2.0);
+    for (int ik = 0; ik != 2; ++ik)
+    {
+        mf.get_eigenvals()[0](ik, 0) = -1.0;
+        mf.get_weight()[0](ik, 0) = ik == 0 ? 2.0 / 3.0 : 4.0 / 3.0;
+        if (context.kpoint_blacs_root_global_rank(ik) != myid_global) continue;
+        auto &wfc = mf.get_eigenvectors()[0][0][ik];
+        wfc.create(1, 2);
+        wfc(0, 0) = ik == 0 ? cplxdb{1.0, 0.0} : cplxdb{s, 0.0};
+        wfc(0, 1) = ik == 0 ? cplxdb{0.0, 0.0} : cplxdb{0.0, s};
+    }
+    return mf;
+}
+
+static void test_reduced_kstar_two_owner_signs(const int inject_target)
+{
+    if (size_global != 4) return; // two k-point groups, two BLACS ranks each
+    const auto ctx = build_three_point_tr_kstar_context();
+    const std::vector<Vector3_Order<double>> kfrac_full{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}, {2.0 / 3.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<double>> kfrac_ibz{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<int>> Rs_all{{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}};
+    const std::vector<double> taus{-0.25};
+    AtomicBasis basis(std::vector<size_t>{1, 1});
+    basis.set_l_shells({{0}, {0}});
+    PeriodicBoundaryData pbc;
+
+    KPointBlacsProcessShape shape(2, size_global / 2, false);
+    KPointBlacsParallelContext context(shape, mpi_comm_global_h.comm, 2);
+    // Distinct cell requests: group 0 owns {-1,0}, group 1 owns {+1}. The
+    // second reduction root is where reusing the first slot reverses signs.
+    const std::vector<Vector3_Order<int>> Rs =
+        context.comm_kpoint_h.myid == 0
+            ? std::vector<Vector3_Order<int>>{{-1, 0, 0}, {0, 0, 0}}
+            : std::vector<Vector3_Order<int>>{{1, 0, 0}};
+    const auto desc_wfc = context.create_array_desc(2, 1, 2, 1);
+    const auto desc_dm = context.create_array_desc(2, 2, 1, 1);
+    const auto mf = build_three_point_reduced_meanfield(context);
+    const auto mf_full = build_three_point_full_bz_meanfield();
+
+    // Independent full-BZ Fourier sum, deliberately not a library transform.
+    const auto reference = [&](const Vector3_Order<int> &R, const bool green) {
+        ComplexMatrix sum(2, 2);
+        for (int ik = 0; ik != 3; ++ik)
+        {
+            const double angle = -(kfrac_full[static_cast<std::size_t>(ik)] * R) * TWO_PI;
+            const cplxdb phase{std::cos(angle), std::sin(angle)};
+            const auto block = green
+                ? mf_full.get_gf_cplx_imagtime(0, 0, 0, ik, taus.front())
+                : mf_full.get_dmat_cplx(0, 0, 0, ik);
+            for (int i = 0; i != 2; ++i)
+                for (int j = 0; j != 2; ++j)
+                    sum(i, j) += phase * block(i, j);
+        }
+        return sum;
+    };
+
+    // The scheduler itself performs a collective, so every rank must compute
+    // its own local element count before only one rank arms the hook.
+    const auto distribution =
+        get_balanced_ap_distribution_for_consec_descriptor(basis, basis, desc_dm, true);
+    IndexScheduler sched;
+    sched.init(distribution, basis, basis, desc_dm, false);
+    std::size_t elements = 0;
+    for (const auto &pair : sched.atpairs)
+        elements += basis.get_atom_nb(pair.first) * basis.get_atom_nb(pair.second);
+    // arm_batch() targets exactly the StarFourierBatch data_ allocation on
+    // rank 0. inject_target 1 hits the density builder, 2 the GF builder.
+    const auto arm_batch = [&](const int target) {
+        fail_allocation_size = 0;
+        if (inject_target == target && myid_global == 0)
+            fail_allocation_size = 3 * elements * sizeof(cplxdb);
+    };
+    if (inject_target != 0) fail_allocation_hits = 0;
+    arm_batch(1);
+    const auto actual_dmat = get_symmetry_restored_dmat_cplx_Rs_kblacs_para(
+        0, 0, 0, mf, kfrac_ibz, Rs, context, desc_wfc, desc_dm, ctx, pbc, basis);
+    arm_batch(2);
+    const auto actual_gf = get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
+        0, 0, 0, mf, kfrac_ibz, taus, Rs, context, desc_wfc, desc_dm, ctx, pbc, basis);
+    fail_allocation_size = 0;
+    // Reaching this line on every rank proves no reduction peer was stranded;
+    // the injected rank must have consumed exactly one bad_alloc.
+    int all_hits = 0;
+    MPI_Allreduce(&fail_allocation_hits, &all_hits, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (inject_target != 0) assert(all_hits == 1);
+
+    double max_diff = 0.0;
+    for (const auto &R : Rs)
+    {
+        const auto &dmat = actual_dmat.at(R);
+        const auto &gf = actual_gf.at(taus.front()).at(R);
+        const auto expected_dmat = reference(R, false);
+        const auto expected_gf = reference(R, true);
+        for (int jloc = 0; jloc != desc_dm.n_loc(); ++jloc)
+        {
+            const int jglob = desc_dm.indx_l2g_c(jloc);
+            for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
+            {
+                const int iglob = desc_dm.indx_l2g_r(iloc);
+                const double dd = std::abs(dmat(iloc, jloc) - expected_dmat(iglob, jglob));
+                const double dg = std::abs(gf(iloc, jloc) - expected_gf(iglob, jglob));
+                assert(dd < 1e-12 && dg < 1e-12);
+                max_diff = std::max(max_diff, std::max(dd, dg));
+            }
+        }
+    }
+    // The second reduction root must keep the sign of the independent sum:
+    // D01(+1) = -sqrt(3)/6 and G01(+1,-0.25) = -exp(-0.25)*sqrt(3)/6.
+    if (context.comm_kpoint_h.myid == 1)
+    {
+        const Vector3_Order<int> plus_one{1, 0, 0};
+        const auto expected_dmat = reference(plus_one, false);
+        const auto expected_gf = reference(plus_one, true);
+        assert(std::abs(expected_dmat(0, 1) + std::sqrt(3.0) / 6.0) < 1e-8);
+        assert(std::abs(expected_gf(0, 1) + std::exp(-0.25) * std::sqrt(3.0) / 6.0) < 1e-8);
+    }
+    double global_max = 0.0;
+    MPI_Allreduce(&max_diff, &global_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    lib_printf_root("reduced-star 3-point TR two owners inject_target=%d max|head - independent Fourier|=%g injection_hits=%d\n",
+                    inject_target, global_max, all_hits);
 }
 
 static void test_dmat_kblacs_reduced_kstar_matches_symmetry_restore()
@@ -1649,6 +1895,12 @@ int main (int argc, char *argv[])
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(false, false, true);
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(true);
     test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(false, true);
+    // Reduced-star transform with two representatives, two k-point groups and
+    // distinct cell owners; the last two calls inject a rank-local batch
+    // allocation failure into each of the two builders in turn.
+    test_reduced_kstar_two_owner_signs(0);
+    test_reduced_kstar_two_owner_signs(1);
+    test_reduced_kstar_two_owner_signs(2);
     test_gf_kblacs_reduced_kstar_spinor_matches_serial_restore();
     test_gf_kblacs_rewritten_wfc_storage();
     test_dmat_kblacs_reduced_kstar_spinor_matches_serial_restore();
