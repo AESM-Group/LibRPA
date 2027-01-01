@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace librpa_int
 {
@@ -84,18 +85,32 @@ struct ComplexDoubleDouble
     cplxdb value() const { return {re.value(), im.value()}; }
 };
 
-// Evaluate one entry of P^H V P with double-double accumulation, then round to binary64.
+// Compute one column (V P)[:, ket] in 106-bit double-double precision so multiple
+// suspect bras sharing the same ket reuse it, keeping worst-case fallback cost O(N^3).
+std::vector<ComplexDoubleDouble> compute_vp_column_high_precision(const Matz& vxc_nao,
+                                                                  const Matz& P, const int ket)
+{
+    const int dim = P.nr();
+    std::vector<ComplexDoubleDouble> vp_col(static_cast<std::size_t>(dim));
+    for (int a = 0; a < dim; ++a)
+    {
+        ComplexDoubleDouble row_sum;
+        for (int b = 0; b < dim; ++b) row_sum.add_prod(vxc_nao(a, b), P(b, ket));
+        vp_col[static_cast<std::size_t>(a)] = row_sum;
+    }
+    return vp_col;
+}
+
+// Evaluate one entry of P^H (V P) from a cached double-double VP column, then round to binary64.
 // The residuals require round-to-nearest arithmetic without reassociation.
-cplxdb project_entry_high_precision(const Matz& vxc_nao, const Matz& P, const int bra,
-                                    const int ket)
+cplxdb project_entry_from_vp_column(const Matz& P, const int bra,
+                                    const std::vector<ComplexDoubleDouble>& vp_col)
 {
     const int dim = P.nr();
     ComplexDoubleDouble total;
     for (int a = 0; a < dim; ++a)
     {
-        ComplexDoubleDouble row_sum;
-        for (int b = 0; b < dim; ++b) row_sum.add_prod(vxc_nao(a, b), P(b, ket));
-        // Multiply conj(P(a, bra)) by (row_sum.hi + row_sum.lo) in double-double.
+        const auto& row_sum = vp_col[static_cast<std::size_t>(a)];
         const cplxdb p_conj = std::conj(P(a, bra));
         total.add_prod(p_conj, {row_sum.re.hi, row_sum.im.hi});
         total.add_prod(p_conj, {row_sum.re.lo, row_sum.im.lo});
@@ -214,8 +229,16 @@ Matz project_vxc_nao_to_fixed_basis(const Matz& vxc_nao,
     matmul(absAdjP, absWork, scale);
 
     // Validate finiteness, contraction accuracy, and Hermiticity. Re-evaluate any entry pair
-    // whose BLAS Hermiticity residual exceeds HERMITIAN_TOLERANCE or whose binary64 contraction
-    // roundoff bound exceeds CONTRACTION_ERROR_TOLERANCE in 106-bit double-double precision.
+    // whose BLAS Hermiticity uncertainty reaches HERMITIAN_TOLERANCE or whose binary64
+    // contraction roundoff bound exceeds CONTRACTION_ERROR_TOLERANCE in 106-bit double-double
+    // precision, reusing cached VP columns so even full-matrix fallback stays O(N^3).
+    std::vector<std::vector<ComplexDoubleDouble>> cached_vp_cols(static_cast<std::size_t>(nb));
+    const auto get_vp_col = [&](const int ket) -> const std::vector<ComplexDoubleDouble>&
+    {
+        auto& col_buf = cached_vp_cols[static_cast<std::size_t>(ket)];
+        if (col_buf.empty()) col_buf = compute_vp_column_high_precision(vxc_nao, P, ket);
+        return col_buf;
+    };
     const double error_prefactor =
         2.0 * static_cast<double>(dim) * std::numeric_limits<double>::epsilon();
     for (int row = 0; row < nb; ++row)
@@ -227,14 +250,17 @@ Matz project_vxc_nao_to_fixed_basis(const Matz& vxc_nao,
             const double contraction_bound =
                 error_prefactor * std::max(scale(row, col), scale(col, row));
             const bool suspect_hermiticity =
-                std::abs(result(row, col) - std::conj(result(col, row))) > HERMITIAN_TOLERANCE;
+                !std::isfinite(contraction_bound) ||
+                std::abs(result(row, col) - std::conj(result(col, row))) +
+                        2.0 * contraction_bound >=
+                    HERMITIAN_TOLERANCE;
             const bool suspect_cancellation =
                 !std::isfinite(contraction_bound) ||
                 contraction_bound > CONTRACTION_ERROR_TOLERANCE;
             if (!suspect_hermiticity && !suspect_cancellation) continue;
-            const cplxdb hi_ij = project_entry_high_precision(vxc_nao, P, row, col);
+            const cplxdb hi_ij = project_entry_from_vp_column(P, row, get_vp_col(col));
             const cplxdb hi_ji =
-                row == col ? hi_ij : project_entry_high_precision(vxc_nao, P, col, row);
+                row == col ? hi_ij : project_entry_from_vp_column(P, col, get_vp_col(row));
             if (!finite_complex(hi_ij) || !finite_complex(hi_ji))
                 throw std::invalid_argument("QSGW projected Vxc matrix contains non-finite data");
             // Keep the strict 1e-10 Ha Hermiticity gate on the high-precision evaluation:
@@ -242,9 +268,10 @@ Matz project_vxc_nao_to_fixed_basis(const Matz& vxc_nao,
             // non-Hermitian projected matrices are still rejected.
             if (std::abs(hi_ij - std::conj(hi_ji)) > HERMITIAN_TOLERANCE)
                 throw std::invalid_argument("QSGW projected Vxc matrix is not Hermitian");
-            const cplxdb sym = 0.5 * (hi_ij + std::conj(hi_ji));
-            result(row, col) = sym;
-            if (row != col) result(col, row) = std::conj(sym);
+            // Preserve the independently validated entries on both branches so crossing
+            // the contraction-bound threshold across BLAS kernels never shifts values.
+            result(row, col) = hi_ij;
+            if (row != col) result(col, row) = hi_ji;
         }
     }
     return result;

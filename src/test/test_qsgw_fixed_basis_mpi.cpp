@@ -16,12 +16,14 @@
 #include "../core/qsgw/fixed_basis.h"
 #include "../core/qsgw/vxc_projection.h"
 #include "../io/global_io.h"
+#include "../mpi/collective_stage.h"
 #include "../mpi/global_mpi.h"
 #include "librpa_compute.h"
 #include "librpa_global.h"
 #include "librpa_handler.h"
 #include "librpa_input.h"
 #include "librpa_options.h"
+#include "test_qsgw_fixed_basis_helpers.h"
 
 using librpa_int::ComplexMatrix;
 using librpa_int::cplxdb;
@@ -176,23 +178,27 @@ void test_task_run_ao_vxc_checkpoint_context_wiring()
     const auto run_restart = [&](const int n_aos, const std::vector<double>& wfc_ri,
                                  const librpa_int::Matz& v_saved_proj,
                                  const librpa_int::Matz& v_input_ao,
+                                 const bool simulate_pre_blas_legacy_file,
                                  const std::string& expected_message_substring)
     {
         std::filesystem::path dir;
-        if (comm.is_root())
-        {
-            const auto base = std::filesystem::temp_directory_path();
-            for (std::size_t i = 0;; ++i)
+        librpa_int::collective_all_stage(
+            comm, "Create QSGW fixed-basis checkpoint test directory",
+            [&]
             {
-                const auto candidate =
-                    base / ("librpa_test_qsgw_task_ao_ckpt_" + std::to_string(i));
-                if (std::filesystem::create_directory(candidate))
+                if (!comm.is_root()) return;
+                const auto base = std::filesystem::temp_directory_path();
+                for (std::size_t i = 0;; ++i)
                 {
-                    dir = candidate;
-                    break;
+                    const auto candidate =
+                        base / ("librpa_test_qsgw_task_ao_ckpt_" + std::to_string(i));
+                    if (std::filesystem::create_directory(candidate))
+                    {
+                        dir = candidate;
+                        return;
+                    }
                 }
-            }
-        }
+            });
         int path_len = comm.is_root() ? static_cast<int>(dir.string().size()) : 0;
         comm.bcast(&path_len, 1, 0);
         std::string dir_str(static_cast<std::size_t>(path_len), '\0');
@@ -201,20 +207,20 @@ void test_task_run_ao_vxc_checkpoint_context_wiring()
         dir = dir_str;
         const auto ckpt_path = dir / "checkpoint.bin";
 
+        // Keep collective synchronization out of exception-driven cleanup.
         struct DirGuard
         {
-            const librpa_int::MpiCommHandler& c;
+            bool is_root;
             std::filesystem::path p;
             ~DirGuard()
             {
-                c.barrier();
-                if (c.is_root())
+                if (is_root && !p.empty())
                 {
                     std::error_code ec;
                     std::filesystem::remove_all(p, ec);
                 }
             }
-        } guard{comm, dir};
+        } guard{comm.is_root(), dir};
 
         std::unique_ptr<LibrpaHandler, decltype(&librpa_destroy_handler)> h(
             librpa_create_handler(comm.comm), librpa_destroy_handler);
@@ -237,38 +243,44 @@ void test_task_run_ao_vxc_checkpoint_context_wiring()
         const double kweight[1] = {1.0};
         librpa_set_kgrids_kvec(h.get(), 1, 1, 1, 1, kvec, kweight);
 
-        if (comm.is_root())
-        {
-            MeanField ref(1, 1, 2, n_aos, 1);
-            ref.get_eigenvals()[0](0, 0) = -0.5;
-            ref.get_eigenvals()[0](0, 1) = 0.5;
-            ref.get_weight()[0](0, 0) = 2.0;
-            ref.get_weight()[0](0, 1) = 0.0;
-            ref.get_efermi() = 0.0;
-            ComplexMatrix wfc(2, n_aos);
-            for (int b = 0; b < 2; ++b)
-                for (int a = 0; a < n_aos; ++a)
-                    wfc(b, a) = cplxdb(wfc_ri[2 * (b * n_aos + a)], wfc_ri[2 * (b * n_aos + a) + 1]);
-            ref.get_eigenvectors()[0][0][0] = wfc;
+        librpa_int::collective_all_stage(
+            comm, "Write QSGW fixed-basis checkpoint fixture",
+            [&]
+            {
+                if (!comm.is_root()) return;
+                MeanField ref(1, 1, 2, n_aos, 1);
+                ref.get_eigenvals()[0](0, 0) = -0.5;
+                ref.get_eigenvals()[0](0, 1) = 0.5;
+                ref.get_weight()[0](0, 0) = 2.0;
+                ref.get_weight()[0](0, 1) = 0.0;
+                ref.get_efermi() = 0.0;
+                ComplexMatrix wfc(2, n_aos);
+                for (int b = 0; b < 2; ++b)
+                    for (int a = 0; a < n_aos; ++a)
+                        wfc(b, a) =
+                            cplxdb(wfc_ri[2 * (b * n_aos + a)], wfc_ri[2 * (b * n_aos + a) + 1]);
+                ref.get_eigenvectors()[0][0][0] = wfc;
 
-            const std::vector<librpa_int::Vector3_Order<double>> kpts{{0.0, 0.0, 0.0}};
-            const std::vector<librpa_int::Vector3_Order<double>> band_kpts;
-            const std::vector<double> kw{1.0};
-            librpa_int::qsgw::SpinKMatrixMap vxc_map, empty_map, ham_map;
-            vxc_map[0][0] = v_saved_proj;
-            librpa_int::Matz ham(2, 2, librpa_int::MAJOR::ROW);
-            ham(0, 0) = -0.5;
-            ham(1, 1) = 0.5;
-            ham_map[0][0] = ham;
-            librpa_int::qsgw::IterationSummary summary;
-            summary.iteration = 1;
-            summary.beta = 1.0;
-            const librpa_int::qsgw::CheckpointContext wctx{
-                ref, nullptr, kpts, band_kpts, kw, vxc_map, empty_map, 0, 10,
-                2.0 / 27.211386245988, 1.0, 6, 0};
-            librpa_int::qsgw::write_qsgw_checkpoint(ckpt_path.string(), wctx, summary, ref,
-                                                    nullptr, ham_map, empty_map);
-        }
+                const std::vector<librpa_int::Vector3_Order<double>> kpts{{0.0, 0.0, 0.0}};
+                const std::vector<librpa_int::Vector3_Order<double>> band_kpts;
+                const std::vector<double> kw{1.0};
+                librpa_int::qsgw::SpinKMatrixMap vxc_map, empty_map, ham_map;
+                vxc_map[0][0] = v_saved_proj;
+                librpa_int::Matz ham(2, 2, librpa_int::MAJOR::ROW);
+                ham(0, 0) = -0.5;
+                ham(1, 1) = 0.5;
+                ham_map[0][0] = ham;
+                librpa_int::qsgw::IterationSummary summary;
+                summary.iteration = 1;
+                summary.beta = 1.0;
+                const librpa_int::qsgw::CheckpointContext wctx{
+                    ref, nullptr, kpts, band_kpts, kw, vxc_map, empty_map, 0, 10,
+                    2.0 / 27.211386245988, 1.0, 6, 0};
+                librpa_int::qsgw::write_qsgw_checkpoint(ckpt_path.string(), wctx, summary, ref,
+                                                        nullptr, ham_map, empty_map);
+                if (simulate_pre_blas_legacy_file)
+                    librpa_int::qsgw::test_helpers::strip_vxc_projection_tag(ckpt_path);
+            });
         comm.barrier();
 
         LibrpaOptions opts;
@@ -326,10 +338,11 @@ void test_task_run_ao_vxc_checkpoint_context_wiring()
         int all_matched = 0;
         comm.allreduce(&matched, &all_matched, 1, MPI_MIN);
         assert(all_matched == 1);
+        comm.barrier();
     };
 
-    // 1. Genuine legacy-order AO checkpoint passes read_qsgw_checkpoint via Task::run() wiring
-    //    and reaches the post-restore qsgw_max_iter check.
+    // 1. Genuine pre-BLAS legacy-order AO checkpoint passes read_qsgw_checkpoint via Task::run()
+    //    wiring and reaches the post-restore qsgw_max_iter check.
     {
         const double p[4] = {256.0, 0.5, -256.0, 0.0};
         const double q[4] = {0.0, 0.0, 0.0, 1.0};
@@ -358,46 +371,21 @@ void test_task_run_ao_vxc_checkpoint_context_wiring()
             for (int c = 0; c < 2; ++c)
                 legacy_vxc(r, c) =
                     librpa_int::qsgw::project_vxc_nao_entry_legacy_order(v_ao, ref, 0, 0, r, c);
-        run_restart(4, wfc_ri, legacy_vxc, v_ao,
+        run_restart(4, wfc_ri, legacy_vxc, v_ao, true,
                     "qsgw_max_iter must exceed the checkpoint's completed iteration");
+        // Newly written (+1000) checkpoints must not fall back to legacy loop order.
+        run_restart(4, wfc_ri, legacy_vxc, v_ao, false,
+                    "checkpoint reference or update settings differ");
     }
 
     // 2. Mixed-order AO checkpoint is rejected by Task::run() before post-restore logic.
     {
-        const double r[4] = {256.0, 0.5, -256.0, 0.5};
-        std::vector<double> wfc_ri(32, 0.0);
-        for (int i = 0; i < 4; ++i)
-        {
-            wfc_ri[2 * i] = r[i];
-            wfc_ri[2 * (8 + 4 + i)] = r[i];
-        }
-        const double s13_m = 1.0 - std::ldexp(1.0, -18);
-        const double t_m = std::ldexp(1.0, -37);
-        auto make_minus_s = [&]()
-        {
-            librpa_int::Matz m(8, 8, librpa_int::MAJOR::ROW);
-            for (int i = 0; i < 8; ++i) m(i, i) = -1.0;
-            m(0, 2) = m(2, 0) = -s13_m;
-            m(4, 6) = m(6, 4) = -s13_m;
-            return m;
-        };
-        librpa_int::Matz v_old = make_minus_s();
-        v_old(7, 7) -= t_m;
-        librpa_int::Matz v_new = make_minus_s();
-        v_new(1, 1) -= t_m;
-        v_new(5, 5) -= t_m;
-
-        MeanField ref(1, 1, 2, 8, 1);
-        ComplexMatrix cm(2, 8);
-        for (int i = 0; i < 4; ++i)
-        {
-            cm(0, i) = r[i];
-            cm(1, 4 + i) = r[i];
-        }
-        ref.get_eigenvectors()[0][0][0] = cm;
+        const auto fx = librpa_int::qsgw::test_helpers::build_mixed_order_ao_fixture();
         const librpa_int::Matz old_proj =
-            librpa_int::qsgw::project_vxc_nao_to_fixed_basis(v_old, ref, 0, 0);
-        run_restart(8, wfc_ri, old_proj, v_new,
+            librpa_int::qsgw::project_vxc_nao_to_fixed_basis(fx.v_old, fx.reference, 0, 0);
+        run_restart(8, fx.wfc_ri, old_proj, fx.v_new, true,
+                    "checkpoint reference or update settings differ");
+        run_restart(8, fx.wfc_ri, old_proj, fx.v_new, false,
                     "checkpoint reference or update settings differ");
     }
 }

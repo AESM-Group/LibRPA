@@ -156,7 +156,14 @@ The writer currently selects versions as follows:
 
 With Hartree feedback enabled, the writer adds 300 for the fixed-XC inner solve
 or 200 for lagged feedback to the version selected above (for example, 308 vs
-208 for the shifted-cut reference-velocity map). The additional context binds
+208 for the shifted-cut reference-velocity map). The writer also adds 1000 to
+identify checkpoints produced with the current BLAS / double-double AO $V_{\rm xc}$
+projection convention (for example, 1003, 1008, or 1308). On restore, files
+carrying the `+1000` tag require exact agreement with the current projection and
+never fall back to the legacy nested-loop evaluation order. Unflagged legacy
+checkpoints (`encoded_version < 1000`) retain compatibility when raw AO $V_{\rm xc}$
+is supplied and every saved grid and band entry matches legacy order uniformly.
+The additional context binds
 the dedicated bare q=0 metric, unwrapped LRI coefficients, BvK convention,
 actual atom-pair image mapping, feedback switch, and inner-loop mode. Restore
 rejects any mismatch in this context, including mixing lagged (`+200`) and
