@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../src/utils/constants.h"
+#include "../../src/utils/ordered_text.h"
 
 namespace librpa::reader
 {
@@ -197,6 +198,19 @@ void write_full_hamiltonian_csr(std::ostream& output, const librpa_int::Localize
                << "\nMatrix number of H(R): " << support.size() << '\n';
     }
     output << std::setprecision(precision) << std::scientific;
+    const auto locale = output.getloc();
+    // Every row in every cell has the same column indices. Cache one row.
+    std::ostringstream index;
+    index.imbue(locale);
+    index.exceptions(std::ios::failbit | std::ios::badbit);
+    for (int j = 0; j < n; ++j) index << j << ' ';
+    const auto columns = index.str();
+    index.str("");
+    index << '\n';
+    if (modern) index << " # CSR row pointers\n";
+    for (int i = 0; i <= n; ++i) index << i * n << ' ';
+    index << '\n';
+    const auto pointers = index.str();
     for (const auto& r : support)
     {
         const auto found = blocks.find(r);
@@ -204,17 +218,22 @@ void write_full_hamiltonian_csr(std::ostream& output, const librpa_int::Localize
         // the consumers' different zero-nnz payload conventions.
         output << r.x << ' ' << r.y << ' ' << r.z << ' ' << n * n << '\n';
         if (modern) output << " # CSR values\n";
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j)
-                output << (found == blocks.end() ? cplxdb{} : found->second(i, j) * scale) << ' ';
+        librpa_int::utils::ordered_text_rows(n, n,
+            [&](std::ostream& row, int i)
+            {
+                row.imbue(locale);
+                row << std::setprecision(precision) << std::scientific;
+                for (int j = 0; j < n; ++j)
+                {
+                    const auto z = found == blocks.end() ? cplxdb{} : found->second(i, j) * scale;
+                    row << '(' << z.real() << ',' << z.imag() << ") ";
+                }
+            },
+            [&](const std::string& row) { output << row; });
         output << '\n';
         if (modern) output << " # CSR column indices\n";
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j) output << j << ' ';
-        output << '\n';
-        if (modern) output << " # CSR row pointers\n";
-        for (int i = 0; i <= n; ++i) output << i * n << ' ';
-        output << '\n';
+        for (int i = 0; i < n; ++i) output << columns;
+        output << pointers;
     }
 }
 }  // namespace
@@ -293,17 +312,62 @@ librpa_int::LocalizedMatrix read_headwing_hamiltonian_csr(const std::string& fil
     if (input >> trailing) throw std::runtime_error("Trailing head/wing Hamiltonian CSR data");
     return result;
 }
-void write_headwing_hamiltonian_csr(const std::string& filename,
-                                    const librpa_int::LocalizedMatrix& blocks)
+static std::pair<int, std::set<librpa_int::Vector3_Order<int>>> validate_headwing_hamiltonian_csr(
+    const librpa_int::LocalizedMatrix& blocks)
 {
     if (blocks.empty()) throw std::runtime_error("Empty QSGW head/wing Hamiltonian");
     const int n = blocks.begin()->second.nr();
-    const auto support = csr_support(blocks, n, librpa_int::HA2EV);
-    std::ofstream output(filename);
+    return {n, csr_support(blocks, n, librpa_int::HA2EV)};
+}
+
+static void write_validated_headwing_hamiltonian_csr_stream(
+    std::ostream& output, const std::function<void()>& close_stream, const std::string& filename,
+    const librpa_int::LocalizedMatrix& blocks, const int n,
+    const std::set<librpa_int::Vector3_Order<int>>& support)
+{
     if (!output) throw std::runtime_error("Cannot write QSGW head/wing Hamiltonian: " + filename);
     write_full_hamiltonian_csr(output, blocks, support, n, librpa_int::HA2EV, 0, 17);
     output.flush();
     if (!output) throw std::runtime_error("Cannot flush QSGW head/wing Hamiltonian: " + filename);
+    close_stream();
+    if (!output) throw std::runtime_error("Cannot close QSGW head/wing Hamiltonian: " + filename);
+}
+
+void write_headwing_hamiltonian_csr_stream(std::ostream& output,
+                                           const std::function<void()>& close_stream,
+                                           const std::string& filename,
+                                           const librpa_int::LocalizedMatrix& blocks)
+{
+    const auto [n, support] = validate_headwing_hamiltonian_csr(blocks);
+    write_validated_headwing_hamiltonian_csr_stream(output, close_stream, filename, blocks, n,
+                                                    support);
+}
+
+void write_headwing_hamiltonian_csr(const std::string& filename,
+                                    const librpa_int::LocalizedMatrix& blocks)
+{
+    const auto [n, support] = validate_headwing_hamiltonian_csr(blocks);
+    std::ofstream output(filename);
+    write_validated_headwing_hamiltonian_csr_stream(
+        output, [&]() { output.close(); }, filename, blocks, n, support);
+}
+
+void write_qsgw_text_output_stream(std::ostream& output, const std::function<void()>& close_stream,
+                                   const char* text, const std::size_t text_size,
+                                   const std::string& label)
+{
+    if (!output) throw std::runtime_error("Cannot open QSGW output " + label);
+    output.write(text, static_cast<std::streamsize>(text_size));
+    close_stream();
+    if (!output) throw std::runtime_error("Cannot write QSGW output " + label);
+}
+
+void write_qsgw_text_output(const std::string& path, const char* text, const std::size_t text_size,
+                            const bool append, const std::string& label)
+{
+    std::ofstream file(path, append ? std::ios::app : std::ios::trunc);
+    write_qsgw_text_output_stream(
+        file, [&]() { file.close(); }, text, text_size, label);
 }
 
 void write_qsgw_hamiltonian_csr(const std::string& filename,

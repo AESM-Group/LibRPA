@@ -172,10 +172,8 @@ struct OutputFiles
                 name << event.spin + 1 << '_' << event.iteration << ".dat";
                 filename = name.str();
             }
-            std::ofstream file(join_path(directory, filename),
-                               event.append ? std::ios::app : std::ios::trunc);
-            file.write(event.text, event.text_size);
-            if (!file) throw std::runtime_error("Cannot write QSGW output " + filename);
+            librpa::reader::write_qsgw_text_output(join_path(directory, filename), event.text,
+                                                   event.text_size, event.append != 0, filename);
             return 0;
         }
         catch (...)

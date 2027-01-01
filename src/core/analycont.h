@@ -150,6 +150,10 @@ void report_analycont_failure(const char *context, int spin, int kpoint, int sta
                               const std::vector<cplxdb> &xs, const std::vector<cplxdb> &data,
                               const AnalyContError &error);
 
+void validate_analycont_settings(LibrpaAnalyContMethod method, double ridge_lambda = 1.0e-12,
+                                 double ridge_denominator_weight = 10.0,
+                                 double aaa_tolerance = 1.0e-13);
+
 std::unique_ptr<AnalyCont> make_analycont(LibrpaAnalyContMethod method, int n_params,
                                           const std::vector<cplxdb> &xs,
                                           const std::vector<cplxdb> &data,
