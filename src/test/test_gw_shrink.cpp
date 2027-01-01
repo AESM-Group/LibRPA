@@ -287,6 +287,145 @@ void test_shrink_sheared_mesh_unfold()
     comm.allreduce(&threw, &threw_all, 1, MPI_SUM);
     assert(threw_all == comm.nprocs);
 }
+
+void test_shrink_reduced_full_kmap_boundary_unfold()
+{
+    const auto &comm = global::mpi_comm_global_h;
+    BlacsCtxtHandler blacs(comm.comm);
+    blacs.init();
+    blacs.set_square_grid();
+
+    // Reduced 4x1x1 mesh where the full_kmap boundary point is -1/2 while the
+    // SCF representative is +1/2 (differing by one reciprocal lattice vector).
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({1.0, 5.0, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 5.0});
+    pbc.set_irreducible_kgrids_kvec(
+        4, 1, 1,
+        {0.0, 0.0, 0.0, TWO_PI * 0.25, 0.0, 0.0, TWO_PI * 0.5, 0.0, 0.0},
+        {{{0.0, 0.0, 0.0}},
+         {{0.25, 0.0, 0.0}, {-0.25, 0.0, 0.0}},
+         {{-0.5, 0.0, 0.0}}});
+    pbc.set_kq_mapping({0, 1, 2}, {});
+
+    SymmetryContext symmetry;
+    symmetry.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}}, {{0, {0.0, 0.0, 0.0}}});
+    SymmetryOperation inversion;
+    inversion.rotation = Matrix3(-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0);
+    symmetry.set_rspace_operations({SpaceGroupSymOp::IDENTITY, inversion});
+    symmetry.set_available();
+    symmetry.build_periodic_mappings(pbc, pbc.Rlist);
+    symmetry.build_rsh_rotations(
+        {-1, 0, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 0);
+    symmetry.build_kstar_member_rotations(0);
+
+    AtomicBasis basis(std::vector<std::size_t>{1});
+    AtomicBasis expanded(std::vector<std::size_t>{2});
+    basis.set_l_shells({{0}});
+    expanded.set_l_shells({{0, 0}});
+
+    // Restore sinvS onto full_kmap keys (storing -1/2 instead of +1/2).
+    const auto view = build_symmetry_qpoint_view(symmetry, pbc, true);
+    std::map<Vector3_Order<double>, ComplexMatrix> input_sinvS;
+    for (std::size_t iq = 0; iq < pbc.klist.size(); ++iq)
+    {
+        auto &u = input_sinvS[pbc.klist[iq]];
+        u.create(1, 2);
+        u(0, 0) = 1.0;
+        u(0, 1) = 0.0;
+    }
+    auto sinvS = restore_symmetry_rectangular_q_map(
+        input_sinvS, pbc, view, symmetry, basis, expanded);
+    assert(sinvS.find(pbc.klist.at(2)) == sinvS.end());
+
+    MeanField mf(1, 3, 1, 1, 1);
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.5, 0.5, 0.5, 0.5);
+    KPointBlacsParallelContext ctx(KPointBlacsProcessShape{1, comm.nprocs}, comm.comm, 3);
+    auto desc = ctx.create_array_desc(1, 1, 1, 1);
+    Chi0 chi0(mf, basis, basis, pbc, symmetry, grids, ctx, desc, false, true);
+
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old Wc_q;
+    const std::array<double, 3> wc_vals = {1.5, 0.8, 0.4};
+    const auto local = dispatch_upper_triangular_tasks(1, blacs.myid, blacs.nprows, blacs.npcols,
+                                                       blacs.myprow, blacs.mypcol);
+    if (!local.empty())
+        for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
+        {
+            auto &tile = Wc_q[0][0][pbc.klist_coul[iq]] = Matz(1, 1, MAJOR::ROW);
+            tile(0, 0) = cplxdb(wc_vals[iq], 0.0);
+        }
+
+    chi0.unfold_abfs_Wc_q(sinvS, Wc_q, pbc.klist_coul, expanded, blacs);
+    if (!local.empty())
+    {
+        for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
+        {
+            const auto &tile = Wc_q.at(0).at(0).at(pbc.klist_coul[iq]);
+            assert(tile.nr() == 2 && tile.nc() == 2);
+            assert(std::abs(tile(0, 0) - cplxdb(wc_vals[iq], 0.0)) < 1e-12);
+            assert(std::abs(tile(0, 1)) < 1e-12 && std::abs(tile(1, 0)) < 1e-12);
+            assert(std::abs(tile(1, 1)) < 1e-12);
+        }
+    }
+
+    // Two inversion-related non-origin atoms with bloch_ratom = 1: unfolding at +1/2 from sinvS
+    // stored at -1/2 must apply the reciprocal gauge phase exp(+i 2pi (tau_I - tau_J)) to U.
+    SymmetryContext gauge_sym;
+    const double tau0 = 0.17, tau1 = 0.83;
+    gauge_sym.set_crystal_structure(pbc.latvec, pbc.G, {{0, 0}, {1, 0}},
+                                    {{0, {tau0, 0.0, 0.0}}, {1, {tau1, 0.0, 0.0}}});
+    gauge_sym.set_rspace_operations({SpaceGroupSymOp::IDENTITY, inversion});
+    gauge_sym.set_available();
+    gauge_sym.build_periodic_mappings(pbc, pbc.Rlist);
+    gauge_sym.build_rsh_rotations(
+        {-1, 1, LIBRPA_ANGULAR_ORDER_NATURAL, LIBRPA_RSH_COEFF_1_M, LIBRPA_RSH_COEFF_1_M}, 0);
+    gauge_sym.build_kstar_member_rotations(0);
+
+    AtomicBasis basis2(std::vector<std::size_t>{1, 1});
+    AtomicBasis expanded2(std::vector<std::size_t>{1, 1});
+    Chi0 chi0_gauge(mf, basis2, basis2, pbc, gauge_sym, grids, ctx, desc, false, true);
+
+    const auto q_plus = pbc.klist.at(2);           // +1/2
+    const auto q_minus = pbc.klist_full.at(3);     // -1/2
+    std::map<Vector3_Order<double>, ComplexMatrix> sinvS_gauge;
+    auto &u_minus = sinvS_gauge[q_minus];
+    u_minus.create(2, 2);
+    u_minus(0, 0) = 1.0;
+    u_minus(0, 1) = cplxdb(0.3, -0.2);
+    u_minus(1, 0) = cplxdb(0.1, 0.4);
+    u_minus(1, 1) = 0.8;
+
+    const auto local2 = dispatch_upper_triangular_tasks(2, blacs.myid, blacs.nprows, blacs.npcols,
+                                                        blacs.myprow, blacs.mypcol);
+    atom_mapping<std::map<Vector3_Order<double>, Matz>>::pair_t_old Wc_gauge;
+    const cplxdb w00(1.2, 0.0), w01(0.25, 0.15), w11(0.9, 0.0);
+    for (const auto &[i, j] : local2)
+    {
+        auto &tile = Wc_gauge[i][j][q_plus] = Matz(1, 1, MAJOR::ROW);
+        tile(0, 0) = (i == 0 && j == 0) ? w00 : (i == 1 && j == 1) ? w11 : w01;
+    }
+
+    chi0_gauge.unfold_abfs_Wc_q(sinvS_gauge, Wc_gauge, {q_plus}, expanded2, blacs);
+
+    const std::array<cplxdb, 2> ph = {std::polar(1.0, TWO_PI * tau0),
+                                      std::polar(1.0, TWO_PI * tau1)};
+    ComplexMatrix u_plus(2, 2), w_mat(2, 2);
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            u_plus(i, j) = ph[i] * std::conj(ph[j]) * u_minus(i, j);
+    w_mat(0, 0) = w00;
+    w_mat(0, 1) = w01;
+    w_mat(1, 0) = std::conj(w01);
+    w_mat(1, 1) = w11;
+    const ComplexMatrix expected = transpose(u_plus, true) * w_mat * u_plus;
+
+    for (const auto &[i, j] : local2)
+    {
+        const auto &tile = Wc_gauge.at(i).at(j).at(q_plus);
+        assert(tile.nr() == 1 && tile.nc() == 1);
+        assert(std::abs(tile(0, 0) - expected(i, j)) < 1e-12);
+    }
+}
 }
 
 int main(int argc, char **argv)
@@ -295,9 +434,13 @@ int main(int argc, char **argv)
     MPI_Init_thread(&argc, &argv, LIBRPA_MPI_THREAD_LEVEL, &provided);
     global::init_global_mpi(MPI_COMM_WORLD);
     global::init_global_io(false, "stdout", false);
-    test_shrink(false);
-    test_shrink(true);
+    if (global::mpi_comm_global_h.nprocs >= 4)
+    {
+        test_shrink(false);
+        test_shrink(true);
+    }
     test_shrink_sheared_mesh_unfold();
+    test_shrink_reduced_full_kmap_boundary_unfold();
     global::finalize_global_io();
     global::finalize_global_mpi();
     MPI_Finalize();

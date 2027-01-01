@@ -3254,6 +3254,44 @@ void Chi0::free_chi0_q(const double freq, const Vector3_Order<double> q)
     ap_n_map<ComplexMatrix>().swap(chi0_for_free);
 }
 
+static std::pair<const ComplexMatrix *, Vector3_Order<int>> resolve_sinvS_for_qpoint(
+    const map<Vector3_Order<double>, ComplexMatrix> &sinvS,
+    const PeriodicBoundaryData &pbc,
+    const Vector3_Order<double> &q)
+{
+    const auto exact_iter = sinvS.find(q);
+    if (exact_iter != sinvS.end())
+    {
+        return {&exact_iter->second, Vector3_Order<int>{0, 0, 0}};
+    }
+
+    const Vector3_Order<double> q_frac{pbc.latvec * q};
+    auto match = sinvS.end();
+    Vector3_Order<int> shift{0, 0, 0};
+    for (auto it = sinvS.begin(); it != sinvS.end(); ++it)
+    {
+        const Vector3_Order<double> stored_frac{pbc.latvec * it->first};
+        if (same_fractional_kpoint(stored_frac, q_frac, 1e-8))
+        {
+            if (match != sinvS.end())
+            {
+                throw LIBRPA_RUNTIME_ERROR(
+                    "Cannot unfold Wc: ambiguous shrink sinvS entries for equivalent q point");
+            }
+            match = it;
+            shift = Vector3_Order<int>{
+                static_cast<int>(std::llround(q_frac.x - stored_frac.x)),
+                static_cast<int>(std::llround(q_frac.y - stored_frac.y)),
+                static_cast<int>(std::llround(q_frac.z - stored_frac.z))};
+        }
+    }
+    if (match == sinvS.end())
+    {
+        throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing shrink sinvS for q point");
+    }
+    return {&match->second, shift};
+}
+
 void Chi0::unfold_abfs_Wc(
     map<Vector3_Order<double>, ComplexMatrix> &sinvS,
     map<double,
@@ -3332,15 +3370,39 @@ void Chi0::unfold_abfs_Wc_q(
     {
         const auto &q = qlist[iq];
         std::array<double, 3> qa = {q.x, q.y, q.z};
-        const auto sinv_iter = sinvS.find(q);
-        if (sinv_iter == sinvS.end())
-        {
-            throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing shrink sinvS for q point");
-        }
-        const auto &U = sinv_iter->second;
+        const auto [u_ptr, sinv_shift] = resolve_sinvS_for_qpoint(sinvS, this->pbc, q);
+        const auto &U = *u_ptr;
         if (U.nr != all_mu_s || U.nc != all_mu)
         {
             throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: shrink sinvS dimensions do not match descriptors");
+        }
+        std::vector<complex<double>> atom_gauge_phases(static_cast<std::size_t>(natom), {1.0, 0.0});
+        const bool need_gauge =
+            !(sinv_shift == Vector3_Order<int>{0, 0, 0}) &&
+            is_basis_bloch_convention_set(this->symmetry_context.basis_convention) &&
+            this->symmetry_context.basis_convention.bloch_ratom != 0;
+        if (need_gauge)
+        {
+            for (int atom = 0; atom < natom; ++atom)
+            {
+                const auto coord_it =
+                    this->symmetry_context.input_coord_frac.find(static_cast<atom_t>(atom));
+                if (coord_it == this->symmetry_context.input_coord_frac.end())
+                {
+                    throw LIBRPA_RUNTIME_ERROR(
+                        "Cannot unfold Wc: missing atomic coordinates for reciprocal-gauge phase");
+                }
+                const auto &tau = coord_it->second;
+                const double phase_arg =
+                    -TWO_PI *
+                    static_cast<double>(this->symmetry_context.basis_convention.bloch_phase) *
+                    static_cast<double>(this->symmetry_context.basis_convention.bloch_ratom) *
+                    (static_cast<double>(sinv_shift.x) * tau[0] +
+                     static_cast<double>(sinv_shift.y) * tau[1] +
+                     static_cast<double>(sinv_shift.z) * tau[2]);
+                atom_gauge_phases[static_cast<std::size_t>(atom)] =
+                    complex<double>(std::cos(phase_arg), std::sin(phase_arg));
+            }
         }
 
         profiler.start("unfold_prepare_Wc_2d", "Prepare Wc 2D block for unfold");
@@ -3434,11 +3496,25 @@ void Chi0::unfold_abfs_Wc_q(
         {
             const int ilo = desc_nabf_nabf_sl.indx_g2l_r(ir);
             if (ilo < 0) continue;
+            int atom_r = 0, loc_r = 0;
+            if (need_gauge) this->atbasis_abf.get_local_index(ir, atom_r, loc_r);
+            const auto phase_r = atom_gauge_phases[static_cast<std::size_t>(atom_r)];
             for (int ic = 0; ic < U.nc; ic++)
             {
                 const int jlo = desc_nabf_nabf_sl.indx_g2l_c(ic);
                 if (jlo < 0) continue;
-                u_block(ilo, jlo) = U(ir, ic);
+                if (need_gauge)
+                {
+                    int atom_c = 0, loc_c = 0;
+                    abf_unfold.get_local_index(ic, atom_c, loc_c);
+                    u_block(ilo, jlo) =
+                        phase_r * std::conj(atom_gauge_phases[static_cast<std::size_t>(atom_c)]) *
+                        U(ir, ic);
+                }
+                else
+                {
+                    u_block(ilo, jlo) = U(ir, ic);
+                }
             }
         }
 
