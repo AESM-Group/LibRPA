@@ -111,8 +111,20 @@ void TFGrids::show() const
 
     if (!should_output()) return;
 
-    cout << "Grid type: " << TFGrids::GRID_TYPES_NOTES[grid_type] << endl;
+    // A caught allocation failure can leave a destination unset (see
+    // generate_static_export). Never index the notes table with that value.
+    cout << "Grid type: ";
+    const int type_index = static_cast<int>(grid_type);
+    if (type_index >= 0 && type_index < LIBRPA_TFGRID_COUNT)
+        cout << TFGrids::GRID_TYPES_NOTES[grid_type] << endl;
+    else
+        cout << "unset or invalid (" << type_index << ")" << endl;
     cout << "Grid size: " << n_grids << endl;
+    if (freq_nodes.size() < n_grids || freq_weights.size() < n_grids)
+    {
+        cout << "Frequency node & weight arrays are not initialized" << endl;
+        return;
+    }
     cout << "Frequency node & weight: " << endl;
     for ( size_t i = 0; i != n_grids; i++ )
         lib_printf("%2d %23.16f %23.16f\n", i, freq_nodes[i], freq_weights[i]);
@@ -259,23 +271,43 @@ void TFGrids::generate_static_export(const TFGrids &source)
 {
     if (source.grid_type != LIBRPA_TFGRID_MINIMAX || !source.has_time_grids())
         throw LIBRPA_RUNTIME_ERROR("static chi0 export requires minimax time quadrature");
-    reset(source.n_grids);
-    // Same commit order as generate_minimax: keep the type of the previous
-    // grid until the allocating step has succeeded.
-    set_time();
-    grid_type = source.grid_type;
-    time_nodes = source.time_nodes; time_weights = source.time_weights;
+    // Strong exception guarantee: stage the whole export on a private grid.
+    // Calling reset() directly would unset this destination before the first
+    // allocating step, so a caught failure would leave an invalid grid type
+    // that show() cannot look up (and a half-initialized destination).
+    TFGrids staged;
+    staged.reset(source.n_grids);
+    staged.set_time();
+    staged.grid_type = source.grid_type;
+    staged.time_nodes = source.time_nodes; staged.time_weights = source.time_weights;
     // GreenX scales its tabulated 1/x quadrature by 2*E_min for products
     // of responses. A single static response spans [E_min,E_max], so undo
     // that factor two here: integral exp(-E*tau) d tau must equal 1/E.
-    for (auto &tau : time_nodes) tau *= 2.0;
-    for (auto &weight : time_weights) weight *= 2.0;
-    freq_nodes = source.freq_nodes; freq_weights = source.freq_weights;
-    costrans_t2f.zero_out();
-    freq_nodes[0] = 0.0;
+    for (auto &tau : staged.time_nodes) tau *= 2.0;
+    for (auto &weight : staged.time_weights) weight *= 2.0;
+    staged.freq_nodes = source.freq_nodes; staged.freq_weights = source.freq_weights;
+    staged.costrans_t2f.zero_out();
+    staged.freq_nodes[0] = 0.0;
     // GreenX time weights approximate integral_0^infty exp(-E*tau) d tau.
     // The even imaginary-time response requires both positive and negative tau.
-    for (std::size_t it=0; it<n_grids; ++it) costrans_t2f(0,it)=2.0*time_weights[it];
+    for (std::size_t it=0; it<staged.n_grids; ++it)
+        staged.costrans_t2f(0,it)=2.0*staged.time_weights[it];
+
+    // Commit by moves and scalar assignments: no allocation in this phase.
+    grid_type = staged.grid_type;
+    n_grids = staged.n_grids;
+    n_time_grids = staged.n_time_grids;
+    finite_beta_ha_inv = staged.finite_beta_ha_inv;
+    sparse_finite_beta_rpa_sum = staged.sparse_finite_beta_rpa_sum;
+    freq_nodes = std::move(staged.freq_nodes);
+    freq_weights = std::move(staged.freq_weights);
+    time_nodes = std::move(staged.time_nodes);
+    time_weights = std::move(staged.time_weights);
+    costrans_t2f = std::move(staged.costrans_t2f);
+    costrans_f2t = std::move(staged.costrans_f2t);
+    sintrans_t2f = std::move(staged.sintrans_t2f);
+    sintrans_f2t = std::move(staged.sintrans_f2t);
+    fourier_t2f = std::move(staged.fourier_t2f);
 }
 
 void TFGrids::generate_evenspaced(double emin, double interval)

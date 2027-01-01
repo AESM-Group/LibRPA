@@ -608,6 +608,57 @@ void check_time_grid_allocation_failure_keeps_state()
     cout << "caught minimax switch failure kept the thermal grid and rejected static export" << endl;
 }
 
+// A valid minimax source and a separate even-spaced destination cover the
+// remaining static-export failure case: after a caught allocation failure the
+// destination must keep its previous grid and stay safe to display.
+void check_static_export_failure_keeps_destination()
+{
+    TFGrids source(16);
+    source.generate_minimax(0.173388, 23.7738);
+    assert(source.get_grid_type() == LIBRPA_TFGRID_MINIMAX);
+    assert(source.has_time_grids());
+    const auto source_freq = source.get_freq_nodes();
+    const auto source_times = source.get_time_nodes();
+
+    TFGrids dst(16);
+    dst.generate_evenspaced(1.0, 0.5);
+    const auto dst_freq = dst.get_freq_nodes();
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_EVEN_SPACED);
+
+    bool failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            dst.generate_static_export(source);
+        }
+        catch (const std::bad_alloc &)
+        {
+            failed = true;
+        }
+    }
+    assert(failed);
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_EVEN_SPACED);
+    assert(dst.get_freq_nodes() == dst_freq);
+    assert(!dst.has_time_grids());
+    // init_global_io() enables output, so show() really performs the
+    // GRID_TYPES_NOTES lookup; it must not index [-101] or shorter arrays.
+    dst.show();
+    TFGrids pristine; // default-constructed grids are unset as well
+    pristine.show();
+    assert(source.get_freq_nodes() == source_freq);
+    assert(source.get_time_nodes() == source_times);
+
+    // A successful export must still produce the documented static transform.
+    dst.generate_static_export(source);
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_MINIMAX);
+    assert(dst.has_time_grids());
+    require_close(dst.get_time_to_frequency_factor(0, 0).real(),
+                  2.0 * dst.get_time_weights()[0], 0.0);
+    require_close(dst.get_freq_nodes()[0], 0.0, 0.0);
+    cout << "caught static-export allocation failure kept the destination inspectable" << endl;
+}
+
 double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,
                                  const bool add_power4_tail)
 {
@@ -779,6 +830,7 @@ int main (int argc, char **argv)
     check_finite_beta_external_grid_contract();
     check_time_grid_reuse_and_bounds();
     check_time_grid_allocation_failure_keeps_state();
+    check_static_export_failure_keeps_destination();
     check_finite_beta_rpa_sum_and_tail();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();

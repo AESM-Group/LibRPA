@@ -469,10 +469,12 @@ static void check_thermal_imagtimes(const std::vector<double> &imagtimes,
 
 //! Besides the time argument, the thermal branch of green_spectral_amplitude
 //! rejects nonfinite energy relative to the chemical potential, a nonpositive
-//! temperature and a nonfinite k-point weight. Those values are owned by one
-//! k-point group, so rejecting them inside its local k loop would let the other
-//! groups enter the later comm_kpoint_h reductions and hang. Check the active
-//! inputs once, outside the unequal-length local k loops, on every rank.
+//! temperature and a nonfinite k-point weight. Every rank checks its replicated
+//! thermal reference and unmasked spectrum; only the assigned group evaluates
+//! each k-point amplitude. Rejecting inside that group's local k loop would let
+//! the other groups enter the later comm_kpoint_h reductions and hang. Check
+//! the active inputs once, outside the unequal-length local k loops, on every
+//! rank.
 static void check_thermal_amplitude_inputs(const MeanField &mf,
                                             const std::vector<bool> &band_mask,
                                             const MpiCommHandler &comm_h)
@@ -520,9 +522,11 @@ static int agree_gf_scaling_status(int ok, const MpiCommHandler &comm_h)
     return ok;
 }
 
-//! Common stage reached by every rank with the same number of calls, after the
-//! local k loops and before any comm_kpoint_h reduction. A failure confined to
-//! one k-point group is now visible globally, so every rank leaves together.
+//! Common stage reached by every rank with the same number of calls: the cell
+//! and k-point counts have already been reduced, so this agreement precedes
+//! the corresponding Fourier-result reduction on comm_kpoint_h. A failure
+//! confined to one k-point group is now visible globally, so every rank leaves
+//! together.
 static void finish_gf_scaling_status(int ok, const std::string &message,
                                      const MpiCommHandler &comm_h)
 {
@@ -2134,8 +2138,9 @@ static std::map<double, std::map<Vector3_Order<int>, Matz>> gf_kblacs_impl(
             global::profiler.stop("gf_pack_kmat");
         }
 
-        // Common stage: every rank finished its local k loop, and no
-        // comm_kpoint_h reduction has been entered yet.
+        // Cell and k-point counts have already been reduced; agree on scaling
+        // failures before the following Fourier-result reduction on
+        // comm_kpoint_h, which every rank reaches with the same call count.
         finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
                                  kblacs_ctxt.comm_global_h);
         wfc_gemm_workspace.release_device_buffers();
@@ -2520,7 +2525,8 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 }
             }
 
-            // Common stage before the cross-group reduction below.
+            // Cell and k-point counts have already been reduced; agree on
+            // scaling failures before the Fourier-result reduction below.
             finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
                                      kblacs_ctxt.comm_global_h);
             if (batch.enabled()) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
@@ -2937,7 +2943,8 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para_spinor(
                 }
             }
 
-            // Common stage before the cross-group reduction below.
+            // Cell and k-point counts have already been reduced; agree on
+            // scaling failures before the Fourier-result reduction below.
             finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
                                      kblacs_ctxt.comm_global_h);
             const int packed_count = static_cast<int>(4 * count);

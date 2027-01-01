@@ -469,9 +469,9 @@ static void test_thermal_zero_time_rejected_collectively(
     assert(all_caught == 1);
 }
 
-// A malformed thermal input owned by a single k-point group must be rejected
-// before the unequal-length local k loops: a group-local throw there would
-// leave the other groups waiting in the later comm_kpoint_h reductions.
+// Corrupting the owners' copies of one eigenvalue must be rejected before the
+// unequal-length local k loops: a group-local throw there would leave the
+// other groups waiting in the later comm_kpoint_h reductions.
 static void test_thermal_owner_only_input_rejected_collectively(
     const MeanField &mf_base, const KPointBlacsParallelContext &context,
     const ArrayDesc &desc_wfc, const ArrayDesc &desc_gf,
@@ -479,7 +479,16 @@ static void test_thermal_owner_only_input_rejected_collectively(
     const std::vector<Vector3_Order<int>> &Rs)
 {
     MeanField mf = mf_base;
-    mf.set_fermi_dirac_reference(make_fermi_dirac_reference(0.1, 0.0, 2.0, 1.0e-12));
+    const auto reference =
+        make_fermi_dirac_reference(0.1, mf.get_efermi(), 2.0, 1.0e-12);
+    mf.set_fermi_dirac_reference(reference);
+    // Keep the control consistent with the thermal reference: the chemical
+    // potential is the mean-field efermi and the weights are the normalized
+    // Fermi-Dirac occupations of that spectrum.
+    for (int ik = 0; ik != mf.get_n_kpoints(); ++ik)
+        for (int ib = 0; ib != mf.get_n_bands(); ++ib)
+            mf.get_weight()[0](ik, ib) = normalized_fermi_dirac_band_weight(
+                mf.get_eigenvals()[0](ik, ib), reference, mf.get_n_kpoints());
 
     // A healthy thermal reference must still complete on every rank, so the
     // new collectives do not disturb the pgemm / Fourier sequence.
@@ -499,9 +508,8 @@ static void test_thermal_owner_only_input_rejected_collectively(
     MPI_Allreduce(&healthy, &all_healthy, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
     assert(all_healthy == 1);
 
-    // Corrupt eigenvalue (ik=1, ib=2) only on the ranks that own that k point.
-    const auto &iks_local = context.kpoints_local();
-    const bool owns = std::find(iks_local.begin(), iks_local.end(), 1) != iks_local.end();
+    // Corrupt the owners' copies of eigenvalue (ik=1, ib=2) only.
+    const bool owns = context.owns_kpoint(1);
     if (owns)
         mf.get_eigenvals()[0](1, 2) = std::numeric_limits<double>::quiet_NaN();
     int owners_here = owns ? 1 : 0, owners_total = 0;
@@ -944,11 +952,19 @@ static void test_gf_full_grid_representatives(bool antiunitary)
         basis.set_l_shells({{0}, {0}});
         PeriodicBoundaryData pbc;
         const std::vector<Vector3_Order<double>> ks{{0., 0., 0.}, {0.5, 0., 0.}};
-        const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
+        const std::vector<Vector3_Order<int>> Rs_all{{0, 0, 0}, {1, 0, 0}};
+        // Distinct cell requests across k-point groups: group 0 asks for both
+        // cells, the other group only for the off-diagonal-sensitive cell. A
+        // reused StarFourierBatch slot would reverse those signs here.
+        const std::vector<Vector3_Order<int>> Rs =
+            context.comm_kpoint_h.myid == 0
+                ? Rs_all
+                : std::vector<Vector3_Order<int>>{{1, 0, 0}};
         const std::vector<double> taus{-0.25, 0.25};
         auto mf = build_two_atom_full_bz_meanfield_from_kstar(antiunitary);
-        const auto direct = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, taus, Rs);
+        const auto direct = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, ks, taus, Rs_all);
         const auto desc = context.create_array_desc(2, 2);
+        double max_diff = 0.0;
         const auto compare = [&](const auto &expected) {
             const auto result = get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 0, 0, 0, mf, ks, taus, Rs, context, desc, desc, ctx, pbc, basis);
@@ -956,8 +972,12 @@ static void test_gf_full_grid_representatives(bool antiunitary)
                 for (const auto &r : Rs)
                     for (int i = 0; i < 2; ++i)
                         for (int j = 0; j < 2; ++j)
-                            assert(std::abs(result.at(tau).at(r)(i, j)
-                                            - expected.at(tau).at(r)(i, j)) < 1e-12);
+                        {
+                            const double diff = std::abs(result.at(tau).at(r)(i, j)
+                                                         - expected.at(tau).at(r)(i, j));
+                            assert(diff < 1e-12);
+                            max_diff = std::max(max_diff, diff);
+                        }
         };
         assert(symmetry_allows_gf_reuse(mf, ctx, ks));
         mf.get_eigenvals()[0](1, 0) += 0.01;
@@ -976,10 +996,22 @@ static void test_gf_full_grid_representatives(bool antiunitary)
         assert(symmetry_allows_gf_reuse(mf, ctx, ks));
         compare(get_gf_cplx_imagtimes_Rs_kblacs_para(
             0, 0, 0, mf, ks, taus, Rs, context, desc, desc));
+        double sub_max = 0.0;
+        MPI_Allreduce(&max_diff, &sub_max, 1, MPI_DOUBLE, MPI_MAX,
+                      context.comm_global_h.comm);
+        if (myid_global == 0)
+            cout << "reduced-star zero-T layout k_groups="
+                 << context.comm_kpoint_h.nprocs
+                 << " distinct cells max|head - serial reference|=" << sub_max << endl;
     }
     MPI_Comm_free(&comm);
 }
 
+// Zero-temperature density and Green-function results must agree with the
+// independent full-BZ Fourier sum. A single IBZ k-point cannot be split over
+// several k-point groups (resolve_two_level_process_shape rejects that), so
+// this is the one-group layout; the multi-group layout with distinct cells is
+// covered by test_gf_full_grid_representatives below.
 static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
     bool masked = false, bool exclude_lowest = false, bool time_reversal = false)
 {
@@ -991,20 +1023,21 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
 
     const std::vector<Vector3_Order<double>> kfrac_ibz{{0.0, 0.0, 0.0}};
     const std::vector<Vector3_Order<double>> kfrac_full{{0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}};
-    const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
+    const std::vector<Vector3_Order<int>> Rs_all{{0, 0, 0}, {1, 0, 0}};
     const std::vector<double> taus{-0.25, 0.25};
-
-    MeanField mf_full = build_two_atom_full_bz_meanfield_from_kstar(time_reversal);
-    const auto expected_dmat_R0 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs.front());
-    const auto expected_dmat_R1 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs.back());
-    const std::vector<bool> mask{!exclude_lowest, !masked};
-    const auto expected_gf =
-        mf_full.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac_full, taus, Rs, mask);
 
     KPointBlacsProcessShape shape(1, size_global, false);
     KPointBlacsParallelContext context(shape, mpi_comm_global_h.comm, 1);
+    const std::vector<Vector3_Order<int>> Rs = Rs_all;
     const auto desc_wfc_full = context.create_array_desc(2, 2, 2, 2);
     const auto desc_dm = context.create_array_desc(2, 2);
+
+    MeanField mf_full = build_two_atom_full_bz_meanfield_from_kstar(time_reversal);
+    const auto expected_dmat_R0 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs_all.front());
+    const auto expected_dmat_R1 = mf_full.get_dmat_cplx_R(0, 0, 0, kfrac_full, Rs_all.back());
+    const std::vector<bool> mask{!exclude_lowest, !masked};
+    const auto expected_gf =
+        mf_full.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac_full, taus, Rs_all, mask);
 
     MeanField mf(1, 1, 2, 2);
     mf.get_efermi() = 0.0;
@@ -1024,8 +1057,13 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
         0, 0, 0, mf, kfrac_ibz, taus, Rs, context, desc_wfc_full, desc_dm, ctx, pbc,
         atbasis_wfc, mask);
 
+    double max_diff = 0.0;
+    const auto check = [&](const cplxdb actual, const cplxdb expected) {
+        assert(fequal(actual, expected, cplxdb{1e-12, 0.0}));
+        max_diff = std::max(max_diff, std::abs(actual - expected));
+    };
     const std::map<Vector3_Order<int>, ComplexMatrix> expected_dmat{
-        {Rs.front(), expected_dmat_R0}, {Rs.back(), expected_dmat_R1}};
+        {Rs_all.front(), expected_dmat_R0}, {Rs_all.back(), expected_dmat_R1}};
     for (const auto &R : Rs)
     {
         const auto &rmat = actual_dmat.at(R);
@@ -1035,8 +1073,7 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
             for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
             {
                 const int iglob = desc_dm.indx_l2g_r(iloc);
-                assert(fequal(rmat(iloc, jloc), expected_dmat.at(R)(iglob, jglob),
-                              cplxdb{1e-12, 0.0}));
+                check(rmat(iloc, jloc), expected_dmat.at(R)(iglob, jglob));
             }
         }
     }
@@ -1051,12 +1088,16 @@ static void test_dmat_gf_kblacs_reduced_kstar_matches_full_bz_fourier(
                 for (int iloc = 0; iloc != desc_dm.m_loc(); ++iloc)
                 {
                     const int iglob = desc_dm.indx_l2g_r(iloc);
-                    assert(fequal(rmat(iloc, jloc), expected_gf.at(tau).at(R)(iglob, jglob),
-                                  cplxdb{1e-12, 0.0}));
+                    check(rmat(iloc, jloc), expected_gf.at(tau).at(R)(iglob, jglob));
                 }
             }
         }
     }
+    double global_max = 0.0;
+    MPI_Allreduce(&max_diff, &global_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if (myid_global == 0)
+        cout << "reduced-star zero-T layout k_groups=1"
+             << " max|head - full-BZ reference|=" << global_max << endl;
 }
 
 static void test_dmat_kblacs_reduced_kstar_matches_symmetry_restore()
