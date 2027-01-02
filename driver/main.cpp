@@ -292,14 +292,16 @@ int main(int argc, char **argv)
                         if (!driver_params.fn_thermal_tau_grid.empty())
                         {
                             const auto grid = driver::read_external_thermal_grid(
-                                driver_params.input_dir + driver_params.fn_thermal_tau_grid);
+                                join_path(driver_params.input_dir,
+                                          driver_params.fn_thermal_tau_grid));
                             driver::validate_external_thermal_grid(grid, opts);
                             beta = grid.beta_ha_inv;
                         }
                         if (!driver_params.fn_thermal_gw_grid.empty())
                         {
                             const auto gw = driver::read_external_thermal_gw_grid(
-                                driver_params.input_dir + driver_params.fn_thermal_gw_grid);
+                                join_path(driver_params.input_dir,
+                                          driver_params.fn_thermal_gw_grid));
                             driver::validate_external_thermal_gw_grid(gw, opts);
                             if (beta > 0.0 &&
                                 std::abs(gw.beta_ha_inv - beta) >
@@ -320,6 +322,12 @@ int main(int argc, char **argv)
                                 "calculation support is deferred to a later step\n",
                                 1.0 / thermal_beta, thermal_beta);
                 profiler.stop("driver_thermal_grid");
+                // Runtime installation of these grids is a later stacked step.
+                // Stop here instead of reading basis/eigenvector/RI datasets for
+                // a calculation that cannot run on this grid type yet.
+                throw std::runtime_error(
+                    "finite-T grid contract validated; calculation support is deferred to a "
+                    "later step (runtime grid installation is not available in this revision)");
             }
 
             profiler.start("driver_basis", "Basis (wave-function and auxiliary)");
