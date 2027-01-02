@@ -40,30 +40,23 @@ struct DriverParams
     //! `./`
     std::string input_dir;
 
-    //! External thermal time-grid filename, relative to input_dir.
-    //! LIBRPA_THERMAL_TAU_V1 supplies nonuniform times and an integral-normalized
-    //! complex transform to consecutive bosonic frequencies. LIBRPA_THERMAL_RPA_V1
-    //! additionally supplies sparse mode indices and infinite-sum RPA weights.
-    //! Requires task=rpa, g0w0 or g0w0_band,
-    //! tfgrids_type=fd_matsubara, matching nfreq/ntau, and FD metadata.
-    //! Only the RPA format compresses dielectric inversions and the frequency sum.
+    //! Optional `LIBRPA_THERMAL_TAU_V1` or `LIBRPA_THERMAL_RPA_V1` file name,
+    //! relative to input_dir. This step only parses and validates the contract;
+    //! installing the grid into the response path belongs to a later step.
+    //! Requires task=rpa, g0w0 or g0w0_band and tfgrids_type=fd_matsubara.
     //! @par Default
     //! empty (disabled)
     //! @par Status
-    //! Experimental
+    //! Experimental: validation only, no calculation support yet
     std::string fn_thermal_tau_grid;
 
-    //! External LIBRPA_THERMAL_GW_V1 operator filename, relative to input_dir.
-    //! Loads independent complex bosonic inverse and fermionic integral operators
-    //! for the experimental full-grid scalar-spin 3D finite-temperature GW route.
-    //! Requires task=rpa, g0w0 or g0w0_band, tfgrids_type=fd_matsubara, SCF eigenvalues and
-    //! an explicit FD reference. File dimensions are independent of nfreq/ntau.
-    //! Does not replace fn_thermal_tau_grid: chi/W and Sigma retain independent grids.
-    //! The GW route requires replicated full-k SCF data; EXX/response/Sigma symmetry is optional.
+    //! Optional `LIBRPA_THERMAL_GW_V1` file name, relative to input_dir.
+    //! This step only parses and validates the operator contract; its dimensions
+    //! are independent of nfreq/ntau.
     //! @par Default
     //! empty (disabled)
     //! @par Status
-    //! Experimental
+    //! Experimental: validation only, no calculation support yet
     std::string fn_thermal_gw_grid;
 
     //! Verbosity level for driver output.
@@ -124,7 +117,6 @@ struct DriverParams
 
     //! Optional complete complex ABACUS Hartree H(R) CSR reference.
     //! Relative paths are resolved from input_dir. No gauge shift is fitted.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! empty
     //! @par Status
@@ -312,8 +304,6 @@ struct DriverParams
     std::string option_velocity;
 
     //! Original DFT H(R) CSR for spin 0, relative to input_dir or absolute.
-    //! The root rank reads it in parallel: the file must be seekable, not a pipe,
-    //! and must not change during the read.
     //! @par Default
     //! empty
     //! @par Status
@@ -322,7 +312,6 @@ struct DriverParams
     std::string g0w0_fn_hr;
 
     //! Original DFT H(R) CSR for spin 1 in a collinear two-spin calculation.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! empty
     //! @par Status
@@ -331,7 +320,6 @@ struct DriverParams
     std::string g0w0_fn_hr_spin1;
 
     //! Dimensionless S(R) CSR with its original full real-space support.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! empty
     //! @par Status
@@ -340,7 +328,6 @@ struct DriverParams
     std::string g0w0_fn_sr;
 
     //! Three-component r(R) CSR with its original full real-space support.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! empty
     //! @par Status
@@ -656,7 +643,6 @@ struct DriverParams
 
     //! S(R) input for current_hr or HR export: native ABACUS CSR, dimensionless, with its
     //! full real-space support; path relative to input_dir or absolute.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! srs1_nao.csr
     //! @par Status
@@ -666,7 +652,6 @@ struct DriverParams
 
     //! Three-component r(R) input for current_hr or HR export: native ABACUS CSR in Bohr,
     //! with its full real-space support; path relative to input_dir or absolute.
-    //! File access as for g0w0_fn_hr.
     //! @par Default
     //! rr.csr
     //! @par Status

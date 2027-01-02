@@ -5,9 +5,7 @@
 #include "reader/reader_basis.h"
 #include "reader/read_data.h"
 #include "reader_2d_coulomb_head.h"
-#include "thermal_occupation_metadata.h"
 #include "../src/api/dataset_helper.h"
-#include "../src/core/thermal_occupation.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -43,6 +41,7 @@
 #include "../src/utils/constants.h"
 #include "../src/api/instance_manager.h"
 #include "../src/core/meanfield_mpi.h"
+#include "../src/core/thermal_occupation.h"
 #include "../src/io/aux_basis_summary.h"
 #include "../src/io/fs.h"
 #include "../src/io/global_io.h"
@@ -264,10 +263,8 @@ void read_scf_occ_eigenvalues(const string &file_path)
                                            to_string(iline) + ", file: " + file_path);
                 }
                 iline++;
-                wskb[is * n_kb + k_index * n_states + i] =
-                    librpa::reader::parse_double_flush_subnormal(ws);
-                eskb[is * n_kb + k_index * n_states + i] =
-                    librpa::reader::parse_double_flush_subnormal(es);
+                wskb[is * n_kb + k_index * n_states + i] = stod(ws);
+                eskb[is * n_kb + k_index * n_states + i] = stod(es);
                 // cout<<" i_band: "<<i<<"    eskb: "<<eskb[is](k_index, i)<<endl;
             }
         }
@@ -675,9 +672,8 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     // full-BZ wavefunction/velocity set on a k-grid larger than the active
     // symmetry-reduced LibRPA k-list. Consolidated when those datasets gain
     // H(R)/S(R)/r(R) and can switch to option_velocity = native.
-    const bool headwing_uses_reduced_kmesh = scf_nk < pds->pbc.get_n_cells_bvk();
-    if (headwing_uses_reduced_kmesh && path_exists(bundle_velocity.c_str()) &&
-        wants_headwing_symmetry && kfrac_bundle.size() != active_kfrac_list.size())
+    if (path_exists(bundle_velocity.c_str()) && wants_headwing_symmetry &&
+        scf_nk != pds->pbc.get_n_cells_bvk() && kfrac_bundle.size() != active_kfrac_list.size())
     {
         direct_full_bz_velocity_member_source_ik =
             map_symmetry_kstar_members_to_source_kpoints(
@@ -722,10 +718,8 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     const bool use_strict_2d = driver::get_bool(driver::opts.use_2d_dielectric);
     if (use_strict_2d)
     {
-        const auto metadata_path = resolve_strict_2d_coulomb_head_metadata_path(
-            librpa_int::join_path(dir_path, "librpa_2d_coulomb_head.dat"),
+        const auto metadata = read_strict_2d_coulomb_head_metadata(
             librpa_int::join_path(dir_path, "librpa_2d_coulomb_head.txt"));
-        const auto metadata = read_strict_2d_coulomb_head_metadata(metadata_path);
         const auto normalization = librpa_int::strict_2d_coulomb_head_normalization(
             pds->pbc, metadata.auxiliary_monopole_norm_squared);
         const double area_scale = std::max(normalization.inplane_area_bohr2,
@@ -759,10 +753,7 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     pds->p_headwing->debug = librpa_int::global::should_output(LIBRPA_VERBOSE_DEBUG);
     // Symmetry-aware head/wing uses the same active k-list as the main LibRPA
     // path: full BZ without symmetry, IBZ with input k-star metadata.
-    // q-space symmetry does not imply that the active mean-field list is reduced.
-    for (const auto &[atom, c] : pds->atoms.coords_frac)
-        pds->p_headwing->coord_frac[atom] = {c.x, c.y, c.z};
-    if (use_headwing_symmetry && headwing_uses_reduced_kmesh && pds->symmetry_context.available &&
+    if (use_headwing_symmetry && pds->symmetry_context.available &&
         !pds->symmetry_context.kstars.empty())
     {
         pds->p_headwing->set_symmetry_context(pds->symmetry_context);
@@ -1770,42 +1761,38 @@ void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_s
                                            source_ik_for_target, source_n_kpoints);
 }
 
-bool read_thermal_occupation_reference(const std::string &file_path)
+double validate_band_out_thermal_occupations(const double kbt_ha)
 {
-    if (!librpa_int::path_exists(file_path.c_str())) return false;
-
-    const auto metadata = driver::read_thermal_occupation_metadata(file_path);
+    if (!std::isfinite(kbt_ha) || kbt_ha <= 0.0)
+        throw LIBRPA_RUNTIME_ERROR("thermal grid beta must give a positive finite kBT");
     const auto pds = librpa_int::api::get_dataset_instance(driver::h);
-    auto &mf = pds->mf;
+    const auto &mf = pds->mf;
     const auto &kweights = pds->pbc.weight_k;
-
-    if (metadata.spin_channels != mf.get_n_spins()
-        || metadata.kpoints_per_spin != mf.get_n_kpoints()
-        || metadata.bands != mf.get_n_states())
+    const int n_spins = mf.get_n_spins();
+    const int n_kpoints = mf.get_n_kpoints();
+    const int n_bands = mf.get_n_states();
+    if (n_spins <= 0 || n_kpoints <= 0 || n_bands <= 0 ||
+        kweights.size() != static_cast<std::size_t>(n_kpoints))
         throw LIBRPA_RUNTIME_ERROR(
-            "Thermal occupation metadata dimensions do not match band_out");
-    if (kweights.size() != static_cast<std::size_t>(mf.get_n_kpoints()))
-        throw LIBRPA_RUNTIME_ERROR(
-            "Thermal occupation validation requires one weight per SCF k-point");
-
-    constexpr double occupation_tolerance = 1.0e-12;
-    const double band_out_chemical_potential = mf.get_efermi();
-    // Also exercise the host-independent reference helper from the foundations
-    // step. Installing that reference into the public handler is a later step.
-    const auto reference = librpa_int::make_fermi_dirac_reference(
-        metadata.kbt_ha, metadata.chemical_potential_ha,
-        metadata.max_occupation_per_band, occupation_tolerance);
-    librpa_int::validate_fermi_dirac_chemical_potential(reference,
-                                                        band_out_chemical_potential);
-    mf.get_efermi() = metadata.chemical_potential_ha;
-
-    librpa_int::global::lib_printf_root("Fermi-Dirac occupation reference validated:\n");
-    librpa_int::global::lib_printf_root("| kBT                         (Ha): %18.10e\n",
-                                          metadata.kbt_ha);
-    librpa_int::global::lib_printf_root("| chemical potential          (Ha): %18.10e\n",
-                                          metadata.chemical_potential_ha);
-    librpa_int::global::lib_printf_root("| band_out mu roundoff          (Ha): %18.10e\n",
-                                          std::abs(band_out_chemical_potential -
-                                                   metadata.chemical_potential_ha));
-    return true;
+            "thermal occupation check requires loaded band_out dimensions and k weights");
+    for (const double weight : kweights)
+        if (!std::isfinite(weight) || weight <= 0.0)
+            throw LIBRPA_RUNTIME_ERROR("thermal occupation check requires positive k weights");
+    // The collinear spin-degenerate band_out occupation is twice the fraction;
+    // spin-polarized and spinor inputs have one state per band.
+    const double max_occupation = (n_spins == 1 && mf.get_n_spinor() == 1) ? 2.0 : 1.0;
+    std::vector<librpa_int::ThermalOccupationSample> samples;
+    samples.reserve(static_cast<std::size_t>(n_spins) * n_kpoints * n_bands);
+    for (int is = 0; is < n_spins; ++is)
+        for (int ik = 0; ik < n_kpoints; ++ik)
+            for (int ib = 0; ib < n_bands; ++ib)
+                samples.push_back(
+                    {mf.get_eigenvals()[is](ik, ib),
+                     mf.get_weight()[is](ik, ib) * static_cast<double>(n_kpoints),
+                     static_cast<double>(n_kpoints) * kweights[static_cast<std::size_t>(ik)]});
+    // Producer band_out files store a limited number of occupation digits.
+    constexpr double occupation_tolerance = 1.0e-8;
+    return librpa_int::validate_thermal_occupations(
+        kbt_ha, mf.get_efermi(), max_occupation, mf.get_efermi(), samples.size(), samples,
+        occupation_tolerance);
 }

@@ -651,16 +651,15 @@ void set_coulomb_v1_atom_pair(ReaderContext &ctx, const int iq0,
                               const double threshold,
                               const bool is_cut_coulomb)
 {
-    const int ik = iq0;
     if (is_cut_coulomb)
     {
         ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
-            ik, I, J, naux_i, naux_j, block, threshold);
+            iq0, I, J, naux_i, naux_j, block, threshold);
     }
     else
     {
         ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
-            ik, I, J, naux_i, naux_j, block, threshold);
+            iq0, I, J, naux_i, naux_j, block, threshold);
     }
 }
 
@@ -827,7 +826,6 @@ size_t read_Vq_full_v1(ReaderContext &ctx, const string &dir_path, const string 
         CoulombV1File file(path);
         validate_coulomb_v1_basis(file, basis_aux);
         const int iq0 = file.iq - 1;
-        const int ik = iq0;
 
         for (std::size_t I = 0; I != basis_aux.n_atoms; ++I)
         {
@@ -838,13 +836,13 @@ size_t read_Vq_full_v1(ReaderContext &ctx, const string &dir_path, const string 
                 if (is_cut_coulomb)
                 {
                     ctx.h.set_aux_cut_coulomb_k_atom_pair_packed(
-                        ik, I, J, basis_aux[I], basis_aux[J],
+                        iq0, I, J, basis_aux[I], basis_aux[J],
                         block.data(), ctx.opts.vq_threshold);
                 }
                 else
                 {
                     ctx.h.set_aux_bare_coulomb_k_atom_pair_packed(
-                        ik, I, J, basis_aux[I], basis_aux[J],
+                        iq0, I, J, basis_aux[I], basis_aux[J],
                         block.data(), ctx.opts.vq_threshold);
                 }
             }

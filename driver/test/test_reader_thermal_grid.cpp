@@ -95,6 +95,19 @@ void check_reader()
     reject_edit("0.5\n3\n7", "0.5\n3\n8", "time");
     reject_edit("5 0\n1\n", "5 0\n0\n", "index");
     reject_edit("-3 -1", "nan -1", "transform");
+    // A one-coefficient change breaks the constant-mode integral by 1/8.
+    reject_edit("1 0\n2 0\n5 0", "1 0\n2 0\n4 0", "constant mode");
+    // Zero-frequency integration weights must be individually real.
+    reject_edit("1 0\n2 0\n5 0", "1 1\n2 -1\n5 0", "must be real");
+    // Strict complete-token and ASCII grammar shared with the GW reader.
+    reject_edit("-3 -1", "-3-1", "invalid complex transform");
+    reject_edit("2 0\n", "2 0x\n", "invalid complex transform");
+    {
+        auto text = valid_file;
+        text.replace(text.find("sparse-ir"), 1, std::string(1, '\0'));
+        std::ofstream(path, std::ios::binary) << text;
+        rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "ASCII");
+    }
     write(valid_file.substr(0, valid_file.size() - 7));
     rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "transform");
     write(valid_file + "extra\n");

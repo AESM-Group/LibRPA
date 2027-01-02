@@ -9,8 +9,11 @@
 
 #include <mpi.h>
 #include <omp.h>
+#include <algorithm>
+#include <cmath>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -196,13 +199,6 @@ int main(int argc, char **argv)
         parse_inputfile_to_params(input_filename);
         // Early check of task to fail quickly in case
         task_t task = get_task(driver_params.task);
-        const bool gw_task =
-            task == task_t::G0W0 || task == task_t::G0W0_band || task == task_t::QSGW;
-        if (!driver_params.fn_thermal_tau_grid.empty() && task != task_t::RPA && !gw_task)
-            throw std::runtime_error("fn_thermal_tau_grid requires an RPA or GW task");
-        if (gw_task && !driver_params.fn_thermal_tau_grid.empty() &&
-            driver_params.fn_thermal_gw_grid.empty())
-            throw std::runtime_error("thermal GW also requires fn_thermal_gw_grid");
 
         // Initialize LibRPA global environment and handler
         initialize_librpa(librpa_initialized);
@@ -240,13 +236,11 @@ int main(int argc, char **argv)
         const string path_stru = driver_params.input_dir + driver_params.fn_stru;
         const string path_bz_sampling = driver_params.input_dir + driver_params.fn_bz_sampling;
         const string path_eigocc_scf = driver_params.input_dir + driver_params.fn_eigocc_scf;
-        const string path_thermal_occupation = driver_params.input_dir + "thermal_occupation_v1.dat";
 
         profiler.start("driver_read_common_input_data", "Driver Read Task-Common Input Data");
         const bool sternheimer_analytic_headwing =
             task == task_t::SternheimerRPA && driver::get_bool(driver::opts.replace_w_head) &&
-            (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4 ||
-             driver::opts.option_dielect_func == 53);
+            (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4);
         const bool needs_scf_eigenvalues =
             task != task_t::SternheimerRPA || sternheimer_analytic_headwing;
         const bool needs_standard_meanfield_data =
@@ -283,62 +277,49 @@ int main(int argc, char **argv)
             lib_printf_root("\n");
             profiler.stop("driver_bz");
 
-            if (needs_scf_eigenvalues)
+            if (!driver_params.fn_thermal_tau_grid.empty() ||
+                !driver_params.fn_thermal_gw_grid.empty())
             {
-                profiler.start("driver_thermal_occupation", "Finite-temperature occupations");
-                read_thermal_occupation_reference(path_thermal_occupation);
-                profiler.stop("driver_thermal_occupation");
-
-                if (!driver_params.fn_thermal_tau_grid.empty())
-                {
-                    int local_failed = 0, any_failed = 0;
-                    std::size_t thermal_ntimes = 0;
-                    try
+                profiler.start("driver_thermal_grid", "Finite-T grid contract validation");
+                // All ranks parse and validate before any later collective. A
+                // rank-local read or validation error is propagated to every rank.
+                double thermal_beta = 0.0;
+                collective_all_stage(
+                    mpi_comm_global_h, "finite-T grid input validation",
+                    [&]
                     {
-                        const auto grid = read_external_thermal_grid(
-                            driver_params.input_dir + driver_params.fn_thermal_tau_grid);
-                        validate_external_thermal_grid(grid, opts);
-                        thermal_ntimes = grid.times.size();
-                    }
-                    catch (const std::exception &error)
-                    {
-                        lib_printf(LIBRPA_VERBOSE_CRITICAL, "%s\n", error.what());
-                        local_failed = 1;
-                    }
-                    mpi_comm_global_h.allreduce(&local_failed, &any_failed, 1, MPI_MAX);
-                    if (any_failed)
-                    {
-                        throw std::runtime_error("Failed to load the external thermal time grid");
-                    }
-                    lib_printf_root("External thermal time grid: %s (%zu times, %d bosonic modes)\n",
-                                    driver_params.fn_thermal_tau_grid.c_str(), thermal_ntimes,
-                                    opts.nfreq);
-                }
-                if (!driver_params.fn_thermal_gw_grid.empty())
-                {
-                    int local_failed = 0, any_failed = 0;
-                    try
-                    {
-                        validate_external_thermal_gw_grid(
-                            read_external_thermal_gw_grid(driver_params.input_dir +
-                                                          driver_params.fn_thermal_gw_grid),
-                            opts);
-                    }
-                    catch (const std::exception &error)
-                    {
-                        lib_printf(LIBRPA_VERBOSE_CRITICAL, "Thermal GW metadata on MPI rank %d: %s\n",
-                                   mpi_comm_global_h.myid, error.what());
-                        local_failed = 1;
-                    }
-                    mpi_comm_global_h.allreduce(&local_failed, &any_failed, 1, MPI_MAX);
-                    if (any_failed)
-                    {
-                        throw std::runtime_error("Failed to load external thermal GW operators");
-                    }
-                    lib_printf_root("External thermal GW operators: %s "
-                                    "(independent bosonic and fermionic transforms)\n",
-                                    driver_params.fn_thermal_gw_grid.c_str());
-                }
+                        double beta = 0.0;
+                        if (!driver_params.fn_thermal_tau_grid.empty())
+                        {
+                            const auto grid = driver::read_external_thermal_grid(
+                                driver_params.input_dir + driver_params.fn_thermal_tau_grid);
+                            driver::validate_external_thermal_grid(grid, opts);
+                            beta = grid.beta_ha_inv;
+                        }
+                        if (!driver_params.fn_thermal_gw_grid.empty())
+                        {
+                            const auto gw = driver::read_external_thermal_gw_grid(
+                                driver_params.input_dir + driver_params.fn_thermal_gw_grid);
+                            driver::validate_external_thermal_gw_grid(gw, opts);
+                            if (beta > 0.0 &&
+                                std::abs(gw.beta_ha_inv - beta) >
+                                    64.0 * std::numeric_limits<double>::epsilon() *
+                                        std::max({1.0, gw.beta_ha_inv, beta}))
+                                throw std::runtime_error(
+                                    "thermal tau and GW grids report different beta");
+                            beta = gw.beta_ha_inv;
+                        }
+                        // band_out is the temperature reference: its occupations
+                        // must follow the Fermi-Dirac profile at kBT = 1/beta.
+                        const double max_error = validate_band_out_thermal_occupations(1.0 / beta);
+                        if (!std::isfinite(max_error))
+                            throw std::runtime_error("thermal occupation check returned nonfinite error");
+                        thermal_beta = beta;
+                    });
+                lib_printf_root("Finite-T grid contract validated (kBT = %.10e Ha, beta = %.10e 1/Ha); "
+                                "calculation support is deferred to a later step\n",
+                                1.0 / thermal_beta, thermal_beta);
+                profiler.stop("driver_thermal_grid");
             }
 
             profiler.start("driver_basis", "Basis (wave-function and auxiliary)");
@@ -355,11 +336,6 @@ int main(int argc, char **argv)
                 // Direct k-BLACS eigenvector input is a LibRI path.  Resolve AUTO before
                 // reading wave functions so the reader can choose the final ownership
                 // layout instead of first materializing dense matrices on k-group roots.
-                if (gw_task && driver::opts.tfgrids_type == LIBRPA_TFGRID_FD_MATSUBARA &&
-                    driver::opts.parallel_routing == LIBRPA_ROUTING_AUTO)
-                {
-                    driver::opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
-                }
                 if (driver::opts.parallel_routing == LIBRPA_ROUTING_AUTO)
                 {
                     driver::opts.parallel_routing = decide_auto_routing(
@@ -427,6 +403,7 @@ int main(int argc, char **argv)
         lib_printf_root("Common data parsed, task %s will begin\n", driver_params.task.c_str());
         lib_printf_root("%s: %s\n", driver_params.task.c_str(), get_task_string(task).c_str());
         mpi_comm_global_h.barrier();
+
         profiler.stop("driver_read_common_input_data");
 
         int any_failed = run_task_and_catch(task);

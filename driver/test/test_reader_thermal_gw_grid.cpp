@@ -15,6 +15,7 @@
 #include "../inputfile.h"
 #include "../reader/read_data.h"
 #include "../reader_thermal_gw_grid.h"
+#include "../../src/mpi/collective_stage.h"
 
 namespace
 {
@@ -239,6 +240,15 @@ void check_input()
     write_file(path, "task = exx\n");
     parse_inputfile_to_params(path.string());
     require(driver::driver_params.fn_thermal_gw_grid.empty(), "absent option enabled GW input");
+    driver::driver_params = driver::DriverParams();
+    driver::opts = librpa::Options();
+    write_file(path, "task = rpa\ntfgrids_type = fd_matsubara\n"
+                     "fn_thermal_tau_grid = grid+1.dat\nfn_thermal_gw_grid = gw+1.dat\n");
+    parse_inputfile_to_params(path.string());
+    require(driver::driver_params.fn_thermal_tau_grid == "grid+1.dat",
+            "tau filename was truncated at '+'");
+    require(driver::driver_params.fn_thermal_gw_grid == "gw+1.dat",
+            "GW filename was truncated at '+'");
 }
 
 void check_rank_local_failure()
@@ -248,44 +258,36 @@ void check_rank_local_failure()
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
     require(size == 2, "rank-local failure test requires two ranks");
+    // Exercise the same production coordination the driver uses, with a
+    // rank-local reader failure and then a rank-local validation failure.
+    librpa_int::MpiCommHandler comm(MPI_COMM_WORLD, true);
     librpa::Options options;
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    const auto path = temp.path / "grid.dat";
+    const auto path = temp.path / ("grid_" + std::to_string(rank) + ".dat");
     for (int failure = 0; failure < 2; ++failure)
     {
         write_file(path, valid_file + (rank == 1 && failure == 0 ? "trailing\n" : ""));
         if (rank == 1 && failure == 1) options.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
-        int local_failed = 0, any_failed = 0, failed_count = 0;
+        int local_failed = 0, failed_count = 0;
         try
         {
-            driver::validate_external_thermal_gw_grid(
-                driver::read_external_thermal_gw_grid(path.string()), options);
+            librpa_int::collective_all_stage(
+                comm, "thermal GW grid validation",
+                [&]
+                {
+                    driver::validate_external_thermal_gw_grid(
+                        driver::read_external_thermal_gw_grid(path.string()), options);
+                });
         }
         catch (const std::exception &)
         {
             local_failed = 1;
         }
-        MPI_Allreduce(&local_failed, &any_failed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         MPI_Allreduce(&local_failed, &failed_count, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-        require(any_failed == 1 && failed_count == 1 && local_failed == rank,
-                "rank-local reader failure was not coordinated");
+        // A rank-local error must make BOTH ranks leave the stage with failure.
+        require(failed_count == 2 && local_failed == 1,
+                "rank-local reader failure was not coordinated through the production stage");
     }
-}
-
-void check_subnormal_occupation_parser()
-{
-    using librpa::reader::parse_double_flush_subnormal;
-    require(parse_double_flush_subnormal("6.32e-315") == 0.0,
-            "subnormal FD tail should flush to 0.0");
-    require(parse_double_flush_subnormal("1e-324") == 0.0,
-            "underflowing FD tail should flush to 0.0");
-    require(parse_double_flush_subnormal("-2.5e-310") == 0.0,
-            "negative subnormal should flush to 0.0");
-    require(std::abs(parse_double_flush_subnormal("1.25e-5") - 1.25e-5) < 1e-18,
-            "normal double value should parse unchanged");
-    rejects([]() { (void)parse_double_flush_subnormal("1e400"); }, "overflow");
-    rejects([]() { (void)parse_double_flush_subnormal("1.0abc"); }, "Invalid");
-    rejects([]() { (void)parse_double_flush_subnormal("abc"); }, "Invalid");
 }
 }  // namespace
 
@@ -301,7 +303,6 @@ int main(int argc, char **argv)
         else
         {
             require(argc == 2, "supply the frozen GW fixture path");
-            check_subnormal_occupation_parser();
             check_reader();
             check_fixture_and_validation(argv[1]);
             check_input();

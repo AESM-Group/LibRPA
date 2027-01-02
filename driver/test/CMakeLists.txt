@@ -31,20 +31,6 @@ target_link_libraries(test_driver_params PRIVATE librpa_file_reader)
 target_compile_options(test_driver_params PRIVATE -UNDEBUG)
 add_test(NAME test_driver_params COMMAND $<TARGET_FILE:test_driver_params>)
 
-add_executable(test_localized_operator_parallel_read test_localized_operator_parallel_read.cpp)
-target_link_libraries(test_localized_operator_parallel_read PRIVATE librpa_file_reader)
-if(BUILD_SHARED_LIBS)
-  target_link_libraries(test_localized_operator_parallel_read PRIVATE ${math_libs} ${parallel_libs})
-endif()
-target_compile_options(test_localized_operator_parallel_read PRIVATE -UNDEBUG)
-add_test(NAME test_localized_operator_parallel_read
-         COMMAND $<TARGET_FILE:test_localized_operator_parallel_read>)
-set_tests_properties(test_localized_operator_parallel_read PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
-add_test(NAME test_localized_operator_parallel_read_omp2
-         COMMAND $<TARGET_FILE:test_localized_operator_parallel_read>)
-set_tests_properties(test_localized_operator_parallel_read_omp2
-  PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OMP_DYNAMIC=FALSE")
-
 add_executable(test_bz_mapping test_bz_mapping.cpp)
 target_link_libraries(test_bz_mapping PRIVATE librpa_file_reader)
 target_compile_options(test_bz_mapping PRIVATE -UNDEBUG)
@@ -65,7 +51,6 @@ add_executable(
   ../driver.cpp
   ../read_data.cpp
   ../reader_2d_coulomb_head.cpp
-  ../thermal_occupation_metadata.cpp
 )
 target_link_libraries(test_velocity_reader PRIVATE librpa_file_reader)
 target_compile_options(test_velocity_reader PRIVATE -UNDEBUG)
@@ -103,10 +88,6 @@ if(BUILD_SHARED_LIBS)
 endif()
 add_test(NAME test_root_output_collective
          COMMAND mpirun -np 2 $<TARGET_FILE:test_root_output_collective>)
-
-if(LIBRPA_STD_FILESYSTEM_STDCXXFS)
-  target_link_libraries(test_reader_2d_coulomb_head PRIVATE stdc++fs)
-endif()
 
 add_executable(
   test_reader_sternheimer_qpoints
@@ -168,41 +149,26 @@ if(BUILD_SHARED_LIBS)
 endif()
 add_test(NAME test_gw_occupation_output COMMAND $<TARGET_FILE:test_gw_occupation_output>)
 
-add_executable(
-  test_bz_sampling_utils
-  test_bz_sampling_utils.cpp
-  ../bz_sampling_utils.cpp
-)
-add_test(NAME test_bz_sampling_utils COMMAND $<TARGET_FILE:test_bz_sampling_utils>)
-
-add_executable(test_thermal_occupation_metadata
-  test_thermal_occupation_metadata.cpp
-  ../thermal_occupation_metadata.cpp
-)
-target_link_libraries(test_thermal_occupation_metadata PRIVATE rpa_lib)
-target_compile_options(test_thermal_occupation_metadata PRIVATE -UNDEBUG)
+add_executable(test_reader_nao_overlap test_reader_nao_overlap.cpp)
+target_link_libraries(test_reader_nao_overlap PRIVATE librpa_file_reader)
+target_compile_options(test_reader_nao_overlap PRIVATE -UNDEBUG)
 if(BUILD_SHARED_LIBS)
-  target_link_libraries(test_thermal_occupation_metadata PRIVATE ${math_libs} ${parallel_libs})
+  target_link_libraries(test_reader_nao_overlap PRIVATE ${math_libs} ${parallel_libs})
 endif()
-add_test(NAME test_thermal_occupation_metadata
-         COMMAND $<TARGET_FILE:test_thermal_occupation_metadata>)
+add_test(NAME test_reader_nao_overlap COMMAND $<TARGET_FILE:test_reader_nao_overlap>)
 
-add_executable(
-  test_reader_fermi_surface_payload
-  test_reader_fermi_surface_payload.cpp
-  ../reader_fermi_surface_payload.cpp
-)
-target_link_libraries(test_reader_fermi_surface_payload PRIVATE rpa_lib)
-target_compile_options(test_reader_fermi_surface_payload PRIVATE -UNDEBUG)
+add_executable(test_localized_operator_io test_localized_operator_io.cpp)
+target_link_libraries(test_localized_operator_io PRIVATE librpa_file_reader)
+target_compile_options(test_localized_operator_io PRIVATE -UNDEBUG)
 if(BUILD_SHARED_LIBS)
-  target_link_libraries(test_reader_fermi_surface_payload PRIVATE ${math_libs} ${parallel_libs})
+  target_link_libraries(test_localized_operator_io PRIVATE ${math_libs} ${parallel_libs})
 endif()
-add_test(NAME test_reader_fermi_surface_payload
-         COMMAND $<TARGET_FILE:test_reader_fermi_surface_payload>)
+add_test(NAME test_localized_operator_io COMMAND $<TARGET_FILE:test_localized_operator_io>)
 
 add_executable(test_reader_thermal_grid test_reader_thermal_grid.cpp
   ../reader_thermal_grid.cpp ../driver.cpp ../inputfile.cpp ../input_parser.cpp)
 target_link_libraries(test_reader_thermal_grid PRIVATE librpa_file_reader rpa_lib)
+target_compile_options(test_reader_thermal_grid PRIVATE -UNDEBUG)
 if(BUILD_SHARED_LIBS)
   target_link_libraries(test_reader_thermal_grid PRIVATE ${math_libs} ${parallel_libs})
 endif()
@@ -211,6 +177,7 @@ add_test(NAME test_reader_thermal_grid COMMAND $<TARGET_FILE:test_reader_thermal
 add_executable(test_reader_thermal_rpa_grid test_reader_thermal_rpa_grid.cpp
   ../reader_thermal_grid.cpp ../driver.cpp ../inputfile.cpp ../input_parser.cpp)
 target_link_libraries(test_reader_thermal_rpa_grid PRIVATE librpa_file_reader rpa_lib)
+target_compile_options(test_reader_thermal_rpa_grid PRIVATE -UNDEBUG)
 if(BUILD_SHARED_LIBS)
   target_link_libraries(test_reader_thermal_rpa_grid PRIVATE ${math_libs} ${parallel_libs})
 endif()
@@ -219,6 +186,7 @@ add_test(NAME test_reader_thermal_rpa_grid COMMAND $<TARGET_FILE:test_reader_the
 add_executable(test_reader_thermal_gw_grid test_reader_thermal_gw_grid.cpp
   ../reader_thermal_gw_grid.cpp ../driver.cpp ../inputfile.cpp ../input_parser.cpp)
 target_link_libraries(test_reader_thermal_gw_grid PRIVATE librpa_file_reader rpa_lib)
+target_compile_options(test_reader_thermal_gw_grid PRIVATE -UNDEBUG)
 if(BUILD_SHARED_LIBS)
   target_link_libraries(test_reader_thermal_gw_grid PRIVATE ${math_libs} ${parallel_libs})
 endif()
@@ -236,18 +204,3 @@ foreach(case missing malformed)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/test_thermal_gw_failure.cmake)
   set_tests_properties(test_driver_thermal_gw_${case}_mpi2 PROPERTIES PROCESSORS 2 TIMEOUT 45)
 endforeach()
-add_executable(test_reader_nao_overlap test_reader_nao_overlap.cpp)
-target_link_libraries(test_reader_nao_overlap PRIVATE librpa_file_reader)
-target_compile_options(test_reader_nao_overlap PRIVATE -UNDEBUG)
-if(BUILD_SHARED_LIBS)
-  target_link_libraries(test_reader_nao_overlap PRIVATE ${math_libs} ${parallel_libs})
-endif()
-add_test(NAME test_reader_nao_overlap COMMAND $<TARGET_FILE:test_reader_nao_overlap>)
-
-add_executable(test_localized_operator_io test_localized_operator_io.cpp)
-target_link_libraries(test_localized_operator_io PRIVATE librpa_file_reader)
-target_compile_options(test_localized_operator_io PRIVATE -UNDEBUG)
-if(BUILD_SHARED_LIBS)
-  target_link_libraries(test_localized_operator_io PRIVATE ${math_libs} ${parallel_libs})
-endif()
-add_test(NAME test_localized_operator_io COMMAND $<TARGET_FILE:test_localized_operator_io>)

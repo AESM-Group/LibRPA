@@ -16,18 +16,14 @@ file(MAKE_DIRECTORY "${work}")
 file(WRITE "${work}/librpa.in"
   "task = rpa\ntfgrids_type = fd_matsubara\nnfreq = 2\n"
   "fn_thermal_gw_grid = thermal_gw.dat\n")
-# Two half-filled states at mu=0 give exact FD occupations at any positive kBT.
+# No producer sidecar: band_out itself supplies mu, eigenvalues, occupations
+# and dimensions. Two half-filled states at mu=0 give exact FD occupations.
 file(WRITE "${work}/band_out" "1\n1\n2\n2\n0\n1 1\n1 1 0 0\n2 1 0 0\n")
 file(WRITE "${work}/stru_out"
   "1 0 0\n0 1 0\n0 0 1\n"
   "6.283185307179586 0 0\n0 6.283185307179586 0\n0 0 6.283185307179586\n"
   "1\n0 0 0 1\n")
 file(WRITE "${work}/bz_sampling_out" "1 1 1\n1 1\n1 1 0 0 0 0 0 0 1 1\n")
-file(WRITE "${work}/thermal_occupation_v1.dat"
-  "format thermal_occupation_v1\noccupation_model fermi_dirac\n"
-  "chemical_potential_ha 0\nkbt_ha 0.125\nsmearing_sigma_ry 0.25\n"
-  "occupation_storage band_out_times_nk\nmax_occupation_per_band 2\n"
-  "spin_channels 1\nkpoints_per_spin 1\nbands 2\n")
 if(CASE STREQUAL "malformed")
   file(WRITE "${work}/thermal_gw.dat" "LIBRPA_THERMAL_GW_V2\n")
   set(expected "external thermal GW grid ./thermal_gw.dat: unsupported version")
@@ -50,9 +46,9 @@ file(WRITE "${LOG_FILE}" "${log}")
 if(NOT result MATCHES "^[0-9]+$" OR result STREQUAL "0")
   message(FATAL_ERROR "Expected a nonzero normal exit, got '${result}'; see ${LOG_FILE}")
 endif()
-foreach(required "Fermi-Dirac occupation reference validated:" "Error: libRPA failed"
-    "Thermal GW metadata on MPI rank 0: ${expected}"
-    "Thermal GW metadata on MPI rank 1: ${expected}")
+foreach(required "Error: libRPA failed"
+    "finite-T grid input validation failed on rank 0: ${expected}"
+    "finite-T grid input validation failed on rank 1: ${expected}")
   string(FIND "${log}" "${required}" found)
   if(found EQUAL -1)
     message(FATAL_ERROR "Missing '${required}'; see ${LOG_FILE}")

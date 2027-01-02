@@ -407,6 +407,7 @@ std::string format_runtime_options(const librpa::Options &opts) noexcept
             normal_pair(option_qpe_solver),
             normal_pair(option_dielect_func),
             normal_pair(option_bvk_remap),
+            normal_pair(rpa_headwing_body_start),
             normal_pair(qpe_solver_n_iter_max),
             normal_pair(libri_chi0_collect_s0_chunk),
             normal_pair(istate_ref_hedin_shift),

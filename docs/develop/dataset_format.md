@@ -1101,46 +1101,32 @@ The payload is row-major `complex<double>` data for the rectangular block
 described by the row and column range. Multiple files and blocks may contribute
 to the same q-point.
 
-### `thermal_occupation_v1.dat`
-
-The standalone driver looks for this optional producer sidecar in `input_dir`
-when it needs SCF eigenvalues. It records the finite-temperature reference
-used to produce `band_out`; the file is not inferred from the eigenvalues or
-occupations themselves. The parser accepts `key value` pairs in any order,
-requires every key below exactly once, and rejects unknown, duplicate,
-nonfinite or inconsistent values:
-
-```text
-format thermal_occupation_v1
-occupation_model fermi_dirac
-chemical_potential_ha 0.0
-kbt_ha 0.001
-smearing_sigma_ry 0.002
-occupation_storage band_out_times_nk
-max_occupation_per_band 2
-spin_channels 1
-kpoints_per_spin 8
-bands 20
-```
-
-`chemical_potential_ha`, `kbt_ha` and the spectral bounds below are in Hartree
-atomic units; `smearing_sigma_ry` is in Rydberg and must equal `2*kbt_ha`
-within floating-point roundoff. `max_occupation_per_band` is 1 or 2. The three
-dimension fields must match the loaded `band_out` (spin channels, SCF
-k-points per spin and bands). `occupation_storage = band_out_times_nk` means
-the stored per-state occupation is multiplied by the number of listed SCF
-k-points and that point's normalized BZ weight; the driver reader exposes
-`recover_band_out_occupation` for this conversion. A missing file leaves the
-ordinary zero-temperature occupation path unchanged.
-
 ### Exported thermal grids (offline generators)
 
 This section specifies the files written by the standalone exporters in
 `utilities/` and the frozen fixtures in `src/test/data/`. At this revision
-these files are **output formats and reference data only**: the driver
-keywords, readers, C/C++ and Fortran setters, validation rules and MPI
-behavior that consume them are introduced by separate changes; the
-exporters themselves do not install any reader. Running an exporter requires `numpy` plus `sparse-ir` (or
+these are **export formats and reference data**. The exporters do not install
+any reader. `driver.fn_thermal_tau_grid` and `driver.fn_thermal_gw_grid` make
+the standalone driver parse and validate the `LIBRPA_THERMAL_TAU_V1`,
+`LIBRPA_THERMAL_RPA_V1` and `LIBRPA_THERMAL_GW_V1` contracts on every MPI rank
+under `collective_all_stage`; a rank-local read or validation failure stops all
+ranks before the next collective. This support is **validation only**: no grid,
+operator or Fermi-Dirac reference is installed into the calculation, and a
+requested RPA/GW/G0W0 calculation remains unsupported on this grid type.
+Installation, the public setters and the runtime transforms arrive in later
+changes.
+
+There is no separate occupation sidecar. `band_out` already supplies the Fermi
+level, eigenvalues, occupations and spin/k-point/band dimensions; the driver
+checks that its normalized occupations follow a Fermi-Dirac distribution at
+`kBT = 1/beta`, where `beta` comes from the supplied grid contract. When both
+grid files are supplied, their `beta` values must agree. The spin degeneracy is
+derived from the mean-field spin and spinor counts (2 for collinear spin
+degenerate, 1 otherwise). A non-ASCII byte, incomplete numeric token, joined
+number, unrepresentable sparse frequency or weight, non-real zero-frequency
+integration weight, or a transform row that does not integrate the constant
+mode to `beta` (zero otherwise) is rejected. Running an exporter requires
+`numpy` plus `sparse-ir` (or
 `pydlr` for the tau grid) in the Python environment that produces the file;
 building LibRPA needs none of them. The three `generate_thermal_*_grid.py`
 exporters refuse to overwrite existing files and print JSON reports with the

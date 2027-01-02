@@ -106,6 +106,19 @@ void check_reader()
     reject_edit("2 0.25", "2 nan", "weight");
     reject_edit("2 0.25", "2 inf", "weight");
     reject_edit("-3 -1", "nan -1", "transform");
+    // 2*pi times a huge scalar weight overflows in the operational grid.
+    reject_edit("2 0.25", "2 1e308", "unrepresentable sparse RPA weight");
+    // Constant-mode normalization, real zero-mode weights and strict decoding.
+    reject_edit("1 0\n2 0\n5 0", "1 0\n2 0\n4 0", "constant mode");
+    reject_edit("1 0\n2 0\n5 0", "1 1\n2 -1\n5 0", "must be real");
+    reject_edit("-3 -1", "-3-1", "invalid complex transform");
+    reject_edit("2 0\n", "2 0x\n", "invalid complex transform");
+    {
+        auto text = valid_file;
+        text.replace(text.find("sparse-ir"), 1, std::string(1, '\0'));
+        std::ofstream(path, std::ios::binary) << text;
+        rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "ASCII");
+    }
     write(valid_file.substr(0, valid_file.size() - 4));
     rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "transform");
     write(valid_file + "extra\n");
