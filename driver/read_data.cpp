@@ -5,6 +5,7 @@
 #include "reader/reader_basis.h"
 #include "reader/read_data.h"
 #include "reader_2d_coulomb_head.h"
+#include "thermal_occupation_metadata.h"
 #include "../src/api/dataset_helper.h"
 #include "../src/core/thermal_occupation.h"
 
@@ -1767,4 +1768,44 @@ void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_s
 {
     librpa::reader::read_scf_occ_eigenvalues(file_path, mf, use_spinor_wfc,
                                            source_ik_for_target, source_n_kpoints);
+}
+
+bool read_thermal_occupation_reference(const std::string &file_path)
+{
+    if (!librpa_int::path_exists(file_path.c_str())) return false;
+
+    const auto metadata = driver::read_thermal_occupation_metadata(file_path);
+    const auto pds = librpa_int::api::get_dataset_instance(driver::h);
+    auto &mf = pds->mf;
+    const auto &kweights = pds->pbc.weight_k;
+
+    if (metadata.spin_channels != mf.get_n_spins()
+        || metadata.kpoints_per_spin != mf.get_n_kpoints()
+        || metadata.bands != mf.get_n_states())
+        throw LIBRPA_RUNTIME_ERROR(
+            "Thermal occupation metadata dimensions do not match band_out");
+    if (kweights.size() != static_cast<std::size_t>(mf.get_n_kpoints()))
+        throw LIBRPA_RUNTIME_ERROR(
+            "Thermal occupation validation requires one weight per SCF k-point");
+
+    constexpr double occupation_tolerance = 1.0e-12;
+    const double band_out_chemical_potential = mf.get_efermi();
+    // Also exercise the host-independent reference helper from the foundations
+    // step. Installing that reference into the public handler is a later step.
+    const auto reference = librpa_int::make_fermi_dirac_reference(
+        metadata.kbt_ha, metadata.chemical_potential_ha,
+        metadata.max_occupation_per_band, occupation_tolerance);
+    librpa_int::validate_fermi_dirac_chemical_potential(reference,
+                                                        band_out_chemical_potential);
+    mf.get_efermi() = metadata.chemical_potential_ha;
+
+    librpa_int::global::lib_printf_root("Fermi-Dirac occupation reference validated:\n");
+    librpa_int::global::lib_printf_root("| kBT                         (Ha): %18.10e\n",
+                                          metadata.kbt_ha);
+    librpa_int::global::lib_printf_root("| chemical potential          (Ha): %18.10e\n",
+                                          metadata.chemical_potential_ha);
+    librpa_int::global::lib_printf_root("| band_out mu roundoff          (Ha): %18.10e\n",
+                                          std::abs(band_out_chemical_potential -
+                                                   metadata.chemical_potential_ha));
+    return true;
 }

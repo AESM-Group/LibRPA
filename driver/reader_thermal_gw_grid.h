@@ -18,6 +18,8 @@ struct ExternalThermalGWGrid
 };
 
 ExternalThermalGWGrid read_external_thermal_gw_grid(const std::string &path);
-void load_external_thermal_gw_grid(const std::string &path, librpa::Handler &handler,
-                                   const librpa::Options &options);
+//! Input-layer compatibility checks only. The parsed operators are consumed by
+//! the finite-temperature GW transform in a later stacked step.
+void validate_external_thermal_gw_grid(const ExternalThermalGWGrid &grid,
+                                       const librpa::Options &options);
 }  // namespace driver

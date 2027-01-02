@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <cmath>
-#include <complex>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -12,8 +11,6 @@
 #include <string>
 #include <vector>
 
-#include "../../src/api/dataset_helper.h"
-#include "../../src/api/instance_manager.h"
 #include "../driver.h"
 #include "../inputfile.h"
 #include "../reader_thermal_grid.h"
@@ -104,35 +101,19 @@ void check_reader()
     rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "trailing");
     rejects([&]() { driver::read_external_thermal_grid((temp.path / "absent").string()); }, "open");
 
-    write(valid_file);
-    librpa::Handler handler(MPI_COMM_WORLD);
-    handler.set_scf_dimension(1, 1, 2, 2);
-    const double energies[] = {-0.25, 0.75}, occupations[] = {1.0, 1.0};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
     librpa::Options options;
     options.nfreq = 2;
-    options.ntau = 3;
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    driver::load_external_thermal_grid(path.string(), handler, options);
-    const auto ds = librpa_int::api::get_dataset_instance(handler);
-    librpa_int::initialize_ds_tfgrids(*ds, options);
-    require(ds->tfg.get_time_to_frequency_factor(1, 0) == std::complex<double>(1.0, 2.0),
-            "loader did not reach public API");
-    options.ntau = 4;
-    rejects([&]() { driver::load_external_thermal_grid(path.string(), handler, options); },
-            "dimensions");
-    options.ntau = 3;
+    driver::validate_external_thermal_grid(grid, options);
+    options.nfreq = 3;
+    rejects([&]() { driver::validate_external_thermal_grid(grid, options); }, "dimensions");
+    options.nfreq = 2;
     options.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
-    rejects([&]() { driver::load_external_thermal_grid(path.string(), handler, options); },
-            "fd_matsubara");
-    options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    handler.set_fermi_dirac_reference(0.25, 0.0, 2.0, 1e-10);
-    rejects([&]() { driver::load_external_thermal_grid(path.string(), handler, options); }, "beta");
+    rejects([&]() { driver::validate_external_thermal_grid(grid, options); }, "fd_matsubara");
 
     const auto input = temp.path / "librpa.in";
     std::ofstream(input) << "task = rpa\nfn_thermal_tau_grid = grid.dat\n"
-                            "tfgrids_type = fd_matsubara\nnfreq = 2\nntau = 3\n";
+                            "tfgrids_type = fd_matsubara\nnfreq = 2\n";
     parse_inputfile_to_params(input.string());
     require(driver::driver_params.fn_thermal_tau_grid == "grid.dat", "driver ignored filename");
     require(driver::DriverParams().fn_thermal_tau_grid.empty(), "external grid enabled by default");
@@ -141,22 +122,12 @@ void check_reader()
 void check_exported_file(const std::string &path)
 {
     const auto grid = driver::read_external_thermal_grid(path);
-    librpa::Handler handler(MPI_COMM_WORLD);
-    handler.set_scf_dimension(1, 1, 2, 2);
-    const double energies[] = {-0.25 * grid.wmax_ha, 0.25 * grid.wmax_ha};
-    const double occupations[] = {2.0, 0.0};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    handler.set_fermi_dirac_reference(1.0 / grid.beta_ha_inv, 0.0, 2.0, 1e-8);
     librpa::Options options;
     options.nfreq = grid.nfreq;
-    options.ntau = grid.times.size();
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    driver::load_external_thermal_grid(path, handler, options);
-    const auto ds = librpa_int::api::get_dataset_instance(handler);
-    librpa_int::initialize_ds_tfgrids(*ds, options);
-    require(ds->tfg.get_time_nodes() == grid.times, "exported nodes changed during loading");
+    driver::validate_external_thermal_grid(grid, options);
     std::cout << "Exported operator accepted: " << grid.package << " " << grid.package_version
-              << ", ntau=" << options.ntau << ", nfreq=" << options.nfreq << std::endl;
+              << ", ntau=" << grid.times.size() << ", nfreq=" << options.nfreq << std::endl;
 }
 }  // namespace
 

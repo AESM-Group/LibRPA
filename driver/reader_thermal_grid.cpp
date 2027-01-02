@@ -95,23 +95,17 @@ ExternalThermalGrid read_external_thermal_grid(const std::string &path)
     return grid;
 }
 
-void load_external_thermal_grid(const std::string &path, librpa::Handler &handler,
-                                const librpa::Options &options)
+void validate_external_thermal_grid(const ExternalThermalGrid &grid,
+                                    const librpa::Options &options)
 {
     if (options.tfgrids_type != LIBRPA_TFGRID_FD_MATSUBARA)
         throw std::runtime_error("external thermal grid requires tfgrids_type=fd_matsubara");
-    const auto grid = read_external_thermal_grid(path);
-    if (options.nfreq != grid.nfreq || options.ntau != static_cast<int>(grid.times.size()))
-        throw std::runtime_error("external thermal grid dimensions differ from nfreq/ntau");
-    if (!grid.frequency_indices.empty())
-        handler.set_external_thermal_rpa_grid(
-            grid.beta_ha_inv, grid.wmax_ha, grid.rpa_wmax_ha, grid.tolerance, grid.nfreq,
-            options.ntau, grid.times.data(), grid.frequency_indices.data(),
-            grid.correlation_weights.data(), grid.transform_real.data(),
-            grid.transform_imag.data());
-    else
-        handler.set_external_thermal_time_grid(
-            grid.beta_ha_inv, grid.wmax_ha, grid.tolerance, grid.nfreq, options.ntau,
-            grid.times.data(), grid.transform_real.data(), grid.transform_imag.data());
+    if (options.nfreq != grid.nfreq)
+        throw std::runtime_error("external thermal grid dimensions differ from nfreq");
+    if (grid.times.empty() || grid.transform_real.size() !=
+                                  grid.times.size() * static_cast<std::size_t>(grid.nfreq))
+        throw std::runtime_error("external thermal grid has inconsistent transform dimensions");
+    // The parsed grid is intentionally not installed into the Handler here:
+    // that public API and the Dataset storage belong to later stacked steps.
 }
 }  // namespace driver

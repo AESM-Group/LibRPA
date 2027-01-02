@@ -19,6 +19,8 @@ struct ExternalThermalGrid
 };
 
 ExternalThermalGrid read_external_thermal_grid(const std::string &path);
-void load_external_thermal_grid(const std::string &path, librpa::Handler &handler,
-                                const librpa::Options &options);
+//! Input-layer compatibility checks only. Installing the parsed grid into the
+//! response path belongs to a later stacked step; this step owns the contract.
+void validate_external_thermal_grid(const ExternalThermalGrid &grid,
+                                    const librpa::Options &options);
 }  // namespace driver

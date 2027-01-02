@@ -65,6 +65,7 @@ add_executable(
   ../driver.cpp
   ../read_data.cpp
   ../reader_2d_coulomb_head.cpp
+  ../thermal_occupation_metadata.cpp
 )
 target_link_libraries(test_velocity_reader PRIVATE librpa_file_reader)
 target_compile_options(test_velocity_reader PRIVATE -UNDEBUG)
@@ -173,6 +174,18 @@ add_executable(
   ../bz_sampling_utils.cpp
 )
 add_test(NAME test_bz_sampling_utils COMMAND $<TARGET_FILE:test_bz_sampling_utils>)
+
+add_executable(test_thermal_occupation_metadata
+  test_thermal_occupation_metadata.cpp
+  ../thermal_occupation_metadata.cpp
+)
+target_link_libraries(test_thermal_occupation_metadata PRIVATE rpa_lib)
+target_compile_options(test_thermal_occupation_metadata PRIVATE -UNDEBUG)
+if(BUILD_SHARED_LIBS)
+  target_link_libraries(test_thermal_occupation_metadata PRIVATE ${math_libs} ${parallel_libs})
+endif()
+add_test(NAME test_thermal_occupation_metadata
+         COMMAND $<TARGET_FILE:test_thermal_occupation_metadata>)
 
 add_executable(
   test_reader_fermi_surface_payload

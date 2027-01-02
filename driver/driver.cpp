@@ -397,7 +397,6 @@ std::string format_runtime_options(const librpa::Options &opts) noexcept
     const std::vector<std::pair<std::string, int>> int_params
         {
             normal_pair(nfreq),
-            normal_pair(ntau),
             normal_pair(n_bands_chi0),
             normal_pair(n_bands_sigc),
             normal_pair(n_bands_exclude_chi0),

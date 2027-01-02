@@ -218,7 +218,7 @@ int main(int argc, char **argv)
                     driver::opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
                 if (driver::opts.parallel_routing != LIBRPA_ROUTING_LIBRI)
                     throw std::runtime_error(
-                        "Hartree evaluation requires parallel_routing=libri, libgdla, or auto; rtau and "
+                        "Hartree evaluation requires parallel_routing=libri (or auto); rtau and "
                         "atompair do not supply the complete directed LibRI coefficients");
             });
 
@@ -285,7 +285,6 @@ int main(int argc, char **argv)
 
             if (needs_scf_eigenvalues)
             {
-                apply_scf_occupation_kpoint_weights();
                 profiler.start("driver_thermal_occupation", "Finite-temperature occupations");
                 read_thermal_occupation_reference(path_thermal_occupation);
                 profiler.stop("driver_thermal_occupation");
@@ -293,10 +292,13 @@ int main(int argc, char **argv)
                 if (!driver_params.fn_thermal_tau_grid.empty())
                 {
                     int local_failed = 0, any_failed = 0;
+                    std::size_t thermal_ntimes = 0;
                     try
                     {
-                        load_external_thermal_grid(
-                            driver_params.input_dir + driver_params.fn_thermal_tau_grid, h, opts);
+                        const auto grid = read_external_thermal_grid(
+                            driver_params.input_dir + driver_params.fn_thermal_tau_grid);
+                        validate_external_thermal_grid(grid, opts);
+                        thermal_ntimes = grid.times.size();
                     }
                     catch (const std::exception &error)
                     {
@@ -308,16 +310,19 @@ int main(int argc, char **argv)
                     {
                         throw std::runtime_error("Failed to load the external thermal time grid");
                     }
-                    lib_printf_root("External thermal time grid: %s (%d times, %d bosonic modes)\n",
-                                    driver_params.fn_thermal_tau_grid.c_str(), opts.ntau, opts.nfreq);
+                    lib_printf_root("External thermal time grid: %s (%zu times, %d bosonic modes)\n",
+                                    driver_params.fn_thermal_tau_grid.c_str(), thermal_ntimes,
+                                    opts.nfreq);
                 }
                 if (!driver_params.fn_thermal_gw_grid.empty())
                 {
                     int local_failed = 0, any_failed = 0;
                     try
                     {
-                        load_external_thermal_gw_grid(
-                            driver_params.input_dir + driver_params.fn_thermal_gw_grid, h, opts);
+                        validate_external_thermal_gw_grid(
+                            read_external_thermal_gw_grid(driver_params.input_dir +
+                                                          driver_params.fn_thermal_gw_grid),
+                            opts);
                     }
                     catch (const std::exception &error)
                     {

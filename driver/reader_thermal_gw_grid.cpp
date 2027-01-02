@@ -158,16 +158,14 @@ ExternalThermalGWGrid read_external_thermal_gw_grid(const std::string &path)
     return grid;
 }
 
-void load_external_thermal_gw_grid(const std::string &path, librpa::Handler &handler,
-                                   const librpa::Options &options)
+void validate_external_thermal_gw_grid(const ExternalThermalGWGrid &grid,
+                                       const librpa::Options &options)
 {
     if (options.tfgrids_type != LIBRPA_TFGRID_FD_MATSUBARA)
         throw std::runtime_error("external thermal GW grid requires tfgrids_type=fd_matsubara");
-    const auto grid = read_external_thermal_gw_grid(path);
-    handler.set_external_thermal_gw_grid(
-        grid.beta_ha_inv, grid.g_wmax_ha, grid.w_wmax_ha, grid.sigma_wmax_ha, grid.tolerance,
-        grid.ntau, grid.nboson, grid.nfermion, grid.times.data(), grid.bosonic_indices.data(),
-        grid.fermionic_indices.data(), grid.b_real.data(), grid.b_imag.data(), grid.f_real.data(),
-        grid.f_imag.data());
+    if (grid.b_real.size() != static_cast<std::size_t>(grid.ntau) * grid.nboson ||
+        grid.f_real.size() != static_cast<std::size_t>(grid.nfermion) * grid.ntau)
+        throw std::runtime_error("external thermal GW grid has inconsistent operator dimensions");
+    // Installing the operators into the Handler is a later stacked step.
 }
 }  // namespace driver

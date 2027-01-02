@@ -11,8 +11,6 @@
 #include <string>
 #include <vector>
 
-#include "../../src/api/dataset_helper.h"
-#include "../../src/api/instance_manager.h"
 #include "../driver.h"
 #include "../inputfile.h"
 #include "../reader/read_data.h"
@@ -176,99 +174,21 @@ void check_reader()
             "open");
 }
 
-void initialize_reference(librpa::Handler &handler)
-{
-    handler.set_scf_dimension(1, 1, 2, 2);
-    const double energies[] = {-0.25, 0.75}, occupations[] = {1, 1};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
-}
-
-void check_loader(const std::string &fixture)
+void check_fixture_and_validation(const std::string &fixture)
 {
     TempDirectory temp;
     const auto path = temp.path / "grid.dat";
     write_file(path, valid_file);
-    librpa::Handler handler(MPI_COMM_WORLD);
     librpa::Options options;
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    options.nfreq = 2;
-    options.ntau = 3;
-    auto load = [&]() { driver::load_external_thermal_gw_grid(path.string(), handler, options); };
-    rejects(load);
-    handler.set_scf_dimension(1, 1, 2, 2);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
-    rejects(load);
-    {
-        const double energies[] = {-0.25, 0.75}, occupations[] = {1, 1};
-        handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    }
-    handler.clear_fermi_dirac_reference();
-    rejects(load);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
-
-    const double times[] = {0.5, 3, 7}, real[] = {1, 2, 5, 1, -3, 2};
-    const double imag[] = {0, 0, 0, 2, -1, -1};
-    handler.set_external_thermal_time_grid(8, 2, 1e-10, 2, 3, times, real, imag);
-    // Established driver-test pattern: observe response metadata, never mutate internals.
-    const auto ds = librpa_int::api::get_dataset_instance(handler);
-    const auto *response = ds->external_thermal_time_grid.get();
-    load();
-    require(options.nfreq == 2 && options.ntau == 3, "GW loader changed response options");
-    require(ds->external_thermal_time_grid.get() == response,
-            "GW loader replaced response metadata");
-    const auto parsed = driver::read_external_thermal_gw_grid(path.string());
-    auto check_stored = [&](const driver::ExternalThermalGWGrid &expected)
-    {
-        require(static_cast<bool>(ds->external_thermal_gw_grid),
-                "loader did not store GW metadata");
-        const auto &stored = *ds->external_thermal_gw_grid;
-        const auto &transform = stored.transform;
-        require(stored.g_wmax_ha == expected.g_wmax_ha && stored.w_wmax_ha == expected.w_wmax_ha &&
-                    stored.sigma_wmax_ha == expected.sigma_wmax_ha &&
-                    stored.tolerance == expected.tolerance &&
-                    transform.get_beta_ha_inv() == expected.beta_ha_inv &&
-                    transform.get_times() == expected.times &&
-                    transform.get_bosonic_indices() == expected.bosonic_indices &&
-                    transform.get_fermionic_indices() == expected.fermionic_indices,
-                "loader changed GW metadata or signed node order");
-        const auto b = transform.copy_bosonic_frequency_to_time();
-        const auto f = transform.copy_fermionic_time_to_frequency();
-        require(b.nr == expected.ntau && b.nc == expected.nboson && f.nr == expected.nfermion &&
-                    f.nc == expected.ntau,
-                "loader transposed rectangular GW operators");
-        for (int k = 0; k < b.size; ++k)
-            require(b.c[k].real() == expected.b_real[k] && b.c[k].imag() == expected.b_imag[k],
-                    "loader changed complex B coefficients");
-        for (int k = 0; k < f.size; ++k)
-            require(f.c[k].real() == expected.f_real[k] && f.c[k].imag() == expected.f_imag[k],
-                    "loader changed complex F coefficients");
+    auto check = [&]() {
+        driver::validate_external_thermal_gw_grid(
+            driver::read_external_thermal_gw_grid(path.string()), options);
     };
-    check_stored(parsed);
-    librpa_int::initialize_ds_tfgrids(*ds, options);
-    require(ds->tfg.get_time_nodes() == std::vector<double>({0.5, 3, 7}),
-            "GW loader changed the response grid");
-    handler.clear_external_thermal_gw_grid();
-    require(!ds->external_thermal_gw_grid && ds->external_thermal_time_grid.get() == response,
-            "clearing GW did not preserve independent response metadata");
-    load();
-    options.nfreq = 7;
-    options.ntau = 11;
-    load();
-    require(options.nfreq == 7 && options.ntau == 11, "GW dimensions were copied into options");
+    check();
     options.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
-    rejects(load, "fd_matsubara");
+    rejects(check, "fd_matsubara");
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    handler.set_fermi_dirac_reference(0.25, 0.0, 2.0, 1e-10);
-    rejects(load);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
-    const double wider_energies[] = {-0.25, 1.5}, occupations[] = {1, 1};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, wider_energies, 0.0);
-    rejects(load, "g_wmax");
-    const double energies[] = {-0.25, 0.75};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    load();
-    check_stored(parsed);
 
     const auto grid = driver::read_external_thermal_gw_grid(fixture);
     require(grid.ntau == 19 && grid.nboson == 17 && grid.nfermion == 20,
@@ -283,11 +203,7 @@ void check_loader(const std::string &fixture)
     require(std::abs(grid.b_real.front() - 3.2761450566677417) < 1e-14 &&
                 std::abs(grid.b_imag.front() - 5.3949277677577481) < 1e-14,
             "frozen complex coefficient changed");
-    driver::load_external_thermal_gw_grid(fixture, handler, options);
-    require(options.nfreq == 7 && options.ntau == 11 &&
-                ds->external_thermal_time_grid.get() == response,
-            "frozen GW fixture changed response metadata");
-    check_stored(grid);
+    driver::validate_external_thermal_gw_grid(grid, options);
 }
 
 void check_input()
@@ -302,7 +218,7 @@ void check_input()
         write_file(path, "task = " + task +
                              "\nfn_thermal_gw_grid = gw.dat\n"
                              "tfgrids_type = " +
-                             grid + "\nnfreq = 7\nntau = 11\n");
+                             grid + "\nnfreq = 7\n");
         parse_inputfile_to_params(path.string());
     };
     for (const auto &task : {"rpa", "g0w0", "g0w0_band"})
@@ -312,8 +228,7 @@ void check_input()
         require(
             driver::driver_params.format().find("fn_thermal_gw_grid = gw.dat") != std::string::npos,
             "filename was not echoed");
-        require(driver::driver_params.fn_thermal_tau_grid.empty() && driver::opts.nfreq == 7 &&
-                    driver::opts.ntau == 11,
+        require(driver::driver_params.fn_thermal_tau_grid.empty() && driver::opts.nfreq == 7,
                 "GW option changed the response grid");
     }
     rejects([&]() { parse("exx", "fd_matsubara"); }, "task");
@@ -333,19 +248,18 @@ void check_rank_local_failure()
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
     require(size == 2, "rank-local failure test requires two ranks");
-    librpa::Handler handler(MPI_COMM_WORLD);
-    initialize_reference(handler);
     librpa::Options options;
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
     const auto path = temp.path / "grid.dat";
     for (int failure = 0; failure < 2; ++failure)
     {
         write_file(path, valid_file + (rank == 1 && failure == 0 ? "trailing\n" : ""));
-        if (rank == 1 && failure == 1) handler.set_fermi_dirac_reference(0.25, 0.0, 2.0, 1e-10);
+        if (rank == 1 && failure == 1) options.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
         int local_failed = 0, any_failed = 0, failed_count = 0;
         try
         {
-            driver::load_external_thermal_gw_grid(path.string(), handler, options);
+            driver::validate_external_thermal_gw_grid(
+                driver::read_external_thermal_gw_grid(path.string()), options);
         }
         catch (const std::exception &)
         {
@@ -354,7 +268,7 @@ void check_rank_local_failure()
         MPI_Allreduce(&local_failed, &any_failed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         MPI_Allreduce(&local_failed, &failed_count, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
         require(any_failed == 1 && failed_count == 1 && local_failed == rank,
-                "rank-local loader failure was not coordinated");
+                "rank-local reader failure was not coordinated");
     }
 }
 
@@ -389,7 +303,7 @@ int main(int argc, char **argv)
             require(argc == 2, "supply the frozen GW fixture path");
             check_subnormal_occupation_parser();
             check_reader();
-            check_loader(argv[1]);
+            check_fixture_and_validation(argv[1]);
             check_input();
         }
     }

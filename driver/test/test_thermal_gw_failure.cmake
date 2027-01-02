@@ -14,7 +14,7 @@ string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
 set(work "${WORK_ROOT}/${CASE}_${suffix}")
 file(MAKE_DIRECTORY "${work}")
 file(WRITE "${work}/librpa.in"
-  "task = rpa\ntfgrids_type = fd_matsubara\nnfreq = 2\nntau = 3\n"
+  "task = rpa\ntfgrids_type = fd_matsubara\nnfreq = 2\n"
   "fn_thermal_gw_grid = thermal_gw.dat\n")
 # Two half-filled states at mu=0 give exact FD occupations at any positive kBT.
 file(WRITE "${work}/band_out" "1\n1\n2\n2\n0\n1 1\n1 1 0 0\n2 1 0 0\n")
@@ -50,7 +50,7 @@ file(WRITE "${LOG_FILE}" "${log}")
 if(NOT result MATCHES "^[0-9]+$" OR result STREQUAL "0")
   message(FATAL_ERROR "Expected a nonzero normal exit, got '${result}'; see ${LOG_FILE}")
 endif()
-foreach(required "Fermi-Dirac occupation reference enabled:" "Error: libRPA failed"
+foreach(required "Fermi-Dirac occupation reference validated:" "Error: libRPA failed"
     "Thermal GW metadata on MPI rank 0: ${expected}"
     "Thermal GW metadata on MPI rank 1: ${expected}")
   string(FIND "${log}" "${required}" found)

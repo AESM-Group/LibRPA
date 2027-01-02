@@ -9,8 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "../../src/api/dataset_helper.h"
-#include "../../src/api/instance_manager.h"
 #include "../reader_thermal_grid.h"
 
 namespace
@@ -114,44 +112,20 @@ void check_reader()
     rejects([&]() { driver::read_external_thermal_grid(path.string()); }, "trailing");
 
     write(valid_file);
-    librpa::Handler handler(MPI_COMM_WORLD);
-    handler.set_scf_dimension(1, 1, 2, 2);
-    const double energies[] = {-0.25, 0.75}, occupations[] = {1.0, 1.0};
-    handler.set_wg_ekb_efermi(1, 1, 2, occupations, energies, 0.0);
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
     librpa::Options options;
     options.nfreq = 4;
-    options.ntau = 3;
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    auto load = [&]() { driver::load_external_thermal_grid(path.string(), handler, options); };
-    load();
-    const auto ds = librpa_int::api::get_dataset_instance(handler);
-    librpa_int::initialize_ds_tfgrids(*ds, options);
-    require(ds->external_thermal_time_grid->frequency_indices == grid.frequency_indices,
-            "loader did not select RPA setter");
-    require(std::abs(ds->tfg.find_correlation_frequency_weight(ds->tfg.get_freq_nodes()[2]) +
-                     0.125) < 1e-14,
-            "loader lost signed RPA sum weight");
+    auto check = [&]() {
+        driver::validate_external_thermal_grid(driver::read_external_thermal_grid(path.string()),
+                                              options);
+    };
+    check();
     options.nfreq = 3;
-    rejects(load, "dimensions");
+    rejects(check, "dimensions");
     options.nfreq = 4;
-    options.ntau = 4;
-    rejects(load, "dimensions");
-    options.ntau = 3;
     options.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
-    rejects(load, "fd_matsubara");
+    rejects(check, "fd_matsubara");
     options.tfgrids_type = LIBRPA_TFGRID_FD_MATSUBARA;
-    auto unnormalized = valid_file;
-    unnormalized.replace(unnormalized.find("1 0\n2 0\n5 0"), 3, "2 0");
-    write(unnormalized);
-    rejects(load, "normalization");
-    require(ds->external_thermal_time_grid->frequency_indices == grid.frequency_indices,
-            "rejected file changed stored grid");
-    write(valid_file);
-    handler.set_fermi_dirac_reference(0.25, 0.0, 2.0, 1e-10);
-    rejects(load, "beta");
-    rejects([&]() { librpa_int::initialize_ds_tfgrids(*ds, options); }, "beta");
-    handler.set_fermi_dirac_reference(0.125, 0.0, 2.0, 1e-10);
 
     const std::string legacy_file =
         "LIBRPA_THERMAL_TAU_V1\nsparse-ir 2.1.4\nB exp_plus integral\n"
@@ -161,12 +135,7 @@ void check_reader()
     require(legacy.frequency_indices.empty() && legacy.correlation_weights.empty(),
             "old format unexpectedly supplies sparse RPA weights");
     options.nfreq = 2;
-    load();
-    librpa_int::initialize_ds_tfgrids(*ds, options);
-    require(ds->external_thermal_time_grid->frequency_indices.empty() &&
-                std::abs(ds->tfg.find_correlation_frequency_weight(ds->tfg.get_freq_nodes()[1]) -
-                         0.125) < 1e-14,
-            "old loader path changed");
+    check();
 }
 }  // namespace
 

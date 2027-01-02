@@ -1101,14 +1101,46 @@ The payload is row-major `complex<double>` data for the rectangular block
 described by the row and column range. Multiple files and blocks may contribute
 to the same q-point.
 
+### `thermal_occupation_v1.dat`
+
+The standalone driver looks for this optional producer sidecar in `input_dir`
+when it needs SCF eigenvalues. It records the finite-temperature reference
+used to produce `band_out`; the file is not inferred from the eigenvalues or
+occupations themselves. The parser accepts `key value` pairs in any order,
+requires every key below exactly once, and rejects unknown, duplicate,
+nonfinite or inconsistent values:
+
+```text
+format thermal_occupation_v1
+occupation_model fermi_dirac
+chemical_potential_ha 0.0
+kbt_ha 0.001
+smearing_sigma_ry 0.002
+occupation_storage band_out_times_nk
+max_occupation_per_band 2
+spin_channels 1
+kpoints_per_spin 8
+bands 20
+```
+
+`chemical_potential_ha`, `kbt_ha` and the spectral bounds below are in Hartree
+atomic units; `smearing_sigma_ry` is in Rydberg and must equal `2*kbt_ha`
+within floating-point roundoff. `max_occupation_per_band` is 1 or 2. The three
+dimension fields must match the loaded `band_out` (spin channels, SCF
+k-points per spin and bands). `occupation_storage = band_out_times_nk` means
+the stored per-state occupation is multiplied by the number of listed SCF
+k-points and that point's normalized BZ weight; the driver reader exposes
+`recover_band_out_occupation` for this conversion. A missing file leaves the
+ordinary zero-temperature occupation path unchanged.
+
 ### Exported thermal grids (offline generators)
 
 This section specifies the files written by the standalone exporters in
 `utilities/` and the frozen fixtures in `src/test/data/`. At this revision
 these files are **output formats and reference data only**: the driver
 keywords, readers, C/C++ and Fortran setters, validation rules and MPI
-behavior that consume them are introduced by separate changes and are not
-available here. Running an exporter requires `numpy` plus `sparse-ir` (or
+behavior that consume them are introduced by separate changes; the
+exporters themselves do not install any reader. Running an exporter requires `numpy` plus `sparse-ir` (or
 `pydlr` for the tau grid) in the Python environment that produces the file;
 building LibRPA needs none of them. The three `generate_thermal_*_grid.py`
 exporters refuse to overwrite existing files and print JSON reports with the
