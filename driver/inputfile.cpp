@@ -641,6 +641,14 @@ void parse_inputfile_to_params(const std::string &fn)
     _parse_bool(dev_opts, use_delayed_ft_shrink);
     _parse_bool(dev_opts, use_real_dense_gw_wc);
     _parse_bool(dev_opts, use_mixed_type_ddla);
+    _parse_bool(dev_opts, use_direct_wc);
+    if (get_last_assigned_value(parser, "wc_direct_solver", stmp))
+    {
+        if (stmp != "bpiv" && stmp != "nopiv" && stmp != "lu" && stmp != "cholesky_v")
+            throw std::runtime_error("Invalid wc_direct_solver: '" + stmp +
+                                     "'; expected bpiv, nopiv, lu, or cholesky_v");
+        dev_opts.wc_direct_solver = stmp;
+    }
 
     // general runtime parameters
     parser.parse_string("output_dir", stmp, flag);
@@ -784,6 +792,15 @@ void parse_inputfile_to_params(const std::string &fn)
 #else
         if (std::string(opts.linear_algorithm) != "ddla")
             throw std::runtime_error("use_mixed_type_ddla requires linear_algorithm = ddla");
+#endif
+    }
+    if (dev_opts.use_direct_wc && dev_opts.wc_direct_solver == "nopiv")
+    {
+#ifndef LIBRPA_USE_DDLA
+        throw std::runtime_error("wc_direct_solver = nopiv requires a LIBRPA_USE_DDLA build");
+#else
+        if (std::string(opts.linear_algorithm) != "ddla")
+            throw std::runtime_error("wc_direct_solver = nopiv requires linear_algorithm = ddla");
 #endif
     }
     for (const char* keyword : {"use_scalapack_ecrpa", "use_scalapack_gw_wc"})

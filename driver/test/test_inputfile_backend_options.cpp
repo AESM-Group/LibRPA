@@ -20,7 +20,7 @@ void parse(const std::string &path, const std::string &settings)
 {
     driver::driver_params = driver::DriverParams{};
     librpa_init_options(&driver::opts);
-    librpa_int::global::dev_opts.use_mixed_type_ddla = false;
+    librpa_int::global::dev_opts = librpa_int::DevOptions{};
     {
         std::ofstream input(path);
         input << "task = print_minimax\nuse_gpu_replace_scalapack = false\n" << settings;
@@ -86,6 +86,33 @@ int main(int argc, char **argv)
         try { parse(path, "linear_algorithm = elpa\n"); }
         catch (const std::runtime_error &) { rejected = true; }
         require(rejected, "ELPA is an eigensolver, not a dense linear backend");
+        parse(path, "");
+        require(!librpa_int::global::dev_opts.use_direct_wc,
+                "use_direct_wc must default to false");
+        require(librpa_int::global::dev_opts.wc_direct_solver == "bpiv",
+                "wc_direct_solver must default to bpiv");
+        parse(path, "use_direct_wc = true\nwc_direct_solver = lu\n");
+        require(librpa_int::global::dev_opts.use_direct_wc,
+                "use_direct_wc = true must be parsed");
+        require(librpa_int::global::dev_opts.wc_direct_solver == "lu",
+                "wc_direct_solver = lu must be parsed");
+        rejected = false;
+        try { parse(path, "use_direct_wc = true\nwc_direct_solver = bad_solver\n"); }
+        catch (const std::runtime_error &error)
+        {
+            rejected = std::string(error.what()).find("wc_direct_solver") != std::string::npos;
+        }
+        require(rejected, "invalid wc_direct_solver must be rejected");
+        rejected = false;
+        try { parse(path, "linear_algorithm = scalapack\nuse_direct_wc = true\nwc_direct_solver = nopiv\n"); }
+        catch (const std::runtime_error &) { rejected = true; }
+        require(rejected, "wc_direct_solver = nopiv must be rejected under ScaLAPACK");
+#ifdef LIBRPA_USE_DDLA
+        parse(path, "linear_algorithm = ddla\nuse_direct_wc = true\nwc_direct_solver = nopiv\n");
+        require(librpa_int::global::dev_opts.use_direct_wc &&
+                librpa_int::global::dev_opts.wc_direct_solver == "nopiv",
+                "wc_direct_solver = nopiv must be accepted under DDLA");
+#endif
         std::cout << "BACKEND_INPUT_TEST_PASS\n";
         return 0;
     }

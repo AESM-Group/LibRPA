@@ -87,8 +87,19 @@ int main(int argc, char** argv)
         check(identity, 2.0);
         ddla::vector<int> pivots(handle, std::max(1, desc.m_loc()));
         upload(a, diagonal);
+        upload(c, identity);
         LaConnector::pgetrf_bpiv(7, 7, a.data(), 1, 1, desc, pivots.data(), info);
         assert(info == 0);
+        LaConnector::pgetrs_bpiv('N', 7, 7, a.data(), 1, 1, desc, pivots.data(), c.data(), 1, 1, desc, info);
+        assert(info == 0);
+        check(identity, 0.5);
+        upload(a, diagonal);
+        upload(c, identity);
+        LaConnector::pgetrf_nopiv(7, 7, a.data(), 1, 1, desc, info);
+        assert(info == 0);
+        LaConnector::pgetrs_nopiv('N', 7, 7, a.data(), 1, 1, desc, c.data(), 1, 1, desc, info);
+        assert(info == 0);
+        check(identity, 0.5);
         bool rejected = false;
         try
         {

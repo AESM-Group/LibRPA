@@ -42,6 +42,12 @@ config_test(test_spatial_fft 1)
 config_test(test_bvk_projection 1)
 set_tests_properties(test_spatial_fft PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OMP_MAX_ACTIVE_LEVELS=1")
 config_test(test_wc_cholesky 4)
+config_test(test_wc_direct_solver 4)
+add_test(NAME test_wc_direct_solver_serial COMMAND $<TARGET_FILE:test_wc_direct_solver>)
+if(LIBRPA_USE_CUDA OR LIBRPA_USE_HIP)
+  add_test(NAME test_wc_direct_solver_gpu COMMAND mpirun -np 4 $<TARGET_FILE:test_wc_direct_solver> --gpu)
+  set_tests_properties(test_wc_direct_solver_gpu PROPERTIES TIMEOUT 120)
+endif()
 add_test(NAME test_wc_cholesky_serial COMMAND $<TARGET_FILE:test_wc_cholesky>)
 if(IntelMKL_FOUND)
   # MKL PZGETRF reports INFO=0 for the exactly singular test system;
@@ -221,9 +227,11 @@ if(LIBRPA_USE_LIBRI)
   config_test(test_strict_2d_gw_wc 4)
   target_compile_options(test_strict_2d_gw_wc PRIVATE -UNDEBUG)
   add_test(NAME test_strict_2d_gw_wc_serial COMMAND $<TARGET_FILE:test_strict_2d_gw_wc>)
+  add_test(NAME test_strict_2d_gw_wc_empty_rank
+    COMMAND mpirun -np 3 $<TARGET_FILE:test_strict_2d_gw_wc>)
   add_test(NAME test_strict_2d_gw_wc_kpara
     COMMAND mpirun -np 4 $<TARGET_FILE:test_strict_2d_gw_wc> --kpara)
-  set_tests_properties(test_strict_2d_gw_wc test_strict_2d_gw_wc_serial test_strict_2d_gw_wc_kpara
+  set_tests_properties(test_strict_2d_gw_wc test_strict_2d_gw_wc_serial test_strict_2d_gw_wc_empty_rank test_strict_2d_gw_wc_kpara
     PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1" TIMEOUT 60)
   set_tests_properties(test_strict_2d_gw_wc_kpara PROPERTIES PROCESSORS 4)
 endif()
@@ -372,6 +380,9 @@ if(LIBRPA_USE_LIBRI)
     config_test(${target} 1)
     add_test(NAME ${target}_mpi COMMAND mpirun -np 4 $<TARGET_FILE:${target}>)
   endforeach()
+  # One of three ranks has no local rows of the two-function auxiliary basis.
+  add_test(NAME test_crpa_screening_empty_rank
+    COMMAND mpirun -np 3 $<TARGET_FILE:test_crpa_screening>)
   config_test(test_crpa_model 1)
 endif()
 

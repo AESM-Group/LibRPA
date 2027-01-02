@@ -34,6 +34,7 @@
 #endif
 #include "atomic_basis.h"
 #include "meanfield_mpi.h"
+#include "wc_direct_solver.h"
 #include "pbc.h"
 #include "ri.h"
 #ifdef LIBRPA_USE_LIBRI
@@ -3962,6 +3963,179 @@ void diele_func::calculate_q_gamma_2d()
     }
 };
 
+namespace
+{
+
+struct Strict2dWcQuadrature
+{
+    double numeric_area = 0.0;
+    std::complex<double> head_pw = 0.0;
+    std::array<std::complex<double>, 9> body_k{};  // column-major 3x3
+    std::array<std::complex<double>, 3> wing_c{};  // -sqrt(2*pi) * sum_p i0_w[p] * q_p
+};
+
+Strict2dWcQuadrature compute_strict_2d_wc_quadrature(
+    const matrix_m<std::complex<double>> &lind,
+    const std::vector<double> &qx_leb,
+    const std::vector<double> &qy_leb,
+    const std::vector<double> &qw_leb,
+    const std::vector<double> &q_gamma,
+    const double gamma_area,
+    const int ifreq,
+    const bool log_summary)
+{
+    const int nleb = as_int(qw_leb.size());
+    if (nleb == 0 || as_int(qx_leb.size()) != nleb || as_int(qy_leb.size()) != nleb ||
+        as_int(q_gamma.size()) != nleb)
+        throw std::logic_error("strict 2D Gamma-cell angular quadrature data are inconsistent");
+    Strict2dWcQuadrature out;
+    for (int ileb = 0; ileb != nleb; ++ileb)
+    {
+        const double qx = qx_leb[ileb];
+        const double qy = qy_leb[ileb];
+        const double physical_qmax = strict_2d_physical_q(q_gamma[ileb]);
+        const auto a = strict_2d_schur_coefficient(lind, qx, qy);
+        validate_strict_2d_screening_denominator(a, physical_qmax);
+        const auto i0_w = qw_leb[ileb] * strict_2d_radial_i0(a, physical_qmax) / gamma_area;
+        const auto i1_w = qw_leb[ileb] * strict_2d_radial_i1(a, physical_qmax) / gamma_area;
+        out.numeric_area += qw_leb[ileb] * physical_qmax * physical_qmax / (2.0 * gamma_area);
+        out.head_pw += -TWO_PI * a * i0_w;
+        const auto sqrt_2pi_i0 = -std::sqrt(TWO_PI) * i0_w;
+        out.wing_c[0] += sqrt_2pi_i0 * qx;
+        out.wing_c[1] += sqrt_2pi_i0 * qy;
+        out.body_k[0 + 3 * 0] += i1_w * qx * qx;
+        out.body_k[0 + 3 * 1] += i1_w * qx * qy;
+        out.body_k[1 + 3 * 0] += i1_w * qy * qx;
+        out.body_k[1 + 3 * 1] += i1_w * qy * qy;
+    }
+    if (log_summary && ifreq == 0 && global::mpi_comm_global_h.is_root())
+    {
+        std::cout << "Using strict 2D analytic average of the complete Wc matrix." << std::endl;
+        std::cout << "Number of angular grids for complete Wc average: " << nleb << std::endl;
+        std::cout << "Angular quadrature accuracy for physical Gamma-cell area: " << out.numeric_area
+                  << " (should be close to 1)" << std::endl;
+    }
+    return out;
+}
+
+std::vector<double> compute_gamma_headwing_rho(
+    const PeriodicBoundaryData &pbc,
+    const bool use_2d_dielectric,
+    const bool normalize_gamma_cell_weights,
+    const std::vector<double> &qw_leb,
+    const std::vector<double> &q_gamma,
+    double &vol_gamma_out)
+{
+    vol_gamma_out = rpa_headwing_gamma_cell_volume(pbc, use_2d_dielectric);
+    const int nleb = static_cast<int>(qw_leb.size());
+    if (nleb == 0 || static_cast<int>(q_gamma.size()) != nleb)
+        throw LIBRPA_RUNTIME_ERROR("optical Gamma-cell quadrature data are missing");
+    std::vector<double> rho(nleb);
+    for (int ileb = 0; ileb < nleb; ++ileb)
+    {
+        rho[ileb] = use_2d_dielectric
+                        ? qw_leb[ileb] * std::pow(q_gamma[ileb], 2) / (2.0 * vol_gamma_out)
+                        : qw_leb[ileb] * std::pow(q_gamma[ileb], 3) / (3.0 * vol_gamma_out);
+    }
+    if (normalize_gamma_cell_weights)
+    {
+        const double weight = std::accumulate(rho.begin(), rho.end(), 0.0);
+        if (!std::isfinite(weight) || weight <= 0.0)
+            throw LIBRPA_RUNTIME_ERROR("invalid optical Gamma-cell quadrature weight");
+        for (auto &value : rho) value /= weight;
+    }
+    return rho;
+}
+
+void accumulate_3d_headwing_angular_average(
+    const std::complex<double> *l_colmajor_3x3,
+    const std::vector<double> &qx,
+    const std::vector<double> &qy,
+    const std::vector<double> &qz,
+    const std::vector<double> &rho,
+    std::complex<double> &a0_out,
+    std::array<std::complex<double>, 9> &k_out)
+{
+    a0_out = std::complex<double>{};
+    k_out.fill(std::complex<double>{});
+    for (std::size_t p = 0; p != qx.size(); ++p)
+    {
+        const double x = qx[p], y = qy[p], z = qz[p];
+        const auto qlq =
+            x * (x * l_colmajor_3x3[0] + y * l_colmajor_3x3[3] + z * l_colmajor_3x3[6]) +
+            y * (x * l_colmajor_3x3[1] + y * l_colmajor_3x3[4] + z * l_colmajor_3x3[7]) +
+            z * (x * l_colmajor_3x3[2] + y * l_colmajor_3x3[5] + z * l_colmajor_3x3[8]);
+        const auto weight = rho[p] / qlq;
+        a0_out += weight;
+        const std::array<double, 3> q{{x, y, z}};
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i) k_out[i + 3 * j] += weight * q[i] * q[j];
+    }
+}
+
+ArrayDesc make_matched_gamma_desc(const ArrayDesc &ref, int m, int n)
+{
+    ArrayDesc d(ref.ictxt());
+    d.init(m, n, ref.mb(), ref.nb(), ref.irsrc(), ref.icsrc());
+    d.set_linear_algorithm(ref.use_ddla_linear() ? "ddla" : "scalapack");
+#ifdef LIBRPA_USE_DDLA
+    d.set_ddla_handle(ref.ddla_handle());
+#endif
+    return d;
+}
+
+template <typename T>
+class DirectGammaScratch
+{
+public:
+    explicit DirectGammaScratch(const ArrayDesc &desc)
+        : count_(std::max<std::size_t>(1, static_cast<std::size_t>(desc.lld()) * desc.n_loc()))
+#ifdef LIBRPA_USE_DDLA
+          , handle_(desc.ddla_handle())
+#endif
+    {
+#ifdef LIBRPA_USE_DDLA
+        if (handle_ != nullptr)
+        {
+            ddla_buf_ = std::make_unique<ddla::vector<T>>(handle_, count_);
+            return;
+        }
+#endif
+        host_buf_.assign(count_, T{});
+    }
+
+    T *data()
+    {
+#ifdef LIBRPA_USE_DDLA
+        if (handle_ != nullptr) return ddla_buf_->data();
+#endif
+        return host_buf_.data();
+    }
+
+    std::size_t count() const noexcept { return count_; }
+
+private:
+    std::size_t count_;
+#ifdef LIBRPA_USE_DDLA
+    ddla::DdlaHandle_t handle_ = nullptr;
+    std::unique_ptr<ddla::vector<T>> ddla_buf_;
+#endif
+    std::vector<T> host_buf_;
+};
+
+template <typename T>
+void scale_gamma_local_chunked(T alpha, T *ptr, std::size_t count, const ArrayDesc &desc)
+{
+    for (std::size_t offset = 0; offset < count;)
+    {
+        const auto chunk = std::min(count - offset, as_size(std::numeric_limits<int>::max()));
+        LaConnector::scal(as_int(chunk), alpha, ptr + offset, 1, desc);
+        offset += chunk;
+    }
+}
+
+}  // namespace
+
 void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt,
                                   ArrayDesc &desc_body,
                                   const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid)
@@ -3988,37 +4162,21 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
     this->chi0 = init_local_mat<complex<double>>(desc_nabf_nabf_opt, MAJOR::COL);
     this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, true);
     const double gamma_area = strict_2d_physical_gamma_cell_area(vol_gamma);
-    const int nleb = as_int(qw_leb.size());
     construct_L(ifreq, desc_body, &blacs_h);
 
-    std::vector<std::complex<double>> i0_weights(nleb);
-    std::vector<std::complex<double>> i1_weights(nleb);
-    std::vector<double> physical_qmax(nleb);
-    double numeric_area = 0.0;
-    std::complex<double> wc_head = 0.0;
-    for (int ileb = 0; ileb != nleb; ++ileb)
-    {
-        physical_qmax[ileb] = strict_2d_physical_q(q_gamma[ileb]);
-        const auto a = strict_2d_schur_coefficient(Lind, qx_leb[ileb], qy_leb[ileb]);
-        validate_strict_2d_screening_denominator(a, physical_qmax[ileb]);
-        i0_weights[ileb] = qw_leb[ileb] * strict_2d_radial_i0(a, physical_qmax[ileb]) / gamma_area;
-        i1_weights[ileb] = qw_leb[ileb] * strict_2d_radial_i1(a, physical_qmax[ileb]) / gamma_area;
-        numeric_area +=
-            qw_leb[ileb] * physical_qmax[ileb] * physical_qmax[ileb] / (2.0 * gamma_area);
-        wc_head += -TWO_PI * a * i0_weights[ileb];
-    }
-
+    const auto quad = compute_strict_2d_wc_quadrature(
+        Lind, qx_leb, qy_leb, qw_leb, q_gamma, gamma_area, ifreq, true);
+    const double numeric_area = quad.numeric_area;
+    const std::complex<double> wc_head = quad.head_pw;
     if (ifreq == 0 && mpi_comm_global_h.is_root())
-    {
-        std::cout << "Using strict 2D analytic average of the complete Wc matrix." << std::endl;
-        std::cout << "Number of angular grids for complete Wc average: " << nleb << std::endl;
-        std::cout << "Angular quadrature accuracy for physical Gamma-cell area: " << numeric_area
-                  << " (should be close to 1)" << std::endl;
         std::cout << "Strict 2D PW-to-auxiliary Coulomb scale: "
                   << pw_to_auxiliary_scale << std::endl;
-    }
 
     auto body_average = init_local_mat<complex<double>>(desc_body, MAJOR::COL);
+    const auto k00 = quad.body_k[0 + 3 * 0];
+    const auto k01 = quad.body_k[0 + 3 * 1];
+    const auto k10 = quad.body_k[1 + 3 * 0];
+    const auto k11 = quad.body_k[1 + 3 * 1];
 #pragma omp parallel for schedule(dynamic, 4) collapse(2)
     for (int ilo = 0; ilo != desc_body.m_loc(); ++ilo)
     {
@@ -4029,12 +4187,8 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
             std::complex<double> value = numeric_area * (body_inv(ilo, jlo) - (i == j ? 1.0 : 0.0));
             const auto bw_i0 = bw(i, 0), bw_i1 = bw(i, 1);
             const auto wb_j0 = wb(0, j), wb_j1 = wb(1, j);
-            for (int ileb = 0; ileb != nleb; ++ileb)
-            {
-                const auto bwq = bw_i0 * qx_leb[ileb] + bw_i1 * qy_leb[ileb];
-                const auto qwb = qx_leb[ileb] * wb_j0 + qy_leb[ileb] * wb_j1;
-                value += i1_weights[ileb] * bwq * qwb;
-            }
+            value += bw_i0 * (k00 * wb_j0 + k01 * wb_j1) +
+                     bw_i1 * (k10 * wb_j0 + k11 * wb_j1);
             body_average(ilo, jlo) = value;
         }
     }
@@ -4064,15 +4218,10 @@ void diele_func::cal_strict_2d_wc(const int ifreq, ArrayDesc &desc_nabf_nabf_opt
     auto head_body = init_local_mat<complex<double>>(desc_head_body, MAJOR::COL);
     for (int i = 0; i != nbody; ++i)
     {
-        std::complex<double> body_head_value = 0.0;
-        std::complex<double> head_body_value = 0.0;
-        for (int ileb = 0; ileb != nleb; ++ileb)
-        {
-            const auto bwq = bw(i, 0) * qx_leb[ileb] + bw(i, 1) * qy_leb[ileb];
-            const auto qwb = qx_leb[ileb] * wb(0, i) + qy_leb[ileb] * wb(1, i);
-            body_head_value += -std::sqrt(TWO_PI) * i0_weights[ileb] * bwq;
-            head_body_value += -std::sqrt(TWO_PI) * i0_weights[ileb] * qwb;
-        }
+        const std::complex<double> body_head_value =
+            bw(i, 0) * quad.wing_c[0] + bw(i, 1) * quad.wing_c[1];
+        const std::complex<double> head_body_value =
+            quad.wing_c[0] * wb(0, i) + quad.wing_c[1] * wb(1, i);
         const int ilo = desc_body_head.indx_g2l_r(i);
         const int jlo = desc_body_head.indx_g2l_c(0);
         if (ilo >= 0 && jlo >= 0) body_head(ilo, jlo) = body_head_value;
@@ -4466,18 +4615,7 @@ void rewrite_eps_abf_space(
     std::array<Z, 9> l{}, k{};
     for (int i = 0; i != 9; ++i) l[i] = head[i] - zha[i];
     Z a0{};
-    for (std::size_t p = 0; p != qx.size(); ++p)
-    {
-        const double x = qx[p], y = qy[p], z = qz[p];
-        const auto qlq = x * (x * l[0] + y * l[3] + z * l[6]) +
-                         y * (x * l[1] + y * l[4] + z * l[7]) +
-                         z * (x * l[2] + y * l[5] + z * l[8]);
-        const auto weight = rho[p] / qlq;
-        a0 += weight;
-        const std::array<double, 3> q{{x, y, z}};
-        for (int j = 0; j != 3; ++j)
-            for (int i = 0; i != 3; ++i) k[i + 3 * j] += weight * q[i] * q[j];
-    }
+    accumulate_3d_headwing_angular_average(l.data(), qx, qy, qz, rho, a0, k);
     local.fill(Z{});
     for (int j = 0; j != 3; ++j)
         for (int i = 0; i != 3; ++i)
@@ -4510,22 +4648,8 @@ void diele_func::rewrite_eps_abf_space(
     const ArrayDesc &desc_wing, const ArrayDesc &desc_small,
     const ArrayDesc &desc_cart)
 {
-    this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, use_2d_dielectric);
-    const int nleb = static_cast<int>(qw_leb.size());
-    std::vector<double> rho(nleb);
-    for (int ileb = 0; ileb < nleb; ++ileb)
-    {
-        rho[ileb] = use_2d_dielectric
-                        ? qw_leb[ileb] * std::pow(q_gamma[ileb], 2) / (2.0 * vol_gamma)
-                        : qw_leb[ileb] * std::pow(q_gamma[ileb], 3) / (3.0 * vol_gamma);
-    }
-    if (normalize_gamma_cell_weights)
-    {
-        const double weight = std::accumulate(rho.begin(), rho.end(), 0.0);
-        if (!std::isfinite(weight) || weight <= 0.0)
-            throw LIBRPA_RUNTIME_ERROR("invalid optical Gamma-cell quadrature weight");
-        for (auto &value : rho) value /= weight;
-    }
+    const auto rho = compute_gamma_headwing_rho(
+        pbc_, use_2d_dielectric, normalize_gamma_cell_weights, qw_leb, q_gamma, this->vol_gamma);
     std::array<std::complex<double>, 9> host_head{};
     for (int j = 0; j != 3; ++j)
         for (int i = 0; i != 3; ++i) host_head[i + 3 * j] = head.at(ifreq)(i, j);
@@ -4547,6 +4671,485 @@ void diele_func::rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block
     this->chi0.clear();
     this->Lind.clear();
     this->body_inv.clear();
+}
+
+void diele_func::compute_gamma_headwing_wc_direct(
+    const int ifreq, const double lambda0,
+    const std::complex<double> *u0_ptr, const ArrayDesc &desc_u0,
+    const std::complex<double> *v_perp_ptr,
+    std::complex<double> *chi0_wc_ptr, std::complex<double> *m_lu_ptr,
+    const ArrayDesc &desc, const std::string &direct_solver,
+    int *ipiv_work, const bool strict_2d_mode, const bool reuse_body)
+{
+    using Z = std::complex<double>;
+    using global::profiler;
+    const int n = desc.m();
+    if (!desc.is_initialized() || desc.n() != n || n < 1)
+        throw LIBRPA_RUNTIME_ERROR("direct Gamma head/wing Wc requires a non-empty square descriptor");
+    if (!desc_u0.is_initialized() || desc_u0.m() != n || desc_u0.n() != 1 ||
+        desc_u0.mb() != desc.mb() || desc_u0.nb() != desc.nb() ||
+        desc_u0.irsrc() != desc.irsrc() || desc_u0.icsrc() != desc.icsrc())
+        throw LIBRPA_RUNTIME_ERROR("direct Gamma head/wing Wc u0 descriptor mismatch");
+    if (ifreq < 0 || as_size(ifreq) >= head.size() || as_size(ifreq) >= wing_mu.size())
+        throw LIBRPA_RUNTIME_ERROR("Gamma head/wing data missing for direct Wc");
+    if (strict_2d_mode)
+    {
+        if (!use_2d_dielectric || n < 2)
+            throw std::logic_error("strict 2D Wc requires a non-empty regular Coulomb body");
+    }
+    const double pw_to_auxiliary_scale = strict_2d_mode ? get_strict_2d_pw_to_auxiliary_scale() : 1.0;
+
+    profiler.start("epsilon_headwing_direct_wc");
+    const auto desc_w = make_matched_gamma_desc(desc, n, 3);
+    const auto desc_1x3 = make_matched_gamma_desc(desc, 1, 3);
+    const auto desc_3x1 = make_matched_gamma_desc(desc, 3, 1);
+    const auto desc_cart = make_matched_gamma_desc(desc, 3, 3);
+    const auto desc_1x1 = make_matched_gamma_desc(desc, 1, 1);
+
+    DirectGammaScratch<Z> w_perp(desc_w), xr(desc_w), xl(desc_w);
+    DirectGammaScratch<Z> p_vec(desc_u0), q_vec(desc_u0);
+    DirectGammaScratch<Z> buf_1x3(desc_1x3), buf_3x1(desc_3x1), buf_3x3(desc_cart), buf_1x1(desc_1x1);
+
+    // 1. Upload wing_mu and project out dominant mode: w_perp = (I - u0 u0^H) * wing_mu.
+    {
+        std::vector<Z> w_host(w_perp.count(), Z{});
+        const auto &w_mu = wing_mu.at(ifreq);
+        for (int j = 0; j < desc_w.n_loc(); ++j)
+        {
+            const int gj = desc_w.indx_l2g_c(j);
+            for (int i = 0; i < desc_w.m_loc(); ++i)
+                w_host[i + desc_w.lld() * j] = w_mu(desc_w.indx_l2g_r(i), gj);
+        }
+        const std::size_t w_raw = static_cast<std::size_t>(desc_w.lld()) * desc_w.n_loc();
+        if (w_raw > 0 && desc_w.m_loc() > 0)
+            LaConnector::copy_local(w_perp.data(), w_host.data(), w_raw, desc_w);
+        LaConnector::synchronize(desc_w);
+    }
+    LaConnector::pgemm('C', 'N', 1, 3, n, C_ONE, u0_ptr, 1, 1, desc_u0,
+                       w_perp.data(), 1, 1, desc_w, C_ZERO, buf_1x3.data(), 1, 1, desc_1x3);
+    LaConnector::pgemm('N', 'N', n, 3, 1, -C_ONE, u0_ptr, 1, 1, desc_u0,
+                       buf_1x3.data(), 1, 1, desc_1x3, C_ONE, w_perp.data(), 1, 1, desc_w);
+
+    // 2. Right-hand wing source in ABF space: xr = V_perp * w_perp.
+    LaConnector::pgemm('N', 'N', n, 3, n, C_ONE, v_perp_ptr, 1, 1, desc,
+                       w_perp.data(), 1, 1, desc_w, C_ZERO, xr.data(), 1, 1, desc_w);
+
+    // 3. Project chi0 in-place: chi0 <- (I - u0 u0^H) chi0 (I - u0 u0^H).
+    LaConnector::pgemm('N', 'N', n, 1, n, C_ONE, chi0_wc_ptr, 1, 1, desc,
+                       u0_ptr, 1, 1, desc_u0, C_ZERO, p_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('C', 'N', n, 1, n, C_ONE, chi0_wc_ptr, 1, 1, desc,
+                       u0_ptr, 1, 1, desc_u0, C_ZERO, q_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('C', 'N', 1, 1, n, C_ONE, u0_ptr, 1, 1, desc_u0,
+                       q_vec.data(), 1, 1, desc_u0, C_ZERO, buf_1x1.data(), 1, 1, desc_1x1);
+    LaConnector::pgemm('N', 'N', n, 1, 1, -C_ONE, u0_ptr, 1, 1, desc_u0,
+                       buf_1x1.data(), 1, 1, desc_1x1, C_ONE, q_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('N', 'C', n, n, 1, -C_ONE, p_vec.data(), 1, 1, desc_u0,
+                       u0_ptr, 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+    LaConnector::pgemm('N', 'C', n, n, 1, -C_ONE, u0_ptr, 1, 1, desc_u0,
+                       q_vec.data(), 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+
+    // 4. Form P = V_perp * chi0_proj (in m_lu_ptr), B_perp = P * V_perp (in chi0_wc_ptr),
+    //    and M_perp = I - P (in m_lu_ptr).
+    LaConnector::pgemm('N', 'N', n, n, n, C_ONE, v_perp_ptr, 1, 1, desc,
+                       chi0_wc_ptr, 1, 1, desc, C_ZERO, m_lu_ptr, 1, 1, desc);
+    LaConnector::pgemm('N', 'N', n, n, n, C_ONE, m_lu_ptr, 1, 1, desc,
+                       v_perp_ptr, 1, 1, desc, C_ZERO, chi0_wc_ptr, 1, 1, desc);
+    // lld() is 1 without local rows, but the local part is then empty.
+    const std::size_t mat_raw =
+        desc.m_loc() == 0 ? 0 : static_cast<std::size_t>(desc.lld()) * desc.n_loc();
+    if (mat_raw > 0) scale_gamma_local_chunked(Z(-1.0, 0.0), m_lu_ptr, mat_raw, desc);
+    LaConnector::pdam(1.0, m_lu_ptr, desc);
+
+    // 5. Factor M_perp ONCE, then solve body W_body, right wing X_R, and adjoint wing Z_L -> X_L.
+    const std::string lu_solver = (direct_solver == "cholesky_v") ? "bpiv" : direct_solver;
+    std::unique_ptr<DirectGammaScratch<int>> local_piv_fallback;
+    int *piv = ipiv_work;
+    if (piv == nullptr && lu_solver != "nopiv")
+    {
+        const std::size_t need_piv = static_cast<std::size_t>(desc.m_loc()) + desc.mb();
+        local_piv_fallback = std::make_unique<DirectGammaScratch<int>>(desc);
+        if (local_piv_fallback->count() >= need_piv)
+            piv = local_piv_fallback->data();
+        else
+            throw LIBRPA_RUNTIME_ERROR("compute_gamma_headwing_wc_direct requires caller pivot storage");
+    }
+    factor_nonhermitian_direct(n, m_lu_ptr, desc, lu_solver, piv);
+    solve_factored_nonhermitian_direct('N', n, n, m_lu_ptr, desc, chi0_wc_ptr, desc, lu_solver, piv);
+    if (reuse_body)
+        gamma_wc_body_wings(chi0_wc_ptr, desc, w_perp.data(), desc_w, xr.data(), xl.data());
+    else
+        solve_factored_nonhermitian_direct('N', n, 3, m_lu_ptr, desc, xr.data(), desc_w, lu_solver, piv);
+    // Compute w_perp^H * X_R BEFORE overwriting w_perp with adjoint solution Z_L.
+    LaConnector::pgemm('C', 'N', 3, 3, n, C_ONE, w_perp.data(), 1, 1, desc_w,
+                       xr.data(), 1, 1, desc_w, C_ZERO, buf_3x3.data(), 1, 1, desc_cart);
+    if (!reuse_body)
+    {
+        solve_factored_nonhermitian_direct('C', n, 3, m_lu_ptr, desc, w_perp.data(), desc_w, lu_solver, piv);
+        LaConnector::pgemm('N', 'N', n, 3, n, C_ONE, v_perp_ptr, 1, 1, desc,
+                           w_perp.data(), 1, 1, desc_w, C_ZERO, xl.data(), 1, 1, desc_w);
+    }
+
+    // 6. Gather 3x3 w_perp^H * X_R to form Lind = head[ifreq] - w_perp^H * X_R.
+    std::array<Z, 9> zha{};
+    {
+        std::vector<Z> cart_local(buf_3x3.count(), Z{});
+        const std::size_t cart_raw = static_cast<std::size_t>(desc_cart.lld()) * desc_cart.n_loc();
+        if (cart_raw > 0 && desc_cart.m_loc() > 0)
+            LaConnector::copy_local(cart_local.data(), buf_3x3.data(), cart_raw, desc_cart);
+        LaConnector::synchronize(desc_cart);
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i)
+            {
+                const int r = desc_cart.indx_g2l_r(i), c = desc_cart.indx_g2l_c(j);
+                if (r >= 0 && c >= 0) zha[i + 3 * j] = cart_local[r + desc_cart.lld() * c];
+            }
+        MPI_Allreduce(MPI_IN_PLACE, zha.data(), 9, MPI_DOUBLE_COMPLEX, MPI_SUM, desc.comm());
+    }
+
+    const auto &head_mat = head.at(ifreq);
+    std::array<Z, 9> l_col{};
+    for (int j = 0; j != 3; ++j)
+        for (int i = 0; i != 3; ++i) l_col[i + 3 * j] = head_mat(i, j) - zha[i + 3 * j];
+
+    const auto upload_cart = [&](const std::array<Z, 9> &mat) {
+        std::vector<Z> cart_local(buf_3x3.count(), Z{});
+        const std::size_t cart_raw = static_cast<std::size_t>(desc_cart.lld()) * desc_cart.n_loc();
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i)
+            {
+                const int r = desc_cart.indx_g2l_r(i), c = desc_cart.indx_g2l_c(j);
+                if (r >= 0 && c >= 0) cart_local[r + desc_cart.lld() * c] = mat[i + 3 * j];
+            }
+        if (cart_raw > 0 && desc_cart.m_loc() > 0)
+            LaConnector::copy_local(buf_3x3.data(), cart_local.data(), cart_raw, desc_cart);
+        LaConnector::synchronize(desc_cart);
+    };
+    const auto upload_3x1 = [&](const std::array<Z, 3> &vec) {
+        std::vector<Z> v_local(buf_3x1.count(), Z{});
+        const std::size_t v_raw = static_cast<std::size_t>(desc_3x1.lld()) * desc_3x1.n_loc();
+        const int c = desc_3x1.indx_g2l_c(0);
+        if (c >= 0)
+        {
+            for (int i = 0; i != 3; ++i)
+            {
+                const int r = desc_3x1.indx_g2l_r(i);
+                if (r >= 0) v_local[r + desc_3x1.lld() * c] = vec[i];
+            }
+        }
+        if (v_raw > 0 && desc_3x1.m_loc() > 0)
+            LaConnector::copy_local(buf_3x1.data(), v_local.data(), v_raw, desc_3x1);
+        LaConnector::synchronize(desc_3x1);
+    };
+
+    // 7. Angular Gamma-cell quadrature and direct ABF-space Wc assembly.
+    if (!strict_2d_mode)
+    {
+        const auto rho = compute_gamma_headwing_rho(
+            pbc_, use_2d_dielectric, normalize_gamma_cell_weights, qw_leb, q_gamma, this->vol_gamma);
+        Z a0{};
+        std::array<Z, 9> k_mat{};
+        accumulate_3d_headwing_angular_average(l_col.data(), qx_leb, qy_leb, qz_leb, rho, a0, k_mat);
+        upload_cart(k_mat);
+        LaConnector::pgemm('N', 'N', n, 3, 3, C_ONE, xr.data(), 1, 1, desc_w,
+                           buf_3x3.data(), 1, 1, desc_cart, C_ZERO, w_perp.data(), 1, 1, desc_w);
+        LaConnector::pgemm('N', 'C', n, n, 3, C_ONE, w_perp.data(), 1, 1, desc_w,
+                           xl.data(), 1, 1, desc_w, C_ONE, chi0_wc_ptr, 1, 1, desc);
+        const Z head_coeff = Z(lambda0, 0.0) * (a0 - Z(1.0, 0.0));
+        LaConnector::pgemm('N', 'C', n, n, 1, head_coeff, u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+    }
+    else
+    {
+        matrix_m<Z> lind_mat(3, 3, MAJOR::COL);
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i) lind_mat(i, j) = l_col[i + 3 * j];
+        this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, true);
+        const double gamma_area = strict_2d_physical_gamma_cell_area(this->vol_gamma);
+        const auto quad = compute_strict_2d_wc_quadrature(
+            lind_mat, qx_leb, qy_leb, qw_leb, q_gamma, gamma_area, ifreq, true);
+        if (ifreq == 0 && global::mpi_comm_global_h.is_root())
+            std::cout << "Strict 2D PW-to-auxiliary Coulomb scale: "
+                      << pw_to_auxiliary_scale << std::endl;
+
+        if (mat_raw > 0)
+            scale_gamma_local_chunked(Z(quad.numeric_area, 0.0), chi0_wc_ptr, mat_raw, desc);
+        upload_cart(quad.body_k);
+        LaConnector::pgemm('N', 'N', n, 3, 3, C_ONE, xr.data(), 1, 1, desc_w,
+                           buf_3x3.data(), 1, 1, desc_cart, C_ZERO, w_perp.data(), 1, 1, desc_w);
+        LaConnector::pgemm('N', 'C', n, n, 3, C_ONE, w_perp.data(), 1, 1, desc_w,
+                           xl.data(), 1, 1, desc_w, C_ONE, chi0_wc_ptr, 1, 1, desc);
+
+        upload_3x1(quad.wing_c);
+        LaConnector::pgemm('N', 'N', n, 1, 3, C_ONE, xr.data(), 1, 1, desc_w,
+                           buf_3x1.data(), 1, 1, desc_3x1, C_ZERO, p_vec.data(), 1, 1, desc_u0);
+        const Z s2d(pw_to_auxiliary_scale, 0.0);
+        LaConnector::pgemm('N', 'C', n, n, 1, s2d, p_vec.data(), 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+
+        std::array<Z, 3> wing_c_conj{{
+            std::conj(quad.wing_c[0]), std::conj(quad.wing_c[1]), std::conj(quad.wing_c[2])}};
+        upload_3x1(wing_c_conj);
+        LaConnector::pgemm('N', 'N', n, 1, 3, C_ONE, xl.data(), 1, 1, desc_w,
+                           buf_3x1.data(), 1, 1, desc_3x1, C_ZERO, q_vec.data(), 1, 1, desc_u0);
+        LaConnector::pgemm('N', 'C', n, n, 1, s2d, u0_ptr, 1, 1, desc_u0,
+                           q_vec.data(), 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+
+        const Z head_coeff = (pw_to_auxiliary_scale * pw_to_auxiliary_scale) * quad.head_pw;
+        LaConnector::pgemm('N', 'C', n, n, 1, head_coeff, u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, C_ONE, chi0_wc_ptr, 1, 1, desc);
+    }
+    LaConnector::synchronize(desc);
+    profiler.stop("epsilon_headwing_direct_wc");
+}
+
+void diele_func::compute_gamma_headwing_wc_direct_real(
+    const int ifreq, const double lambda0,
+    const double *u0_ptr, const ArrayDesc &desc_u0,
+    const double *v_perp_ptr,
+    double *chi0_wc_ptr, double *m_lu_ptr,
+    const ArrayDesc &desc, const std::string &direct_solver,
+    int *ipiv_work, const bool strict_2d_mode, const bool reuse_body)
+{
+    using Z = std::complex<double>;
+    const int n = desc.m();
+    if (!desc.is_initialized() || desc.n() != n || n < 1)
+        throw LIBRPA_RUNTIME_ERROR("compute_gamma_headwing_wc_direct_real requires a non-empty square descriptor");
+    if (!desc_u0.is_initialized() || desc_u0.m() != n || desc_u0.n() != 1 ||
+        desc_u0.mb() != desc.mb() || desc_u0.nb() != desc.nb() ||
+        desc_u0.irsrc() != desc.irsrc() || desc_u0.icsrc() != desc.icsrc())
+        throw LIBRPA_RUNTIME_ERROR("direct Gamma head/wing Wc u0 descriptor mismatch");
+    if (ifreq < 0 || as_size(ifreq) >= head.size() || as_size(ifreq) >= wing_mu.size())
+        throw LIBRPA_RUNTIME_ERROR("Gamma head/wing data missing for direct Wc");
+    if (strict_2d_mode)
+    {
+        if (!use_2d_dielectric || n < 2)
+            throw std::logic_error("strict 2D Wc requires a non-empty regular Coulomb body");
+    }
+    const double pw_to_auxiliary_scale = strict_2d_mode ? get_strict_2d_pw_to_auxiliary_scale() : 1.0;
+
+    global::profiler.start("epsilon_headwing_direct_wc");
+    const auto desc_w6 = make_matched_gamma_desc(desc, n, 6);
+    const auto desc_1x6 = make_matched_gamma_desc(desc, 1, 6);
+    const auto desc_6x1 = make_matched_gamma_desc(desc, 6, 1);
+    const auto desc_6x6 = make_matched_gamma_desc(desc, 6, 6);
+    const auto desc_1x1 = make_matched_gamma_desc(desc, 1, 1);
+
+    DirectGammaScratch<double> w6(desc_w6), xr6(desc_w6), xl6(desc_w6);
+    DirectGammaScratch<double> p_vec(desc_u0), q_vec(desc_u0);
+    DirectGammaScratch<double> buf_1x6(desc_1x6), buf_6x1(desc_6x1), buf_6x6(desc_6x6), buf_1x1(desc_1x1);
+
+    // 1. Upload wing_mu as n x 6 real [Re(w), Im(w)] and project out dominant mode: w6 <- (I - u0 u0^T) w6.
+    {
+        std::vector<double> w_host(w6.count(), 0.0);
+        const auto &w_mu = wing_mu.at(ifreq);
+        for (int j = 0; j < desc_w6.n_loc(); ++j)
+        {
+            const int gj = desc_w6.indx_l2g_c(j);
+            const int col3 = gj < 3 ? gj : gj - 3;
+            const bool is_im = gj >= 3;
+            for (int i = 0; i < desc_w6.m_loc(); ++i)
+            {
+                const Z val = w_mu(desc_w6.indx_l2g_r(i), col3);
+                w_host[i + desc_w6.lld() * j] = is_im ? val.imag() : val.real();
+            }
+        }
+        const std::size_t w_raw = static_cast<std::size_t>(desc_w6.lld()) * desc_w6.n_loc();
+        if (w_raw > 0 && desc_w6.m_loc() > 0)
+            LaConnector::copy_local(w6.data(), w_host.data(), w_raw, desc_w6);
+        LaConnector::synchronize(desc_w6);
+    }
+    LaConnector::pgemm('T', 'N', 1, 6, n, 1.0, u0_ptr, 1, 1, desc_u0,
+                       w6.data(), 1, 1, desc_w6, 0.0, buf_1x6.data(), 1, 1, desc_1x6);
+    LaConnector::pgemm('N', 'N', n, 6, 1, -1.0, u0_ptr, 1, 1, desc_u0,
+                       buf_1x6.data(), 1, 1, desc_1x6, 1.0, w6.data(), 1, 1, desc_w6);
+
+    // 2. Right-hand wing source in ABF space: xr6 = V_perp * w6.
+    LaConnector::pgemm('N', 'N', n, 6, n, 1.0, v_perp_ptr, 1, 1, desc,
+                       w6.data(), 1, 1, desc_w6, 0.0, xr6.data(), 1, 1, desc_w6);
+
+    // 3. Project chi0 in-place: chi0 <- (I - u0 u0^T) chi0 (I - u0 u0^T).
+    LaConnector::pgemm('N', 'N', n, 1, n, 1.0, chi0_wc_ptr, 1, 1, desc,
+                       u0_ptr, 1, 1, desc_u0, 0.0, p_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('T', 'N', n, 1, n, 1.0, chi0_wc_ptr, 1, 1, desc,
+                       u0_ptr, 1, 1, desc_u0, 0.0, q_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('T', 'N', 1, 1, n, 1.0, u0_ptr, 1, 1, desc_u0,
+                       q_vec.data(), 1, 1, desc_u0, 0.0, buf_1x1.data(), 1, 1, desc_1x1);
+    LaConnector::pgemm('N', 'N', n, 1, 1, -1.0, u0_ptr, 1, 1, desc_u0,
+                       buf_1x1.data(), 1, 1, desc_1x1, 1.0, q_vec.data(), 1, 1, desc_u0);
+    LaConnector::pgemm('N', 'T', n, n, 1, -1.0, p_vec.data(), 1, 1, desc_u0,
+                       u0_ptr, 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+    LaConnector::pgemm('N', 'T', n, n, 1, -1.0, u0_ptr, 1, 1, desc_u0,
+                       q_vec.data(), 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+
+    // 4. Form P = V_perp * chi0_proj (in m_lu_ptr), B_perp = P * V_perp (in chi0_wc_ptr),
+    //    and M_perp = I - P (in m_lu_ptr) in real FP64.
+    LaConnector::pgemm('N', 'N', n, n, n, 1.0, v_perp_ptr, 1, 1, desc,
+                       chi0_wc_ptr, 1, 1, desc, 0.0, m_lu_ptr, 1, 1, desc);
+    LaConnector::pgemm('N', 'N', n, n, n, 1.0, m_lu_ptr, 1, 1, desc,
+                       v_perp_ptr, 1, 1, desc, 0.0, chi0_wc_ptr, 1, 1, desc);
+    const std::size_t mat_raw =
+        desc.m_loc() == 0 ? 0 : static_cast<std::size_t>(desc.lld()) * desc.n_loc();
+    if (mat_raw > 0) scale_gamma_local_chunked(-1.0, m_lu_ptr, mat_raw, desc);
+    LaConnector::pdam(1.0, m_lu_ptr, desc);
+
+    // 5. Factor real M_perp ONCE, then solve real body W_body and wings XR6, XL6.
+    const std::string lu_solver = (direct_solver == "cholesky_v") ? "bpiv" : direct_solver;
+    std::unique_ptr<DirectGammaScratch<int>> local_piv_fallback;
+    int *piv = ipiv_work;
+    if (piv == nullptr && lu_solver != "nopiv")
+    {
+        const std::size_t need_piv = static_cast<std::size_t>(desc.m_loc()) + desc.mb();
+        local_piv_fallback = std::make_unique<DirectGammaScratch<int>>(desc);
+        if (local_piv_fallback->count() >= need_piv)
+            piv = local_piv_fallback->data();
+        else
+            throw LIBRPA_RUNTIME_ERROR("compute_gamma_headwing_wc_direct_real requires caller pivot storage");
+    }
+    factor_nonhermitian_direct(n, m_lu_ptr, desc, lu_solver, piv);
+    solve_factored_nonhermitian_direct('N', n, n, m_lu_ptr, desc, chi0_wc_ptr, desc, lu_solver, piv);
+    if (reuse_body)
+        gamma_wc_body_wings_real6(chi0_wc_ptr, desc, w6.data(), desc_w6, xr6.data(), xl6.data());
+    else
+        solve_factored_nonhermitian_direct('N', n, 6, m_lu_ptr, desc, xr6.data(), desc_w6, lu_solver, piv);
+    LaConnector::pgemm('T', 'N', 6, 6, n, 1.0, w6.data(), 1, 1, desc_w6,
+                       xr6.data(), 1, 1, desc_w6, 0.0, buf_6x6.data(), 1, 1, desc_6x6);
+    if (!reuse_body)
+    {
+        solve_factored_nonhermitian_direct('T', n, 6, m_lu_ptr, desc, w6.data(), desc_w6, lu_solver, piv);
+        LaConnector::pgemm('N', 'N', n, 6, n, 1.0, v_perp_ptr, 1, 1, desc,
+                           w6.data(), 1, 1, desc_w6, 0.0, xl6.data(), 1, 1, desc_w6);
+    }
+
+    // 6. Gather 6x6 W6^T * XR6 to reconstruct exact complex 3x3 w_perp^H * X_R.
+    std::array<double, 36> g6{};
+    {
+        std::vector<double> local6(buf_6x6.count(), 0.0);
+        const std::size_t raw6 = static_cast<std::size_t>(desc_6x6.lld()) * desc_6x6.n_loc();
+        if (raw6 > 0 && desc_6x6.m_loc() > 0)
+            LaConnector::copy_local(local6.data(), buf_6x6.data(), raw6, desc_6x6);
+        LaConnector::synchronize(desc_6x6);
+        for (int j = 0; j != 6; ++j)
+            for (int i = 0; i != 6; ++i)
+            {
+                const int r = desc_6x6.indx_g2l_r(i), c = desc_6x6.indx_g2l_c(j);
+                if (r >= 0 && c >= 0) g6[i + 6 * j] = local6[r + desc_6x6.lld() * c];
+            }
+        MPI_Allreduce(MPI_IN_PLACE, g6.data(), 36, MPI_DOUBLE, MPI_SUM, desc.comm());
+    }
+    std::array<Z, 9> zha{};
+    for (int j = 0; j != 3; ++j)
+        for (int i = 0; i != 3; ++i)
+            zha[i + 3 * j] = Z(g6[i + 6 * j] + g6[(i + 3) + 6 * (j + 3)],
+                               g6[i + 6 * (j + 3)] - g6[(i + 3) + 6 * j]);
+
+    const auto &head_mat = head.at(ifreq);
+    std::array<Z, 9> l_col{};
+    for (int j = 0; j != 3; ++j)
+        for (int i = 0; i != 3; ++i) l_col[i + 3 * j] = head_mat(i, j) - zha[i + 3 * j];
+
+    const auto upload_k6 = [&](const std::array<Z, 9> &k3) {
+        std::array<double, 36> k6{};
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i)
+            {
+                const double kr = k3[i + 3 * j].real();
+                const double ki = k3[i + 3 * j].imag();
+                k6[i + 6 * j] = kr;
+                k6[i + 6 * (j + 3)] = ki;
+                k6[(i + 3) + 6 * j] = -ki;
+                k6[(i + 3) + 6 * (j + 3)] = kr;
+            }
+        std::vector<double> local6(buf_6x6.count(), 0.0);
+        const std::size_t raw6 = static_cast<std::size_t>(desc_6x6.lld()) * desc_6x6.n_loc();
+        for (int j = 0; j != 6; ++j)
+            for (int i = 0; i != 6; ++i)
+            {
+                const int r = desc_6x6.indx_g2l_r(i), c = desc_6x6.indx_g2l_c(j);
+                if (r >= 0 && c >= 0) local6[r + desc_6x6.lld() * c] = k6[i + 6 * j];
+            }
+        if (raw6 > 0 && desc_6x6.m_loc() > 0)
+            LaConnector::copy_local(buf_6x6.data(), local6.data(), raw6, desc_6x6);
+        LaConnector::synchronize(desc_6x6);
+    };
+    const auto upload_6x1 = [&](const std::array<double, 6> &v6) {
+        std::vector<double> v_local(buf_6x1.count(), 0.0);
+        const std::size_t v_raw = static_cast<std::size_t>(desc_6x1.lld()) * desc_6x1.n_loc();
+        const int c = desc_6x1.indx_g2l_c(0);
+        if (c >= 0)
+        {
+            for (int i = 0; i != 6; ++i)
+            {
+                const int r = desc_6x1.indx_g2l_r(i);
+                if (r >= 0) v_local[r + desc_6x1.lld() * c] = v6[i];
+            }
+        }
+        if (v_raw > 0 && desc_6x1.m_loc() > 0)
+            LaConnector::copy_local(buf_6x1.data(), v_local.data(), v_raw, desc_6x1);
+        LaConnector::synchronize(desc_6x1);
+    };
+
+    // 7. Angular Gamma-cell quadrature and direct real ABF-space Wc assembly.
+    if (!strict_2d_mode)
+    {
+        const auto rho = compute_gamma_headwing_rho(
+            pbc_, use_2d_dielectric, normalize_gamma_cell_weights, qw_leb, q_gamma, this->vol_gamma);
+        Z a0{};
+        std::array<Z, 9> k_mat{};
+        accumulate_3d_headwing_angular_average(l_col.data(), qx_leb, qy_leb, qz_leb, rho, a0, k_mat);
+        upload_k6(k_mat);
+        LaConnector::pgemm('N', 'N', n, 6, 6, 1.0, xr6.data(), 1, 1, desc_w6,
+                           buf_6x6.data(), 1, 1, desc_6x6, 0.0, w6.data(), 1, 1, desc_w6);
+        LaConnector::pgemm('N', 'T', n, n, 6, 1.0, w6.data(), 1, 1, desc_w6,
+                           xl6.data(), 1, 1, desc_w6, 1.0, chi0_wc_ptr, 1, 1, desc);
+        const double head_coeff = lambda0 * (a0.real() - 1.0);
+        LaConnector::pgemm('N', 'T', n, n, 1, head_coeff, u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+    }
+    else
+    {
+        matrix_m<Z> lind_mat(3, 3, MAJOR::COL);
+        for (int j = 0; j != 3; ++j)
+            for (int i = 0; i != 3; ++i) lind_mat(i, j) = l_col[i + 3 * j];
+        this->vol_gamma = rpa_headwing_gamma_cell_volume(pbc_, true);
+        const double gamma_area = strict_2d_physical_gamma_cell_area(this->vol_gamma);
+        const auto quad = compute_strict_2d_wc_quadrature(
+            lind_mat, qx_leb, qy_leb, qw_leb, q_gamma, gamma_area, ifreq, true);
+        if (ifreq == 0 && global::mpi_comm_global_h.is_root())
+            std::cout << "Strict 2D PW-to-auxiliary Coulomb scale: "
+                      << pw_to_auxiliary_scale << std::endl;
+
+        if (mat_raw > 0)
+            scale_gamma_local_chunked(quad.numeric_area, chi0_wc_ptr, mat_raw, desc);
+        upload_k6(quad.body_k);
+        LaConnector::pgemm('N', 'N', n, 6, 6, 1.0, xr6.data(), 1, 1, desc_w6,
+                           buf_6x6.data(), 1, 1, desc_6x6, 0.0, w6.data(), 1, 1, desc_w6);
+        LaConnector::pgemm('N', 'T', n, n, 6, 1.0, w6.data(), 1, 1, desc_w6,
+                           xl6.data(), 1, 1, desc_w6, 1.0, chi0_wc_ptr, 1, 1, desc);
+
+        const std::array<double, 6> c_r6{{
+            quad.wing_c[0].real(), quad.wing_c[1].real(), quad.wing_c[2].real(),
+            -quad.wing_c[0].imag(), -quad.wing_c[1].imag(), -quad.wing_c[2].imag()}};
+        upload_6x1(c_r6);
+        LaConnector::pgemm('N', 'N', n, 1, 6, 1.0, xr6.data(), 1, 1, desc_w6,
+                           buf_6x1.data(), 1, 1, desc_6x1, 0.0, p_vec.data(), 1, 1, desc_u0);
+        LaConnector::pgemm('N', 'T', n, n, 1, pw_to_auxiliary_scale, p_vec.data(), 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+
+        const std::array<double, 6> c_l6{{
+            quad.wing_c[0].real(), quad.wing_c[1].real(), quad.wing_c[2].real(),
+            quad.wing_c[0].imag(), quad.wing_c[1].imag(), quad.wing_c[2].imag()}};
+        upload_6x1(c_l6);
+        LaConnector::pgemm('N', 'N', n, 1, 6, 1.0, xl6.data(), 1, 1, desc_w6,
+                           buf_6x1.data(), 1, 1, desc_6x1, 0.0, q_vec.data(), 1, 1, desc_u0);
+        LaConnector::pgemm('N', 'T', n, n, 1, pw_to_auxiliary_scale, u0_ptr, 1, 1, desc_u0,
+                           q_vec.data(), 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+
+        const double head_coeff = (pw_to_auxiliary_scale * pw_to_auxiliary_scale) * quad.head_pw.real();
+        LaConnector::pgemm('N', 'T', n, n, 1, head_coeff, u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, 1.0, chi0_wc_ptr, 1, 1, desc);
+    }
+    LaConnector::synchronize(desc);
+    global::profiler.stop("epsilon_headwing_direct_wc");
 }
 
 std::complex<double> compute_rpa_body_schur(

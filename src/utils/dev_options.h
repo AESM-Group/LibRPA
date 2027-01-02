@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <string>
+
 namespace librpa_int {
 
 struct DevOptions
@@ -18,6 +20,10 @@ struct DevOptions
     bool use_real_dense_gw_wc;
     // Experimental FP64 real/complex products; no public C/Fortran ABI field.
     bool use_mixed_type_ddla;
+    // Solve (I - V chi0) Wc = V chi0 V directly without full Coulomb diagonalization.
+    bool use_direct_wc;
+    // Direct Wc linear solver variant: bpiv, nopiv, lu, or cholesky_v.
+    std::string wc_direct_solver;
 
     // Finite-temperature and tetrahedron prototype paths.
     bool tetra_full_gw;

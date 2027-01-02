@@ -117,6 +117,26 @@ inline bool is_device_array(const void* ptr, const ArrayDesc& desc)
 #endif
 }
 
+#ifdef LIBRPA_USE_DDLA
+// A is destroyed. Z is distributed and the Ritz value is returned on each host.
+template <typename T>
+inline int largest_hermitian_krylov(T* A, const ArrayDesc& ad_A, double& value,
+                                    T* Z, const ArrayDesc& ad_Z, double tolerance)
+{
+    const auto handle = ad_A.ddla_handle();
+    if (!ad_A.use_ddla_linear() || !handle || ad_Z.ddla_handle() != handle)
+        throw std::invalid_argument("Krylov requires a shared DDLA handle");
+    const int n = ad_A.m();
+    int info = 0, cycles = 0, converged = 0;
+    ddla::pheevd_krylov(handle, 'U', n, 1, "LA", std::min(n, 32), A, ad_A.desc,
+                        &value, Z, ad_Z.desc, tolerance, 8, info, 0.0, &cycles, &converged);
+    if (info != 0 || converged != 1)
+        throw std::runtime_error("DDLA Krylov failed to converge, info=" + std::to_string(info)
+                                 + ", cycles=" + std::to_string(cycles));
+    return cycles;
+}
+#endif
+
 // A/Z are caller-owned pointers in the selected solver's memory space.
 // W is host memory for DDLA/ScaLAPACK; ELPA uses its native A/W/Z placement.
 // Handles and GPU buffers must be prepared by the caller. ScaLAPACK workspace
@@ -465,6 +485,44 @@ inline void pgetrs(char trans, int n, int nrhs, T* a, int ia, int ja,
     }
     ScalapackConnector::pgetrs_f(trans, n, nrhs, a, ia, ja, ad.desc, pivots,
         b, ib, jb, bd.desc, info);
+}
+
+template <typename T>
+inline void pgetrs_bpiv(char trans, int n, int nrhs, T* a, int ia, int ja,
+                        const ArrayDesc& ad, int* pivots, T* b, int ib, int jb,
+                        const ArrayDesc& bd, int& info)
+{
+#ifdef LIBRPA_USE_DDLA
+    const auto handle = ad.ddla_handle();
+    const bool device = handle != nullptr && ddla::ddlaGetBackend(handle) == ddla::DdlaBackend::GPU;
+    if (device || (use_ddla_cpu(ad) && ia == 1 && ja == 1 && ib == 1 && jb == 1))
+    {
+        if (ia != 1 || ja != 1 || ib != 1 || jb != 1 || handle == nullptr)
+            throw std::invalid_argument("DDLA pgetrs_bpiv requires an owning handle and unit offsets");
+        ddla::pgetrs_bpiv(handle, 'L', trans, n, nrhs, a, ad.desc, pivots, b, bd.desc);
+        info = 0;
+        return;
+    }
+#endif
+    pgetrs(trans, n, nrhs, a, ia, ja, ad, pivots, b, ib, jb, bd, info);
+}
+
+template <typename T>
+inline void pgetrs_nopiv(char trans, int n, int nrhs, T* a, int ia, int ja,
+                         const ArrayDesc& ad, T* b, int ib, int jb,
+                         const ArrayDesc& bd, int& info)
+{
+#ifdef LIBRPA_USE_DDLA
+    if (ad.ddla_handle() != nullptr)
+    {
+        if (ia != 1 || ja != 1 || ib != 1 || jb != 1)
+            throw std::invalid_argument("DDLA pgetrs_nopiv requires unit offsets");
+        ddla::pgetrs_nopiv(ad.ddla_handle(), 'L', trans, n, nrhs, a, ad.desc, b, bd.desc);
+        info = 0;
+        return;
+    }
+#endif
+    throw std::invalid_argument("pgetrs_nopiv requires a caller-provided DDLA handle");
 }
 
 template <typename T>

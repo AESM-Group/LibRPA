@@ -123,6 +123,7 @@ list(APPEND lib_sources
         api/export_chi0_symmetry.cpp
         core/coulmat.cpp
         core/dielecmodel.cpp
+        core/wc_direct_solver.cpp
         core/epsilon.cpp
         core/exx.cpp
         core/hartree.cpp
