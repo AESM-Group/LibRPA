@@ -1,11 +1,18 @@
 #include "../core/meanfield.h"
+#include "../core/meanfield_tiling.h"
 #include "../core/symmetry_context.h"
 #include <cassert>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdlib>
+#include <iostream>
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "testutils.h"
 
@@ -59,6 +66,300 @@ void test_BCC_He_gamma_minimal_basis_aims()
     for (int i = 0; i < 8; ++i)
         for (int j = 0; j < 8; ++j)
             assert(fequal(gf_gamma(i, j), dmat_gamma(i, j), thres));
+}
+
+void test_finite_temperature_green_function_uses_stable_combined_factors()
+{
+    using namespace librpa_int;
+
+    constexpr double kbt = 0.002;
+    const double beta = 1.0 / kbt;
+    const double expected = std::exp(-500.0);
+
+    MeanField occupied(1, 1, 1, 1);
+    occupied.get_efermi() = 0.0;
+    occupied.get_eigenvals()[0](0, 0) = -1000.0 * kbt;
+    occupied.get_weight()[0](0, 0) = 2.0;
+    occupied.get_eigenvectors()[0][0][0].create(1, 1);
+    occupied.get_eigenvectors()[0][0][0](0, 0) = {1.0, 0.0};
+    occupied.set_fermi_dirac_reference(
+        make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+
+    // Upstream #131 fixes the time-ordered convention G^0(tau) = -<T c(tau) c^dagger(0)>,
+    // so a positive-time hole amplitude is negative and a negative-time particle
+    // amplitude is positive. The magnitudes are still exp(-500).
+    const auto gf_positive = occupied.get_gf_cplx_imagtime(0, 0, 0, 0, 0.5 * beta);
+    require_close(gf_positive(0, 0), std::complex<double>{-expected, 0.0},
+                  expected * 1.0e-12,
+                  "finite-temperature positive-time Green function is unstable");
+    const std::vector<Vector3_Order<double>> kfrac_list{{0.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}};
+    const auto gf_positive_R = occupied.get_gf_cplx_imagtimes_Rs(
+        0, 0, 0, kfrac_list, {0.5 * beta}, Rs);
+    require_close(gf_positive_R.at(0.5 * beta).at(Rs.front())(0, 0),
+                  std::complex<double>{-expected, 0.0}, expected * 1.0e-12,
+                  "finite-temperature real-space Green function is unstable");
+
+    MeanField empty(1, 1, 1, 1);
+    empty.get_efermi() = 0.0;
+    empty.get_eigenvals()[0](0, 0) = 1000.0 * kbt;
+    empty.get_weight()[0](0, 0) = 0.0;
+    empty.get_eigenvectors()[0][0][0].create(1, 1);
+    empty.get_eigenvectors()[0][0][0](0, 0) = {1.0, 0.0};
+    empty.set_fermi_dirac_reference(
+        make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+
+    const auto gf_negative = empty.get_gf_cplx_imagtime(0, 0, 0, 0, -0.5 * beta);
+    require_close(gf_negative(0, 0), std::complex<double>{expected, 0.0},
+                  expected * 1.0e-12,
+                  "finite-temperature negative-time Green function is unstable");
+    const auto gf_negative_R = empty.get_gf_cplx_imagtimes_Rs(
+        0, 0, 0, kfrac_list, {-0.5 * beta}, Rs);
+    require_close(gf_negative_R.at(-0.5 * beta).at(Rs.front())(0, 0),
+                  std::complex<double>{expected, 0.0}, expected * 1.0e-12,
+                  "finite-temperature negative real-space Green function is unstable");
+}
+
+void test_finite_temperature_band_factor_on_three_point_mesh()
+{
+    using namespace librpa_int;
+
+    // Independent closed form: a flat state at xi = kBT log(3) has f = 1/4,
+    // 1-f = 3/4. At |tau| = beta/4 the time-ordered convention gives
+    // G(0,+t) = -(3/4)*3^(-1/4) and G(0,-t) = (1/4)*3^(1/4).
+    constexpr double kbt = 0.08;
+    const double t = 0.25 / kbt;
+    const double xi = kbt * std::log(3.0);
+    const double positive = -0.75 * std::pow(3.0, -0.25);
+    const double negative = 0.25 * std::pow(3.0, 0.25);
+    const std::vector<Vector3_Order<double>> kfrac{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}, {2.0 / 3.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
+
+    MeanField mf(1, 3, 1, 1);
+    mf.get_efermi() = 0.0;
+    for (int ik = 0; ik != 3; ++ik)
+    {
+        mf.get_eigenvals()[0](ik, 0) = xi;
+        mf.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        mf.get_eigenvectors()[0][0][ik].create(1, 1);
+        mf.get_eigenvectors()[0][0][ik](0, 0) = {1.0, 0.0};
+    }
+    mf.set_fermi_dirac_reference(make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+
+    // The single-k builder carries the 1/nk normalization.
+    require_close(mf.get_gf_cplx_imagtime(0, 0, 0, 0, t)(0, 0),
+                  std::complex<double>{positive / 3.0, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (direct, +tau)");
+    require_close(mf.get_gf_cplx_imagtime(0, 0, 0, 0, -t)(0, 0),
+                  std::complex<double>{negative / 3.0, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (direct, -tau)");
+
+    // The real-space builder must sum the three equally weighted stars to the
+    // same closed form at R=0 and cancel at the first nonzero translation.
+    const auto gf_R = mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac, {t, -t}, Rs);
+    require_close(gf_R.at(t).at(Rs[0])(0, 0), std::complex<double>{positive, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (real space, +tau)");
+    require_close(gf_R.at(-t).at(Rs[0])(0, 0), std::complex<double>{negative, 0.0}, 1.0e-12,
+                  "thermal band factor differs from the closed form (real space, -tau)");
+    for (const double tau : {t, -t})
+        require_close(gf_R.at(tau).at(Rs[1])(0, 0), std::complex<double>{0.0, 0.0},
+                      1.0e-12, "flat three-point state did not cancel at the first nonzero R");
+
+    // The same flat state through the restored path with two representatives
+    // of different star sizes: Gamma (weight 1/3) and the time-reversed pair
+    // at +/-1/3 (weight 2/3). At R = 1 the pair's average phase is
+    // cos(2pi/3) = -1/2, so A(1/3 - (2/3)/2) = 0; equal representative
+    // weights would instead give A(1/2 - (1/2)/2) = A/4.
+    SymmetryContext ctx;
+    ctx.set_available();
+    const std::vector<SpeciesBasisLayout> wfc_layouts{{"X", {0}}};
+    ctx.atom_to_type[0] = 0;
+    ctx.input_coord_frac[0] = {0.0, 0.0, 0.0};
+    SymmetryOperation identity_operation;
+    identity_operation.rotation.Identity();
+    identity_operation.translation = {0.0, 0.0, 0.0};
+    ctx.rspace_operations.push_back(identity_operation);
+    ctx.rsh_rotations.emplace_back();
+    ctx.rsh_rotations.back()[0] = ComplexMatrix(1, 1);
+    ctx.rsh_rotations.back()[0](0, 0) = {1.0, 0.0};
+    SymmetryKAtomRotation atom_rotation;
+    atom_rotation.atom_from = 0;
+    atom_rotation.atom_to = 0;
+    atom_rotation.atom_type = 0;
+    atom_rotation.lmax = 0;
+    atom_rotation.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
+    atom_rotation.bloch_rsh_rotations[0](0, 0) = {1.0, 0.0};
+    const auto make_member = [&](const Vector3_Order<double> &k_bz)
+    {
+        SymmetryKStarMember member;
+        member.spatial_isym = 0;
+        member.k_bz = k_bz;
+        member.atom_rotations.push_back(atom_rotation);
+        return member;
+    };
+    SymmetryKStar gamma_star;
+    gamma_star.star_index = 0;
+    gamma_star.k_ibz = {0.0, 0.0, 0.0};
+    gamma_star.members.push_back(make_member({0.0, 0.0, 0.0}));
+    SymmetryKStar pair_star;
+    pair_star.star_index = 1;
+    pair_star.k_ibz = {1.0 / 3.0, 0.0, 0.0};
+    pair_star.members.push_back(make_member({1.0 / 3.0, 0.0, 0.0}));
+    pair_star.members.push_back(make_member({2.0 / 3.0, 0.0, 0.0}));
+    ctx.kstars.push_back(gamma_star);
+    ctx.kstars.push_back(pair_star);
+
+    MeanField mf_ibz(1, 2, 1, 1);
+    mf_ibz.get_efermi() = 0.0;
+    for (int ik = 0; ik != 2; ++ik)
+    {
+        mf_ibz.get_eigenvals()[0](ik, 0) = xi;
+        mf_ibz.get_weight()[0](ik, 0) = 2.0 / 3.0;
+        mf_ibz.get_eigenvectors()[0][0][ik].create(1, 1);
+        mf_ibz.get_eigenvectors()[0][0][ik](0, 0) = {1.0, 0.0};
+    }
+    mf_ibz.set_fermi_dirac_reference(make_fermi_dirac_reference(kbt, 0.0, 2.0, 1.0e-12));
+    const std::vector<Vector3_Order<double>> kfrac_ibz{
+        {0.0, 0.0, 0.0}, {1.0 / 3.0, 0.0, 0.0}};
+    const std::map<atom_t, size_t> atom_nw{{0, 1}};
+    const auto restored = get_symmetry_restored_gf_cplx_imagtimes_Rs(
+        ctx, wfc_layouts, mf_ibz, 0, 0, 0, kfrac_ibz, {t, -t}, Rs, atom_nw);
+    require_close(restored.at(t).at(Rs[0])(0, 0), std::complex<double>{positive, 0.0},
+                  1.0e-12, "restored star weights differ from the closed form (+tau)");
+    require_close(restored.at(-t).at(Rs[0])(0, 0), std::complex<double>{negative, 0.0},
+                  1.0e-12, "restored star weights differ from the closed form (-tau)");
+    for (const double tau : {t, -t})
+        require_close(restored.at(tau).at(Rs[1])(0, 0), std::complex<double>{0.0, 0.0},
+                      1.0e-12, "restored 1/3 : 2/3 star weights did not cancel at R = 1");
+    // Equal representative weights would give A/4, well outside the tolerance.
+    assert(std::abs(positive / 4.0) > 1.0e-3 && std::abs(negative / 4.0) > 1.0e-3);
+    std::cout << "restored 1/3 : 2/3 star weights cancel at R = 1" << std::endl;
+}
+
+void test_tetrahedron_fourier_weights_are_normalized()
+{
+    using namespace librpa_int;
+
+    std::vector<Vector3_Order<double>> kfrac_list;
+    for (int ix = 0; ix != 2; ++ix)
+        for (int iy = 0; iy != 2; ++iy)
+            for (int iz = 0; iz != 2; ++iz)
+                kfrac_list.push_back({0.5 * ix, 0.5 * iy, 0.5 * iz});
+
+    const auto weights = build_tetrahedron_fourier_weights(kfrac_list, {0, 0, 0});
+    std::complex<double> sum{0.0, 0.0};
+    for (const auto weight : weights)
+    {
+        if (!std::isfinite(weight.real()) || !std::isfinite(weight.imag()))
+            throw std::runtime_error("tetrahedron Fourier weight is nonfinite");
+        sum += weight;
+    }
+    if (std::abs(sum - std::complex<double>{1.0, 0.0}) > 1e-12)
+        throw std::runtime_error("tetrahedron Fourier weights do not conserve BZ volume");
+
+    const auto nonzero_R = build_tetrahedron_fourier_weights(kfrac_list, {1, 0, 0});
+    // Every vertex of a 2x2x2 mesh is inversion invariant modulo a reciprocal
+    // vector. Its periodic nodal basis must therefore have a real Fourier coefficient.
+    for (const auto weight : nonzero_R)
+        if (std::abs(weight.imag()) > 1e-12)
+            throw std::runtime_error("tetrahedron partition violates inversion symmetry");
+    bool differs_from_gamma = false;
+    for (std::size_t ik = 0; ik != weights.size(); ++ik)
+        if (std::abs(nonzero_R[ik] - weights[ik]) > 1e-8) differs_from_gamma = true;
+    if (!differs_from_gamma)
+        throw std::runtime_error("tetrahedron Fourier phase did not depend on R");
+}
+
+void test_tetrahedron_unfolded_coefficients_reconstruct_source()
+{
+    using namespace librpa_int;
+
+    std::vector<Vector3_Order<double>> kfrac_list;
+    std::vector<Vector3_Order<int>> bvk_R;
+    for (int ix = 0; ix != 2; ++ix)
+        for (int iy = 0; iy != 2; ++iy)
+            for (int iz = 0; iz != 2; ++iz)
+            {
+                kfrac_list.push_back({0.25 + 0.5 * ix, 0.5 * iy, 0.5 * iz});
+                bvk_R.push_back({ix, iy, iz});
+            }
+
+    const Vector3_Order<int> X{3, 0, 0};
+    const auto T = build_tetrahedron_fourier_weights(kfrac_list, X);
+    const auto U = build_tetrahedron_unfolded_coefficients(kfrac_list, bvk_R, X);
+    std::vector<std::complex<double>> values(kfrac_list.size());
+    for (std::size_t ik = 0; ik != values.size(); ++ik)
+        values[ik] = {0.2 + 0.13 * ik, -0.1 + 0.03 * ik * ik};
+
+    std::complex<double> direct{0.0, 0.0};
+    for (std::size_t ik = 0; ik != values.size(); ++ik) direct += T[ik] * values[ik];
+
+    std::complex<double> reconstructed{0.0, 0.0};
+    for (std::size_t ir = 0; ir != bvk_R.size(); ++ir)
+    {
+        std::complex<double> g_bvk{0.0, 0.0};
+        for (std::size_t ik = 0; ik != values.size(); ++ik)
+        {
+            const double phase = -2.0 * std::acos(-1.0) *
+                                 (kfrac_list[ik] * bvk_R[ir]);
+            g_bvk += std::polar(1.0, phase) * values[ik] /
+                     static_cast<double>(values.size());
+        }
+        reconstructed += U[ir] * g_bvk;
+    }
+    if (std::abs(reconstructed - direct) > 1e-12)
+        throw std::runtime_error("unfolded tetrahedron coefficients lost the mesh twist");
+
+    const auto folded_T = build_tetrahedron_fourier_weights(kfrac_list, {1, 0, 0});
+    std::complex<double> premature_fold{0.0, 0.0};
+    for (std::size_t ik = 0; ik != values.size(); ++ik)
+        premature_fold += folded_T[ik] * values[ik];
+    if (std::abs(premature_fold - direct) < 1e-5)
+        throw std::runtime_error("unfolded tetrahedron test did not distinguish BvK images");
+}
+
+void test_tetrahedron_unfolded_grid_tiles_bvk_cell()
+{
+    using namespace librpa_int;
+
+    const Vector3_Order<int> bvk_period{2, 3, 4};
+    const Vector3_Order<int> image_factors{3, 3, 3};
+    const auto unfolded = build_tetrahedron_unfolded_grid(bvk_period, image_factors);
+    if (!(unfolded.period == Vector3_Order<int>{6, 9, 12}))
+        throw std::runtime_error("tetrahedron unfolded period is incorrect");
+
+    const auto bvk_R = construct_R_grid(bvk_period);
+    if (unfolded.Rlist.size() != bvk_R.size() * 27)
+        throw std::runtime_error("tetrahedron unfolded grid has the wrong number of images");
+
+    std::map<Vector3_Order<int>, int> image_count;
+    for (const auto &X : unfolded.Rlist)
+        ++image_count[fold_tetrahedron_unfolded_translation(X, bvk_period)];
+    for (const auto &R : bvk_R)
+    {
+        if (image_count[R] != 27)
+            throw std::runtime_error("tetrahedron image folding does not tile the BvK cell");
+    }
+
+    const auto identity = build_tetrahedron_unfolded_grid(bvk_period, {1, 1, 1});
+    if (!(identity.period == bvk_period) || identity.Rlist != bvk_R)
+        throw std::runtime_error("unit tetrahedron image factors must preserve the BvK grid");
+
+    for (const auto invalid : {Vector3_Order<int>{2, 3, 3}, Vector3_Order<int>{0, 3, 3}})
+    {
+        bool rejected = false;
+        try
+        {
+            static_cast<void>(build_tetrahedron_unfolded_grid(bvk_period, invalid));
+        }
+        catch (const std::invalid_argument &)
+        {
+            rejected = true;
+        }
+        if (!rejected)
+            throw std::runtime_error("invalid tetrahedron image factor was accepted");
+    }
 }
 
 void test_state_index_energy_bounds()
@@ -321,6 +622,107 @@ void test_symmetry_context_full_grid_kstar_route_matches_direct_full_k()
                 throw std::runtime_error(
                     "full-grid k-star Green's-function route differs from direct full-k");
             }
+        }
+    }
+
+    mf.set_fermi_dirac_reference(
+        make_fermi_dirac_reference(0.1, 0.0, 2.0, 1.0e-12));
+    const std::vector<double> thermal_taus{-5.0, 5.0};
+    const auto direct_thermal =
+        mf.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac_list, thermal_taus, Rs);
+    const auto restored_thermal = get_symmetry_restored_gf_cplx_imagtimes_Rs(
+        ctx, wfc_layouts, mf, 0, 0, 0, kfrac_list, thermal_taus, Rs, atom_nw, {},
+        &member_kfrac_targets, &representative_indices);
+    for (const auto tau : thermal_taus)
+    {
+        for (const auto &R : Rs)
+        {
+            if (!fequal(direct_thermal.at(tau).at(R)(0, 0),
+                        restored_thermal.at(tau).at(R)(0, 0), {1e-12, 0.0}))
+            {
+                throw std::runtime_error(
+                    "finite-temperature k-star Green function differs from direct full-k");
+            }
+        }
+    }
+}
+
+void test_symmetry_context_ibz_thermal_green_reconstruction_matches_full_k()
+{
+    using namespace librpa_int;
+
+    SymmetryContext ctx;
+    ctx.set_available();
+    const std::vector<SpeciesBasisLayout> wfc_layouts{{"X", {0}}};
+    ctx.atom_to_type[0] = 0;
+    ctx.input_coord_frac[0] = {0.0, 0.0, 0.0};
+
+    SymmetryOperation identity_operation;
+    identity_operation.rotation.Identity();
+    identity_operation.translation = {0.0, 0.0, 0.0};
+    ctx.rspace_operations.push_back(identity_operation);
+    ctx.rsh_rotations.emplace_back();
+    ctx.rsh_rotations.back()[0] = ComplexMatrix(1, 1);
+    ctx.rsh_rotations.back()[0](0, 0) = {1.0, 0.0};
+
+    SymmetryKAtomRotation atom_rotation;
+    atom_rotation.atom_from = 0;
+    atom_rotation.atom_to = 0;
+    atom_rotation.atom_type = 0;
+    atom_rotation.lmax = 0;
+    atom_rotation.bloch_rsh_rotations[0] = ComplexMatrix(1, 1);
+    atom_rotation.bloch_rsh_rotations[0](0, 0) = {1.0, 0.0};
+
+    SymmetryKStar star;
+    star.star_index = 0;
+    star.k_ibz = {0.0, 0.0, 0.0};
+    star.members.resize(2);
+    star.members[0].spatial_isym = 0;
+    star.members[0].k_bz = {0.0, 0.0, 0.0};
+    star.members[0].atom_rotations.push_back(atom_rotation);
+    star.members[1].spatial_isym = 0;
+    star.members[1].k_bz = {0.5, 0.0, 0.0};
+    star.members[1].atom_rotations.push_back(atom_rotation);
+    ctx.kstars.push_back(star);
+
+    MeanField mf_ibz(1, 1, 2, 1);
+    MeanField mf_full(1, 2, 2, 1);
+    for (int ik = 0; ik != mf_full.get_n_kpoints(); ++ik)
+    {
+        for (int ib = 0; ib != mf_full.get_n_bands(); ++ib)
+        {
+            const double energy = ib == 0 ? -0.2 : 0.3;
+            mf_full.get_eigenvals()[0](ik, ib) = energy;
+            mf_ibz.get_eigenvals()[0](0, ib) = energy;
+        }
+        mf_full.get_eigenvectors()[0][0][ik].create(2, 1);
+        mf_full.get_eigenvectors()[0][0][ik](0, 0) = {1.0, 0.0};
+        mf_full.get_eigenvectors()[0][0][ik](1, 0) = {0.0, 0.0};
+    }
+    mf_ibz.get_eigenvectors()[0][0][0].create(2, 1);
+    mf_ibz.get_eigenvectors()[0][0][0](0, 0) = {1.0, 0.0};
+    mf_ibz.get_eigenvectors()[0][0][0](1, 0) = {0.0, 0.0};
+    const auto fd = make_fermi_dirac_reference(0.08, 0.0, 2.0, 1.0e-12);
+    mf_ibz.set_fermi_dirac_reference(fd);
+    mf_full.set_fermi_dirac_reference(fd);
+
+    const std::vector<Vector3_Order<double>> kfrac_ibz{{0.0, 0.0, 0.0}};
+    const std::vector<Vector3_Order<double>> kfrac_full{
+        {0.0, 0.0, 0.0}, {0.5, 0.0, 0.0}};
+    const std::vector<Vector3_Order<int>> Rs{{0, 0, 0}, {1, 0, 0}};
+    const std::vector<double> taus{-4.0, 4.0};
+    const std::map<atom_t, size_t> atom_nw{{0, 1}};
+    const auto direct =
+        mf_full.get_gf_cplx_imagtimes_Rs(0, 0, 0, kfrac_full, taus, Rs);
+    const auto restored = get_symmetry_restored_gf_cplx_imagtimes_Rs(
+        ctx, wfc_layouts, mf_ibz, 0, 0, 0, kfrac_ibz, taus, Rs, atom_nw);
+    for (const auto tau : taus)
+    {
+        for (const auto &R : Rs)
+        {
+            require_close(direct.at(tau).at(R)(0, 0),
+                          restored.at(tau).at(R)(0, 0), 1e-12,
+                          "IBZ thermal k-star Green function differs from direct full-k");
         }
     }
 }
@@ -1447,18 +1849,61 @@ void test_spinor_kstar_dmat_restore_unitary_matches_scalar_with_gauge()
             "spinor unitary dmat restore: off-diagonal block unexpectedly zero");
 }
 
+void test_batched_transform_builds_do_not_scale_with_output_tiles()
+{
+    using namespace librpa_int;
+
+    constexpr std::size_t elem = 4;
+    constexpr std::size_t n_k = 2048;
+    // The phase budget gives r_chunk = 1024 here, so 2500 cells need three
+    // bounded cell tiles while 1024 cells need only one. The source blocks must
+    // still be built exactly once per member in both cases.
+    for (const std::size_t n_r : {std::size_t(1024), std::size_t(2500)})
+    {
+        std::vector<std::complex<double>> result(n_r * elem, {0.0, 0.0});
+        std::atomic<std::size_t> builds{0};
+        batched_k_to_r_zgemm(
+            n_r, n_k, elem, std::complex<double>{1.0, 0.0},
+            [&](const std::size_t k, std::complex<double>* dst)
+            {
+                builds.fetch_add(1);
+                for (std::size_t e = 0; e < elem; ++e)
+                    dst[e] = std::complex<double>(static_cast<double>(k + 1), 0.0);
+            },
+            [](const std::size_t, const std::size_t)
+            { return std::complex<double>(1.0, 0.0); },
+            [&](const std::size_t r0, const std::size_t rc,
+                const std::complex<double>* tile)
+            {
+                for (std::size_t j = 0; j < rc; ++j)
+                    for (std::size_t e = 0; e < elem; ++e)
+                        result[(r0 + j) * elem + e] += tile[j * elem + e];
+            });
+        assert(builds.load() == n_k);
+        const double expected = static_cast<double>(n_k) * (n_k + 1) / 2.0;
+        for (const auto& value : result)
+            require_close(value, std::complex<double>(expected, 0.0), 1.0e-6);
+    }
+}
+
 int main(int argc, char *argv[])
 {
     test_BCC_He_gamma_minimal_basis_aims();
     test_shifted_mean_field_mesh();
     test_mean_field_phase_cancellation();
     test_gf_band_mask();
+    test_finite_temperature_green_function_uses_stable_combined_factors();
+    test_finite_temperature_band_factor_on_three_point_mesh();
+    test_tetrahedron_fourier_weights_are_normalized();
+    test_tetrahedron_unfolded_coefficients_reconstruct_source();
+    test_tetrahedron_unfolded_grid_tiles_bvk_cell();
     test_state_index_energy_bounds();
     test_find_highest_occupied_state();
     test_dmat_cplx_Rs_matches_single_R_accumulation();
     test_symmetry_context_kstar_restored_dmat_uses_full_star_phases();
     test_symmetry_context_kstar_restore_skips_full_grid();
     test_symmetry_context_full_grid_kstar_route_matches_direct_full_k();
+    test_symmetry_context_ibz_thermal_green_reconstruction_matches_full_k();
     test_symmetry_context_kstar_restored_dmat_uses_target_kpoint_gauge();
     test_spinor_channel_layout_uses_outer_blocks_no_interleave();
     test_spinor_kstar_gf_restore_full_grid_tr_round_trip();
@@ -1471,5 +1916,6 @@ int main(int argc, char *argv[])
     test_spinor_kstar_dmat_restore_antiunitary_matches_kronecker_reference();
     test_spinor_kstar_dmat_restore_zero_fills_missing_channels();
     test_spinor_kstar_dmat_restore_unitary_matches_scalar_with_gauge();
+    test_batched_transform_builds_do_not_scale_with_output_tiles();
     return 0;
 }
