@@ -52,7 +52,10 @@ against independent spectral sums. The old pre-adjoint Sigma differs by
 1.42e-4 Ha and is not used as the corrected target.
 
 The corrected full-grid reference includes both charge-vertex and negative-time
-Green-function corrections. The H/S/r, eigenpairs, occupations, frequency nodes
+Green-function corrections. The Sigma binaries also include the
+[3D Gamma correction](../../README.md#three-dimensional-gamma-references).
+They come from a one-rank rerun of the retained full input. The printed
+tables stay within their original tolerance. The H/S/r, eigenpairs, occupations, frequency nodes
 and existing tolerances are retained. Historical pre-correction outputs remain
 in the preserved development workspace and are not regression targets.
 

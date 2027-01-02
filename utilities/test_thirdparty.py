@@ -16,7 +16,7 @@ import unittest
 PATH_VARIABLES = ("LIBRI_INCLUDE_DIR", "LIBCOMM_INCLUDE_DIR", "CEREAL_INCLUDE_DIR",
                   "GREENX_SOURCE_DIR", "GREENX_PATH", "EXTERNAL_GREENX_DIR", "ELPA_SOURCE_DIR",
                   "ELPA_PATH", "EXTERNAL_ELPA_DIR", "ELPA_ROOT", "LIBDDLA_SOURCE_DIR", "LIBDDLA_PATH",
-                  "LIBRPA_THIRDPARTY_ARCHIVE_DIR")
+                  "VORO_SOURCE_DIR", "VORO_PATH", "LIBRPA_THIRDPARTY_ARCHIVE_DIR")
 
 MODULE = Path(__file__).resolve().parents[1] / "cmake/LibRPAThirdparty.cmake"
 
@@ -1060,6 +1060,60 @@ add_library({target} INTERFACE IMPORTED)
                                 success=False)
         self.assertIn("mutually exclusive", output)
 
+
+class VoroResolutionTest(unittest.TestCase):
+    """Exercise Voro++ target, path and disabled resolution without network access."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="librpa voro ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.checkout = self.root / "LibRPA"
+        self.module = copy_helper(self.checkout)
+
+    def configure(self, body, success=True):
+        (self.root / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.18)
+project(VoroResolution NONE)
+include("{self.module}")
+set(LIBRPA_THIRDPARTY_SUMMARY "")
+librpa_thirdparty_declare(voro VERSION 0.5.0 URL unused ARCHIVE unused ARCHIVE_SHA256 unused
+  TREE_SHA256 0000000000000000000000000000000000000000000000000000000000000000 LICENSE BSD-3-Clause)
+{body}
+include("{MODULE.parent}/ResolveVoro.cmake")
+message(STATUS "Summary: ${{LIBRPA_THIRDPARTY_SUMMARY}}")
+''')
+        build_dir = self.root / "build"
+        if build_dir.exists():
+            shutil.rmtree(build_dir)
+        result = subprocess.run(["cmake", "-S", str(self.root), "-B", str(build_dir)],
+                                capture_output=True, text=True, env=fixture_environment())
+        output = " ".join((result.stdout + result.stderr).split())
+        self.assertEqual(result.returncode == 0, success, output)
+        return output
+
+    def test_disabled_skips_voro(self):
+        output = self.configure("set(LIBRPA_USE_VORO OFF)")
+        self.assertIn("Use Voro++ : OFF", output)
+        self.assertNotIn("voro=", output)
+
+    def test_parent_targets(self):
+        for target in ("VORO::voro++", "voro::voro"):
+            with self.subTest(target=target):
+                output = self.configure(f"set(LIBRPA_USE_VORO ON)\nadd_library({target} INTERFACE IMPORTED)")
+                self.assertIn("voro=target", output)
+                self.assertNotIn("Downloading", output)
+
+    def test_mutually_exclusive_and_invalid_source(self):
+        output = self.configure(
+            'set(LIBRPA_USE_VORO ON)\nset(VORO_SOURCE_DIR /source)\nset(VORO_PATH /prefix)',
+            success=False)
+        self.assertIn("mutually exclusive", output)
+        empty = self.root / "empty_voro"
+        empty.mkdir()
+        output = self.configure(
+            f'set(LIBRPA_USE_VORO ON)\nset(VORO_SOURCE_DIR "{empty}")',
+            success=False)
+        self.assertIn("invalid VORO_SOURCE_DIR", output)
 
 
 if __name__ == "__main__":

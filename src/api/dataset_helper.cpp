@@ -478,6 +478,7 @@ std::unique_ptr<diele_func> make_analytic_headwing(Dataset &ds, const LibrpaOpti
         mf.get_n_spins(), headwing_basis_aux.nb_total, headwing_pbc, ds.comm_h, ds.blacs_h,
         headwing_kpara, use_full_bz_frame ? nullptr : &ds.scfk_blacs_ctxt, &desc_scf_wfc);
     optical->use_2d_dielectric = opts.use_2d_dielectric == LIBRPA_SWITCH_ON;
+    optical->set_gamma_cell_quad(opts.gamma_cell_quad);
     optical->use_soc = mf.get_n_spinor() > 1;
     // librpa_set_wg_ekb_efermi accepts IBZ occupations that carry the k-star
     // multiplicity, as native ABACUS band_out does. The SOC normalization below

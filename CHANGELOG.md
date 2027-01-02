@@ -2,15 +2,43 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `gamma_cell_quad = lebedev_norm|lebedev_raw|voronoi` (`LibrpaGammaCellQuad`,
+  default `lebedev_norm`) to select the 3D Gamma-point Wigner-Seitz cell quadrature
+  method while retaining all three implementations, together with optional Voro++
+  0.5.0 integration (`LIBRPA_USE_VORO=ON` by default, supporting managed archive
+  preparation, `VORO_SOURCE_DIR`, `VORO_PATH`, and parent targets `VORO::voro++` /
+  `voro::voro`) for exact Voronoi polyhedron face quadrature.
+
 ### Fixed
 
+- Normalized the 3D optical Gamma-cell Lebedev quadrature weights by the
+  numerical cell volume for 3D GW (head and wing-induced body) and 3D RPA
+  (ordinary and Sternheimer paths), and normalized the strict-2D planar
+  angular measure in strict-2D RPA and strict-2D GW `Wc` while retaining
+  raw volume/area ratios as diagnostics. Releases through v0.10.0 could
+  produce nonzero correlation at zero response in 3D GW (up to 1.9746e-4
+  in a rectangular two-point option-3 control), overstate constant 3D RPA
+  Gamma contributions by the raw volume ratio (13.31% on an anisotropic
+  1x10x1 mesh), bias the constant body term in strict-2D `Wc`, or reject
+  valid anisotropic strict-2D RPA cells. See
+  [normalized quadrature](docs/theory/gw/gamma_cell.md#normalizing-the-3d-angular-quadrature-weights).
+- Corrected the 3D and strict-2D optical Gamma-cell radii. Releases
+  through v0.10.0 could transpose the reciprocal mesh or miss cell faces
+  outside the first index shell on rotated or skew meshes. In a 3D
+  rectangular control a joint 90-degree rotation of the lattice and
+  dielectric tensor changed the normalized average from 0.314779 to
+  0.152433; in a 2D sheared control with rows (1, 0) and (3, 0.2) at unit
+  periods, the old +x radius was 4.42 instead of 0.5 in internal reciprocal
+  units. See [Gamma-cell geometry](docs/theory/gw/gamma_cell.md) and
+  [planar geometry](docs/theory/gw/gamma_cell_2d.md).
 - Fixed `Exx::build` dropping distributed `V(R)` Coulomb blocks on unreduced
   k-meshes (such as Γ-only) across multiple MPI ranks when symmetry reduction
   is active (`use_symmetry_exx`). The obsolete local irreducible-sector
   heuristic could match a rank's distributed blocks, restore them, and
   partition them as if every rank held the full map, silently producing wrong
   exchange matrices. Present in v0.7.0 through v0.10.0.
-
 - Fixed Coulomb screening, missing-block handling, and compressed-GW unfolding
   errors. Most affect positive `vq_threshold` or sparse v1 inputs where the
   producer omits zero blocks; the compressed-GW unfolding fixes also affect
@@ -39,7 +67,6 @@
     grids (v0.9.0–v0.10.0). Unfolding now uses exact `Wc` keys, validates
     compressed block shapes collectively, and resolves equivalent `sinvS`
     projections in fractional coordinates with reciprocal-lattice gauge phases.
-
 - Fixed a signed-integer overflow in the QSGW shifted-reference cut (`qsgw_cut_mode = 1`)
   when `qsgw_unoccupied_keep > INT_MAX - occupied` (present from v0.9.0 through v0.10.0).
   Using `occupied + std::min(n_bands - occupied, qsgw_unoccupied_keep)` avoids overflow and

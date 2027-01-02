@@ -79,6 +79,14 @@ module librpa_f03
    integer, parameter, public :: LIBRPA_ANACON_RIDGE = 2
    !> @}
 
+   !> @name 3D Gamma-cell quadrature methods
+   !> @brief Normalized Lebedev is the default.
+   !> @{
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_LEBEDEV_NORM = 0
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_LEBEDEV_RAW = 1
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_VORONOI = 2
+   !> @}
+
    !> @name Parallel routing strategies
    !> @brief Specifies how computation is distributed across MPI processes.
    !> @{
@@ -263,6 +271,8 @@ module librpa_f03
       integer :: option_dielect_func
       !> Experimental: use the 2D dielectric-function branch where supported.
       logical :: use_2d_dielectric
+      !> Experimental: 3D Gamma-cell quadrature method: LIBRPA_GAMMA_QUAD_*; default normalized Lebedev.
+      integer :: gamma_cell_quad
       !> First regular Coulomb-eigenbasis channel used by RPA head/wing correction.
       !> -1 keeps all retained positive channels for Sternheimer finite-part Coulomb input.
       integer :: rpa_headwing_body_start

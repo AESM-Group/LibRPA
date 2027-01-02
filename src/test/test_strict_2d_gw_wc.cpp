@@ -280,6 +280,117 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
                   << " retained=" << retained
                   << " max_error=" << maximum_error << std::endl;
 }
+
+void test_anisotropic_zero_wing_constant_body(const BlacsCtxtHandler &blacs_h,
+                                              bool gpu = false, bool kpara = false)
+{
+    // Direct rows (0,5,0), (-80,0,0), (0,0,20) Bohr with 1x16x1 mesh give
+    // Gamma-cell widths (0.00078125, 0.2) and raw 5000-point area ratio ~1.004105.
+    // With zero velocity (vanishing wings), the regular body Wc must equal the
+    // exact constant v * (1 / (1 + t) - 1) with zero numerical-area bias.
+    constexpr int naux = 2;
+    constexpr int nk = 16;
+    PeriodicBoundaryData pbc;
+    pbc.set_latvec({0.0, 5.0, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0, 20.0});
+    std::vector<double> kvecs;
+    kvecs.reserve(3 * nk);
+    for (int j = 0; j != nk; ++j)
+    {
+        const double frac_y = static_cast<double>(j) / nk;
+        const auto kcart = Vector3<double>(0.0, frac_y, 0.0) * pbc.G;
+        kvecs.push_back(kcart.x * TWO_PI);
+        kvecs.push_back(kcart.y * TWO_PI);
+        kvecs.push_back(kcart.z * TWO_PI);
+    }
+    pbc.set_kgrids_kvec(1, nk, 1, kvecs);
+    std::vector<int> kq_map(nk);
+    for (int j = 0; j != nk; ++j) kq_map[j] = j;
+    pbc.set_kq_mapping(kq_map);
+
+    AtomicBasis basis_wfc({2});
+    AtomicBasis basis_abf({naux});
+    MeanField mf(1, nk, 2, 2);
+    for (int k = 0; k != nk; ++k)
+    {
+        mf.get_eigenvals()[0](k, 0) = -0.5;
+        mf.get_eigenvals()[0](k, 1) = 0.5;
+        mf.get_weight()[0](k, 0) = 2.0 / nk;
+        mf.get_weight()[0](k, 1) = 0.0;
+        auto &wfc = mf.get_eigenvectors()[0][0][k];
+        wfc.create(2, 2);
+        wfc.zero_out();
+        wfc(0, 0) = wfc(1, 1) = 1.0;
+    }
+    TFGrids grids(1);
+    grids.generate_evenspaced_tf(0.5, 0.5, 0.5, 0.5);
+    const auto frequencies = grids.get_freq_nodes();
+    velocity_matrix_t velocity;
+    initialize_velocity_matrix(velocity, 1, nk, 2);
+
+    const double v_head = 16.0;
+    const double v_body = 4.0;
+    atpair_k_cplx_mat_t coulomb_blocks;
+    for (const auto &q : pbc.klist_coul)
+    {
+        if (blacs_h.myid != 0) continue;
+        auto block = std::make_shared<ComplexMatrix>(naux, naux);
+        block->zero_out();
+        (*block)(0, 0) = v_head;
+        (*block)(1, 1) = v_body;
+        coulomb_blocks[0][0][q] = block;
+    }
+
+    KPointBlacsParallelContext kctx(
+        KPointBlacsProcessShape(kpara ? std::min(2, blacs_h.nprocs) : 1,
+                                kpara ? blacs_h.nprocs / std::min(2, blacs_h.nprocs)
+                                      : blacs_h.nprocs,
+                                true),
+        MPI_COMM_WORLD, nk);
+    ArrayDesc desc_wfc(kctx.blacs_h);
+    desc_wfc.init(2, 2, 1, 1, 0, 0);
+    ArrayDesc desc(blacs_h);
+    desc.init(naux, naux, 1, 1, 0, 0);
+    SymmetryContext symmetry;
+    Chi0 response(mf, basis_wfc, basis_abf, pbc, symmetry, grids, kctx, desc_wfc, kpara, false);
+    const double chi_body = -0.15;
+    using ResponseMap =
+        std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+    auto &response_blocks = const_cast<ResponseMap &>(response.get_chi0_q());
+    if (blacs_h.myid == 0)
+    {
+        for (const auto &q : pbc.klist_coul)
+        {
+            auto &chi = response_blocks[frequencies[0]][q][0][0];
+            chi.create(naux, naux);
+            chi.zero_out();
+            chi(1, 1) = chi_body;
+        }
+    }
+
+    diele_func headwing(mf, velocity, pbc.kfrac_list, basis_wfc, basis_abf, frequencies, 2, 2, 1,
+                        naux, pbc, global::mpi_comm_global_h, blacs_h);
+    headwing.configure_strict_2d_coulomb_head(true, TWO_PI);
+    headwing.init(0.0, coulomb_blocks);
+    headwing.cal_head();
+    headwing.init_wing(0.0, coulomb_blocks);
+    headwing.set_0_wing();
+
+    const auto head_values = headwing.get_head_vec();
+    const std::vector<double> epsmac(head_values.begin(), head_values.end());
+    auto wc_coulomb_blocks = coulomb_blocks;
+    const auto actual =
+        compute_Wc_freq_q(response, coulomb_blocks, wc_coulomb_blocks, 0.0, true, 3, epsmac,
+                          &headwing, blacs_h, desc, false, ".", gpu, "scalapack",
+                          gpu ? "ddla" : "scalapack")
+            .complex_q;
+    const auto gamma_wc = collect_matrix(actual.at(frequencies[0]).at(pbc.klist_coul[0]), desc);
+    const double t = -v_body * chi_body;
+    Matz expected(naux, naux, MAJOR::COL);
+    expected(1, 1) = v_body * (1.0 / (1.0 + t) - 1.0);
+    const double err = check_matrix(gamma_wc, expected);
+    if (blacs_h.myid == 0)
+        std::cout << "STRICT_2D_GW_ANISOTROPIC_CONSTANT_BODY_PASS max_error=" << err << std::endl;
+}
 }  // namespace
 
 int main(int argc, char **argv)
@@ -338,6 +449,7 @@ int main(int argc, char **argv)
         rotation(3, 3) = 1.0;
         test_complete_wc(blacs_h, identity, gpu, false, kpara);
         test_complete_wc(blacs_h, rotation, gpu, false, kpara);
+        test_anisotropic_zero_wing_constant_body(blacs_h, gpu, kpara);
         if (gpu)
         {
             test_complete_wc(blacs_h, identity, true, true, kpara);

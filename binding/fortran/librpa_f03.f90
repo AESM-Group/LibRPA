@@ -82,6 +82,14 @@ module librpa_f03
    integer, parameter, public :: LIBRPA_ANACON_RIDGE = 2
    !> @}
 
+   !> @name 3D Gamma-cell quadrature methods
+   !> @brief Normalized Lebedev is the default.
+   !> @{
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_LEBEDEV_NORM = 0
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_LEBEDEV_RAW = 1
+   integer, parameter, public :: LIBRPA_GAMMA_QUAD_VORONOI = 2
+   !> @}
+
    !> @name Parallel routing strategies
    !> @brief Specifies how computation is distributed across MPI processes.
    !> @{
@@ -232,6 +240,7 @@ module librpa_f03
       integer(c_int) :: replace_w_head
       integer(c_int) :: option_dielect_func
       integer(c_int) :: use_2d_dielectric
+      integer(c_int) :: gamma_cell_quad
       integer(c_int) :: rpa_headwing_body_start
       integer(c_int) :: read_sigc_mat_rf
       character(kind=c_char, len=1) :: rpa_headwing_mode(LIBRPA_MAX_STRLEN)
@@ -392,6 +401,8 @@ module librpa_f03
       integer :: option_dielect_func
       !> Experimental: use the 2D dielectric-function branch where supported.
       logical :: use_2d_dielectric
+      !> Experimental: 3D Gamma-cell quadrature method: LIBRPA_GAMMA_QUAD_*; default normalized Lebedev.
+      integer :: gamma_cell_quad
       !> First regular Coulomb-eigenbasis channel used by RPA head/wing correction.
       !> -1 keeps all retained positive channels for Sternheimer finite-part Coulomb input.
       integer :: rpa_headwing_body_start
@@ -1245,6 +1256,7 @@ contains
       call sync_opt(opts%sf_sigc_omega_shift,     opts%opts_c%sf_sigc_omega_shift,     direction)
       call sync_opt(opts%option_dielect_func,     opts%opts_c%option_dielect_func,     direction)
       call sync_opt(opts%use_2d_dielectric,       opts%opts_c%use_2d_dielectric,       direction)
+      call sync_opt(opts%gamma_cell_quad,         opts%opts_c%gamma_cell_quad,         direction)
       call sync_opt(opts%rpa_headwing_body_start, opts%opts_c%rpa_headwing_body_start, direction)
       call sync_opt(opts%read_sigc_mat_rf,        opts%opts_c%read_sigc_mat_rf,        direction)
       call sync_opt(opts%rpa_headwing_mode,       opts%opts_c%rpa_headwing_mode,       direction)
