@@ -138,9 +138,11 @@ Use compatible LibDDLA headers and libraries, and LibRI headers with the
 public DDLA adapter and staged GPU symmetry callbacks. See
 {ref}`third-party maintenance <backend-dependency-compatibility>`
 for dependency compatibility, exact revisions and managed patch status.
-GPU communication defaults to CCL in the managed build (`DDLA_USE_CCL=ON`);
-without CCL, direct device MPI is selected through LibDDLA's runtime
-communication policy.
+LibRPA enables CCL (`DDLA_USE_CCL=ON`) for managed and supplied-source GPU
+builds, where GPU communication defaults to NCCL/RCCL. An external GPU
+LibDDLA built without CCL selects direct device MPI (host-staged MPI is
+not available) and requires an MPI implementation that
+accepts device buffers for the selected GPU backend.
 
 After loading compatible GCC, MPI, CUDA and NCCL installations, configure
 on a compute node. OpenBLAS in this example supplies both host BLAS and

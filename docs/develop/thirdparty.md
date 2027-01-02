@@ -139,9 +139,8 @@ Use `rpa_lib` to link a C or C++ consumer. With `LIBRPA_ENABLE_FORTRAN_BIND=ON`,
 ### LibDDLA
 
 `LIBRPA_USE_DDLA=ON` requires LibDDLA, including CPU-only builds; CUDA/HIP
-enables it automatically. The manifest selects release 0.0.8 plus the
-OpenMP structured-binding portability fix at
-`5722c63c8eb381fa76c446b477079ff76e0610ce`, without local patches.
+enables it automatically. The managed revision is pinned in
+`thirdparty/manifest.cmake`, without local patches.
 
 External packages must supply real and complex double-precision
 `pheevd_krylov`, the native mixed-GEMM APIs, eigensolvers with

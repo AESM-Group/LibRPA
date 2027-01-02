@@ -79,11 +79,15 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/library-$<CONFIG>.txt" CONTENT "$<TA
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def build_provider(self, symbol=True, krylov=True):
+    def build_provider(self, symbol=True, krylov_real=True, krylov_complex=True):
         source = '#include <ddla/ddla.h>\n'
-        if krylov:
-            for scalar in ("double", "std::complex<double>"):
-                source += f"""
+        krylov_scalars = []
+        if krylov_real:
+            krylov_scalars.append("double")
+        if krylov_complex:
+            krylov_scalars.append("std::complex<double>")
+        for scalar in krylov_scalars:
+            source += f"""
 namespace ddla {{
 template<> void pheevd_krylov<{scalar}>(const DdlaHandle_t&, char, int, int, const char*, int,
     {scalar}*, const int*, double*, {scalar}*, const int*, double, int, int&, double, int*, int*) {{}}
@@ -170,9 +174,16 @@ endif()
         self.assert_actionable_failure(self.configure_consumer(library))
 
     def test_missing_krylov_symbols_are_rejected_at_link(self):
-        result = self.configure_consumer(self.build_provider(krylov=False))
-        self.assert_actionable_failure(result)
-        self.assertIn("pheevd_krylov", result.stdout + result.stderr)
+        for case, krylov_real, krylov_complex in (
+            ("missing_both", False, False),
+            ("real_only", True, False),
+            ("complex_only", False, True),
+        ):
+            with self.subTest(case=case):
+                result = self.configure_consumer(
+                    self.build_provider(krylov_real=krylov_real, krylov_complex=krylov_complex))
+                self.assert_actionable_failure(result)
+                self.assertIn("pheevd_krylov", result.stdout + result.stderr)
 
     def test_old_header_is_rejected(self):
         library = self.build_provider()

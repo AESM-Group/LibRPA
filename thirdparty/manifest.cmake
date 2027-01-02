@@ -30,7 +30,7 @@ librpa_thirdparty_declare(cereal
   LICENSE BSD-3-Clause)
 
 librpa_thirdparty_declare(LibDDLA
-  VERSION 0.0.8
+  VERSION 0.0.8-5722c63
   URL "https://github.com/userchba/LibDDLA/archive/5722c63c8eb381fa76c446b477079ff76e0610ce.tar.gz"
   ARCHIVE "LibDDLA-5722c63.tar.gz"
   ARCHIVE_SHA256 8701f3ecfc82f7217278977d1a3c364a3c3a841744156ce1c29e258cb67f2630
