@@ -38,6 +38,8 @@
 #include "librpa_enums.h"
 #include "pbc.h"
 #include "utils_atomic_basis_blacs.h"
+#include "wc_direct_solver.h"
+#include "../utils/dev_options.h"
 
 #include "../math/la_connector.h"
 #ifdef LIBRPA_USE_DDLA
@@ -2312,6 +2314,224 @@ Matz collect_wc_chi0(Chi0 &chi0, double frequency, const Vector3_Order<double> &
 }
 #endif
 
+namespace
+{
+
+template <typename T>
+void scale_wc_local_chunked(T alpha, T *ptr, std::size_t count, const ArrayDesc &desc)
+{
+    for (std::size_t offset = 0; offset < count;)
+    {
+        const auto chunk = std::min(count - offset, as_size(std::numeric_limits<int>::max()));
+        LaConnector::scal(as_int(chunk), alpha, ptr + offset, 1, desc);
+        offset += chunk;
+    }
+}
+
+template <typename T>
+bool is_wc_gpu_desc(const ArrayDesc &desc)
+{
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+    return desc.ddla_handle() != nullptr &&
+           ddla::ddlaGetBackend(desc.ddla_handle()) == ddla::DdlaBackend::GPU;
+#else
+    (void)desc;
+    return false;
+#endif
+}
+
+template <typename T>
+void zero_strict_upper_triangle(T *mat_ptr, const ArrayDesc &desc)
+{
+    const std::size_t raw_count = static_cast<std::size_t>(desc.lld()) * desc.n_loc();
+    if (raw_count == 0 || desc.m_loc() == 0) return;
+    const bool on_gpu = is_wc_gpu_desc<T>(desc);
+    std::vector<T> host_copy;
+    T *work = mat_ptr;
+    if (on_gpu)
+    {
+        host_copy.resize(raw_count);
+        LaConnector::copy_local(host_copy.data(), mat_ptr, raw_count, desc);
+        LaConnector::synchronize(desc);
+        work = host_copy.data();
+    }
+    for (int j = 0; j < desc.n_loc(); ++j)
+    {
+        const int gj = desc.indx_l2g_c(j);
+        for (int i = 0; i < desc.m_loc(); ++i)
+        {
+            if (desc.indx_l2g_r(i) < gj) work[i + desc.lld() * j] = T{};
+        }
+    }
+    if (on_gpu)
+    {
+        LaConnector::copy_local(mat_ptr, host_copy.data(), raw_count, desc);
+        LaConnector::synchronize(desc);
+    }
+}
+
+template <typename T>
+class DirectWcScratch
+{
+public:
+    DirectWcScratch(const ArrayDesc &desc, std::size_t min_count)
+        : count_(std::max<std::size_t>(1, min_count))
+#ifdef LIBRPA_USE_DDLA
+          , handle_(desc.ddla_handle())
+#endif
+    {
+#ifdef LIBRPA_USE_DDLA
+        if (handle_ != nullptr)
+        {
+            ddla_buf_ = std::make_unique<ddla::vector<T>>(handle_, count_);
+            return;
+        }
+#endif
+        (void)desc;
+        host_buf_.assign(count_, T{});
+    }
+
+    T *data()
+    {
+#ifdef LIBRPA_USE_DDLA
+        if (handle_ != nullptr) return ddla_buf_->data();
+#endif
+        return host_buf_.data();
+    }
+
+private:
+    std::size_t count_;
+#ifdef LIBRPA_USE_DDLA
+    ddla::DdlaHandle_t handle_ = nullptr;
+    std::unique_ptr<ddla::vector<T>> ddla_buf_;
+#endif
+    std::vector<T> host_buf_;
+};
+
+template <typename T>
+void compute_standard_wc_direct(
+    const int n_abf,
+    const T *v_ptr,
+    T *chi0_wc_ptr,
+    T *work_lu_ptr,
+    const ArrayDesc &desc,
+    const bool gamma_head_only,
+    const double lambda0,
+    const T *u0_ptr,
+    const ArrayDesc &desc_u0,
+    const T head_target,
+    const std::string &direct_solver,
+    int *ipiv_work)
+{
+    using global::profiler;
+    // lld() is 1 without local rows, but the local part is then empty.
+    const std::size_t mat_raw =
+        desc.m_loc() == 0 ? 0 : static_cast<std::size_t>(desc.lld()) * desc.n_loc();
+
+    // Optional SPD Cholesky path for non-Gamma V: factor V = L L^H, E = I - L^H chi0 L,
+    // solve E X = L^H chi0 L, then Wc = L X L^H. Falls back to LU if V is not strictly SPD.
+    if (direct_solver == "cholesky_v" && !gamma_head_only)
+    {
+        if (mat_raw > 0) LaConnector::copy_local(work_lu_ptr, v_ptr, mat_raw, desc);
+        LaConnector::synchronize(desc);
+        int info = 0;
+        LaConnector::ppotrf('L', n_abf, work_lu_ptr, 1, 1, desc, info);
+        int lo = 0, hi = 0;
+        MPI_Allreduce(&info, &lo, 1, MPI_INT, MPI_MIN, desc.comm());
+        MPI_Allreduce(&info, &hi, 1, MPI_INT, MPI_MAX, desc.comm());
+        if ((lo < 0 ? lo : hi) == 0)
+        {
+            zero_strict_upper_triangle(work_lu_ptr, desc);
+            DirectWcScratch<T> e_buf(desc, mat_raw);
+            T *e_ptr = e_buf.data();
+            LaConnector::pgemm('N', 'N', n_abf, n_abf, n_abf, T(1), chi0_wc_ptr, 1, 1, desc,
+                               work_lu_ptr, 1, 1, desc, T(0), e_ptr, 1, 1, desc);
+            LaConnector::pgemm('C', 'N', n_abf, n_abf, n_abf, T(1), work_lu_ptr, 1, 1, desc,
+                               e_ptr, 1, 1, desc, T(0), chi0_wc_ptr, 1, 1, desc);
+            if (mat_raw > 0) LaConnector::copy_local(e_ptr, chi0_wc_ptr, mat_raw, desc);
+            LaConnector::synchronize(desc);
+            if (mat_raw > 0) scale_wc_local_chunked(T(-1), e_ptr, mat_raw, desc);
+            LaConnector::pdam(1.0, e_ptr, desc);
+
+            LaConnector::ppotrf('L', n_abf, e_ptr, 1, 1, desc, info);
+            MPI_Allreduce(&info, &lo, 1, MPI_INT, MPI_MIN, desc.comm());
+            MPI_Allreduce(&info, &hi, 1, MPI_INT, MPI_MAX, desc.comm());
+            if ((lo < 0 ? lo : hi) != 0)
+                throw LIBRPA_RUNTIME_ERROR("direct cholesky_v factor of I - L^H chi0 L failed: info=" +
+                                           std::to_string(lo < 0 ? lo : hi));
+            LaConnector::ppotrs('L', n_abf, n_abf, e_ptr, 1, 1, desc,
+                                chi0_wc_ptr, 1, 1, desc, info);
+            MPI_Allreduce(&info, &lo, 1, MPI_INT, MPI_MIN, desc.comm());
+            MPI_Allreduce(&info, &hi, 1, MPI_INT, MPI_MAX, desc.comm());
+            if ((lo < 0 ? lo : hi) != 0)
+                throw LIBRPA_RUNTIME_ERROR("direct cholesky_v solve failed: info=" +
+                                           std::to_string(lo < 0 ? lo : hi));
+            LaConnector::pgemm('N', 'N', n_abf, n_abf, n_abf, T(1), work_lu_ptr, 1, 1, desc,
+                               chi0_wc_ptr, 1, 1, desc, T(0), e_ptr, 1, 1, desc);
+            LaConnector::pgemm('N', 'C', n_abf, n_abf, n_abf, T(1), e_ptr, 1, 1, desc,
+                               work_lu_ptr, 1, 1, desc, T(0), chi0_wc_ptr, 1, 1, desc);
+            LaConnector::synchronize(desc);
+            return;
+        }
+        librpa_int::global::lib_printf_root(
+            "cholesky_v ppotrf failed (info=%d); falling back to direct LU (bpiv)\n",
+            lo < 0 ? lo : hi);
+    }
+
+    profiler.start("epsilon_direct_build_M", LIBRPA_VERBOSE_DEBUG);
+    LaConnector::pgemm('N', 'N', n_abf, n_abf, n_abf, T(1), v_ptr, 1, 1, desc,
+                       chi0_wc_ptr, 1, 1, desc, T(0), work_lu_ptr, 1, 1, desc);
+    LaConnector::pgemm('N', 'N', n_abf, n_abf, n_abf, T(1), work_lu_ptr, 1, 1, desc,
+                       v_ptr, 1, 1, desc, T(0), chi0_wc_ptr, 1, 1, desc);
+    if (mat_raw > 0) scale_wc_local_chunked(T(-1), work_lu_ptr, mat_raw, desc);
+    LaConnector::pdam(1.0, work_lu_ptr, desc);
+
+    if (gamma_head_only)
+    {
+        if (u0_ptr == nullptr || !desc_u0.is_initialized())
+            throw LIBRPA_RUNTIME_ERROR("Gamma head-only direct Wc requires valid dominant eigenvector u0");
+        ArrayDesc desc_1x1(desc.ictxt());
+        desc_1x1.init(1, 1, desc.mb(), desc.nb(), desc.irsrc(), desc.icsrc());
+        desc_1x1.set_linear_algorithm(desc.use_ddla_linear() ? "ddla" : "scalapack");
+#ifdef LIBRPA_USE_DDLA
+        desc_1x1.set_ddla_handle(desc.ddla_handle());
+#endif
+        const std::size_t vec_raw = static_cast<std::size_t>(desc_u0.lld()) * desc_u0.n_loc();
+        DirectWcScratch<T> p_vec(desc_u0, vec_raw),
+            s_1x1(desc_1x1, static_cast<std::size_t>(desc_1x1.lld()) * desc_1x1.n_loc());
+        LaConnector::pgemm('N', 'N', n_abf, 1, n_abf, T(1), work_lu_ptr, 1, 1, desc,
+                           u0_ptr, 1, 1, desc_u0, T(0), p_vec.data(), 1, 1, desc_u0);
+        LaConnector::pgemm('C', 'N', 1, 1, n_abf, T(1), u0_ptr, 1, 1, desc_u0,
+                           p_vec.data(), 1, 1, desc_u0, T(0), s_1x1.data(), 1, 1, desc_1x1);
+        T local_m00{};
+        if (desc_1x1.indx_g2l_r(0) >= 0 && desc_1x1.indx_g2l_c(0) >= 0)
+        {
+            LaConnector::copy_local(&local_m00, s_1x1.data(), 1, desc_1x1);
+            LaConnector::synchronize(desc_1x1);
+        }
+        T m00{};
+        if constexpr (is_complex_t<T>::value)
+            MPI_Allreduce(&local_m00, &m00, 1, MPI_DOUBLE_COMPLEX, MPI_SUM, desc.comm());
+        else
+            MPI_Allreduce(&local_m00, &m00, 1, MPI_DOUBLE, MPI_SUM, desc.comm());
+
+        const T delta = head_target - m00;
+        LaConnector::pgemm('N', 'C', n_abf, n_abf, 1, delta, u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, T(1), work_lu_ptr, 1, 1, desc);
+        LaConnector::pgemm('N', 'C', n_abf, n_abf, 1, -delta * T(lambda0), u0_ptr, 1, 1, desc_u0,
+                           u0_ptr, 1, 1, desc_u0, T(1), chi0_wc_ptr, 1, 1, desc);
+    }
+    profiler.stop("epsilon_direct_build_M");
+
+    profiler.start("epsilon_direct_solve_lu", LIBRPA_VERBOSE_DEBUG);
+    const std::string lu_solver = (direct_solver == "cholesky_v") ? "bpiv" : direct_solver;
+    solve_nonhermitian_direct(n_abf, n_abf, work_lu_ptr, desc, chi0_wc_ptr, desc, lu_solver, ipiv_work);
+    LaConnector::synchronize(desc);
+    profiler.stop("epsilon_direct_solve_lu");
+}
+
+}  // namespace
+
 WcFreqQResult compute_Wc_freq_q_impl(
     Chi0 &chi0, const atpair_k_cplx_mat_t &coulmat_eps, const atpair_k_cplx_mat_t &coulmat_wc,
     const double sqrt_coulomb_threshold, const bool replace_w_head, int option_dielect_func,
@@ -2390,8 +2610,11 @@ WcFreqQResult compute_Wc_freq_q_impl(
         int global_separate_coulomb = 0;
         comm_h.allreduce(&local_separate_coulomb, &global_separate_coulomb, 1, MPI_MAX);
         shared_coulomb = global_separate_coulomb == 0;
-        use_real_gamma = gamma_only && !use_full_headwing && !restore_chi0 &&
-            chi0.mf.get_n_spinor() == 1;
+        const bool allow_direct_real_headwing = use_full_headwing &&
+            global::dev_opts.use_direct_wc && shared_coulomb &&
+            sqrt_coulomb_threshold <= 0.0 && option_dielect_func != 53;
+        use_real_gamma = gamma_only && (!use_full_headwing || allow_direct_real_headwing) &&
+            !restore_chi0 && chi0.mf.get_n_spinor() == 1;
     }
 #endif
     global::lib_printf_root(use_real_gamma ? "Calculating Gamma-only Wc with real FP64 matrices\n"
@@ -2576,6 +2799,10 @@ WcFreqQResult compute_Wc_freq_q_impl(
 #endif
         const bool gamma_full_headwing = gamma_point && use_full_headwing;
         const bool gamma_head_only = gamma_point && has_head_data && !use_full_headwing;
+        const bool use_direct_wc_q = global::dev_opts.use_direct_wc && shared_coulomb &&
+            sqrt_coulomb_threshold <= 0.0 &&
+            !(gamma_head_only && option_dielect_func == 5) &&
+            !(gamma_full_headwing && option_dielect_func == 53);
         // The head-only rank-one overwrite can lose positive definiteness.
         // Allocate retry storage once per q, only in the selected memory space.
         std::vector<std::complex<double>> dielectric_backup_host;
@@ -2583,7 +2810,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
 #ifdef LIBRPA_USE_DDLA
         std::unique_ptr<ddla::vector<std::complex<double>>> dielectric_backup_backend;
 #endif
-        if (gamma_head_only && !use_real_gamma)
+        if (gamma_head_only && !use_real_gamma && !use_direct_wc_q)
         {
             const auto count = chi0_block.size();
 #ifdef LIBRPA_USE_DDLA
@@ -2712,9 +2939,210 @@ WcFreqQResult compute_Wc_freq_q_impl(
         }
 
         size_t n_singular = 0;
+        size_t n_nonsingular = as_size(n_abf);
         ArrayDesc desc_gamma_head(blacs_h);
         Matd real_head;
         Matz complex_head;
+        if (gamma_head_only || (use_direct_wc_q && gamma_full_headwing))
+        {
+            desc_gamma_head.init(n_abf, 1, work_desc.mb(), work_desc.nb(), 0, 0);
+            desc_gamma_head.set_linear_algorithm(linear_algorithm);
+#ifdef LIBRPA_USE_DDLA
+            desc_gamma_head.set_ddla_handle(work_desc.ddla_handle());
+#endif
+        }
+        ArrayDesc desc_filtered_coulomb(blacs_h);
+        std::vector<complex<double>> filtered_coulomb;
+#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
+        std::unique_ptr<ddla::vector<cplxdb>> device_head, device_head_h;
+        std::complex<double> *gamma_head_eigen_device = nullptr;
+        std::complex<double> *gamma_head_h_device = nullptr;
+        std::unique_ptr<ddla::vector<double>> real_head_device, real_head_h_device,
+            real_dielectric_backup_device;
+#endif
+        ArrayDesc desc_1x1(blacs_h);
+        std::vector<double> real_dielectric_backup_host;
+        const double *real_head_ptr = nullptr;
+        double *real_head_h_ptr = nullptr;
+        double *real_dielectric_backup = nullptr;
+        ArrayDesc desc_head_direction(blacs_h);
+        matrix_m<std::complex<double>> head_direction;
+        matrix_m<std::complex<double>> strict_2d_regular_coulomb_basis;
+
+        bool reuse_gamma_body = false;
+        double direct_lambda0 = 0.0;
+        double *real_u0_ptr = nullptr;
+        std::complex<double> *complex_u0_ptr = nullptr;
+        std::vector<int> direct_ipiv_host;
+#ifdef LIBRPA_USE_DDLA
+        std::unique_ptr<ddla::vector<int>> direct_ipiv_ddla;
+#endif
+        int *direct_ipiv_ptr = nullptr;
+        if (use_direct_wc_q)
+        {
+            const std::size_t ipiv_count =
+                std::max<std::size_t>(1, as_size(work_desc.m_loc()) + work_desc.mb());
+#ifdef LIBRPA_USE_DDLA
+            if (work_desc.ddla_handle() != nullptr)
+            {
+                direct_ipiv_ddla = std::make_unique<ddla::vector<int>>(
+                    work_desc.ddla_handle(), ipiv_count);
+                direct_ipiv_ptr = direct_ipiv_ddla->data();
+            }
+            else
+#endif
+            {
+                direct_ipiv_host.assign(ipiv_count, 0);
+                direct_ipiv_ptr = direct_ipiv_host.data();
+            }
+        }
+
+        const auto solve_gamma_head = [&](const auto* v, auto* scratch, auto* u) {
+#ifdef LIBRPA_USE_DDLA
+            if (work_desc.use_ddla_linear())
+            {
+                double residual = 0.0;
+                const int cycles = find_largest_eigenpair_krylov(
+                    v, scratch, work_desc, direct_lambda0, u, desc_gamma_head, residual);
+                printf_comm_root(comm_h,
+                    "Direct Wc Gamma head DDLA Krylov LA cycles=%d lambda=%.16e residual=%.3e\n",
+                    cycles, direct_lambda0, residual);
+                return;
+            }
+#else
+            (void)scratch;
+#endif
+            find_largest_eigenpair_lanczos(v, work_desc, n_abf, direct_lambda0, u, desc_gamma_head);
+        };
+
+        // The square-root path drops the Coulomb modes below the threshold, but the direct solve
+        // uses V itself. A successful Cholesky factorization shows that V has no such mode.
+        const auto has_negative_mode = [&](const auto *v, auto *scratch) {
+            const auto count = work_desc.m_loc() == 0 ? 0 : as_size(work_desc.lld()) * work_desc.n_loc();
+            if (count > 0) LaConnector::copy_local(scratch, v, count, work_desc);
+            int info = 0;
+            LaConnector::ppotrf('L', n_abf, scratch, 1, 1, work_desc, info);
+            int failed = info != 0;
+            MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, work_desc.comm());
+            return failed != 0;
+        };
+        const auto report_dropped_modes = [&](const std::size_t count) {
+            global::lib_printf_root(
+                "Direct Wc solver: Coulomb matrix at q=%zu is not positive definite; "
+                "dropped %zu modes below %g\n", global_iq, count, sqrt_coulomb_threshold);
+        };
+
+        global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
+        if (use_direct_wc_q)
+        {
+            if (gamma_point || global_iq == 1)
+            {
+                global::lib_printf_root(
+                    "Direct Wc solver (%s): skipping full Coulomb eigendecomposition at q=%zu (gamma=%d)\n",
+                    global::dev_opts.wc_direct_solver.c_str(), global_iq, gamma_point ? 1 : 0);
+            }
+            if (use_real_gamma)
+            {
+                gather_coulomb(coulmat_eps, "bare Coulomb", 1.0, real_transfer, real_s, false);
+                if (gamma_full_headwing && work_desc.use_ddla_linear())
+                {
+                    reuse_gamma_body = gamma_wc_symmetric(real_s.ptr(), real_work.ptr(), work_desc);
+                    global::lib_printf_root("Direct Gamma Wc wings: %s\n",
+                        reuse_gamma_body ? "reuse solved body" : "separate solves (non-Hermitian Coulomb)");
+                }
+#if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
+                if (use_gpu_replace_scalapack)
+                {
+                    if (real_count > 0) LaConnector::copy_local(real_s_ptr, real_s.ptr(), real_count, work_desc);
+                    LaConnector::synchronize(work_desc);
+                }
+#endif
+                if (has_negative_mode(real_s_ptr, real_work_ptr))
+                {
+                    report_dropped_modes(real_root(real_s, real_s_ptr));
+                    LaConnector::pgemm('N', 'N', n_abf, n_abf, n_abf, 1.0, real_s_ptr, 1, 1, work_desc,
+                                       real_s_ptr, 1, 1, work_desc, 0.0, real_work_ptr, 1, 1, work_desc);
+                    if (real_count > 0) LaConnector::copy_local(real_s_ptr, real_work_ptr, real_count, work_desc);
+                    LaConnector::synchronize(work_desc);
+                }
+                if (gamma_head_only || gamma_full_headwing)
+                {
+                    real_head = init_local_mat<double>(desc_gamma_head, MAJOR::COL);
+                    real_u0_ptr = real_head.ptr();
+#if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
+                    if (use_gpu_replace_scalapack)
+                    {
+                        real_head_device = std::make_unique<ddla::vector<double>>(
+                            work_desc.ddla_handle(), std::max<std::size_t>(1, real_head.size()));
+                        real_u0_ptr = real_head_device->data();
+                    }
+#endif
+                    solve_gamma_head(real_s_ptr, real_work_ptr, real_u0_ptr);
+                    if (gamma_full_headwing)
+                    {
+                        LaConnector::pgemm('N', 'T', n_abf, n_abf, 1, -direct_lambda0,
+                            real_u0_ptr, 1, 1, desc_gamma_head,
+                            real_u0_ptr, 1, 1, desc_gamma_head,
+                            1.0, real_s_ptr, 1, 1, work_desc);
+                        LaConnector::synchronize(work_desc);
+                    }
+                }
+            }
+            else
+            {
+                gather_coulomb(coulmat_eps, "bare Coulomb", C_ONE, temp_block, coul_block, false);
+                if (gamma_full_headwing && work_desc.use_ddla_linear())
+                {
+                    reuse_gamma_body = gamma_wc_hermitian(coul_block.ptr(), coul_eigen_block.ptr(), work_desc);
+                    global::lib_printf_root("Direct Gamma Wc wings: %s\n",
+                        reuse_gamma_body ? "reuse solved body" : "separate solves (non-Hermitian Coulomb)");
+                }
+                const auto upload_coulomb = [&] {
+#if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
+                    if (!use_gpu_replace_scalapack) return;
+                    if (coul_block.size() > 0)
+                        LaConnector::copy_local(coul_block_ptr, coul_block.ptr(), coul_block.size(), work_desc);
+                    LaConnector::synchronize(work_desc);
+#endif
+                };
+                upload_coulomb();
+                if (has_negative_mode(coul_block_ptr, coul_chi0_block_ptr))
+                {
+                    LaConnector::power_hemat_la(
+                        coul_block, work_desc, coul_eigen_block, work_desc, n_singular, eigenvalues.c,
+                        1.0, sqrt_coulomb_threshold, use_gpu_replace_scalapack, eigensolver_method,
+                        coul_block_ptr, chi0_block_ptr, coul_chi0_block_ptr);
+                    report_dropped_modes(n_singular);
+                    upload_coulomb();
+                }
+                if (gamma_head_only || gamma_full_headwing)
+                {
+                    complex_head = init_local_mat<complex<double>>(desc_gamma_head, MAJOR::COL);
+                    complex_u0_ptr = complex_head.ptr();
+#if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
+                    if (use_gpu_replace_scalapack)
+                    {
+                        device_head = std::make_unique<ddla::vector<cplxdb>>(
+                            blacs_h.ddla_handle, std::max<std::size_t>(1, complex_head.size()));
+                        gamma_head_eigen_device = device_head->data();
+                        complex_u0_ptr = gamma_head_eigen_device;
+                    }
+#endif
+                    solve_gamma_head(coul_block_ptr, coul_chi0_block_ptr, complex_u0_ptr);
+                    if (gamma_full_headwing)
+                    {
+                        LaConnector::pgemm('N', 'C', n_abf, n_abf, 1,
+                            std::complex<double>(-direct_lambda0, 0.0),
+                            complex_u0_ptr, 1, 1, desc_gamma_head,
+                            complex_u0_ptr, 1, 1, desc_gamma_head,
+                            C_ONE, coul_block_ptr, 1, 1, work_desc);
+                        LaConnector::synchronize(work_desc);
+                    }
+                }
+            }
+        }
+        else
+        {
         if (gamma_head_only)
         {
             desc_gamma_head.init(n_abf, 1, work_desc.mb(), work_desc.nb(), 0, 0);
@@ -2723,7 +3151,6 @@ WcFreqQResult compute_Wc_freq_q_impl(
             desc_gamma_head.set_ddla_handle(work_desc.ddla_handle());
 #endif
         }
-        global::profiler.start("epsilon_prepare_couleps_sqrt", "Prepare sqrt of bare Coulomb");
         if (use_real_gamma)
         {
             gather_coulomb(coulmat_eps, "bare Coulomb", 1.0, real_transfer, real_s, false);
@@ -2762,11 +3189,10 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 eigensolver_method, coul_block_ptr, chi0_block_ptr, coul_chi0_block_ptr, gamma_point);
         }
         if (debug_output) ofs_myid << get_timestamp() << " Done power hemat couleps\n";
-        const size_t n_nonsingular = n_abf - n_singular;
+        n_nonsingular = n_abf - n_singular;
         if (gamma_full_headwing && !strict_2d_complete_wc_gamma && n_nonsingular == 0)
             throw LIBRPA_RUNTIME_ERROR("Gamma head/wing correction requires retained Coulomb modes");
-        ArrayDesc desc_filtered_coulomb(blacs_h);
-        std::vector<complex<double>> filtered_coulomb;
+
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (use_gpu_replace_scalapack && gamma_full_headwing &&
             !strict_2d_complete_wc_gamma && n_singular > 0)
@@ -2790,18 +3216,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 "sqrt_coulomb_threshold=%g)\n",
                 option_dielect_func, n_nonsingular, n_abf, n_singular, sqrt_coulomb_threshold);
         }
-#if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
-        std::unique_ptr<ddla::vector<cplxdb>> device_head, device_head_h;
-        std::complex<double> *gamma_head_eigen_device = nullptr;
-        std::complex<double> *gamma_head_h_device = nullptr;
-        std::unique_ptr<ddla::vector<double>> real_head_device, real_head_h_device,
-            real_dielectric_backup_device;
-#endif
-        ArrayDesc desc_1x1(blacs_h);
-        std::vector<double> real_dielectric_backup_host;
-        const double *real_head_ptr = nullptr;
-        double *real_head_h_ptr = nullptr;
-        double *real_dielectric_backup = nullptr;
+
         if (gamma_head_only)
         {
             if (n_nonsingular == 0)
@@ -2863,8 +3278,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 desc_1x1.set_ddla_handle(blacs_h.ddla_handle);
 #endif
         }
-        ArrayDesc desc_head_direction(blacs_h);
-        matrix_m<std::complex<double>> head_direction;
+
         if (gamma_full_headwing && !strict_2d_complete_wc_gamma)
         {
             desc_head_direction.init(n_abf, 1, nb_opt, nb_opt, 0, 0);
@@ -2955,7 +3369,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
                     n_abf, 1, coul_eigen_block.ptr(), 1, 1, desc_nabf_nabf_opt.desc,
                     head_direction.ptr(), 1, 1, desc_head_direction.desc, blacs_h.ictxt);
         }
-        matrix_m<std::complex<double>> strict_2d_regular_coulomb_basis;
+
         if (strict_2d_complete_wc_gamma)
         {
             if (df_headwing == nullptr)
@@ -2979,6 +3393,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
             }
         }
         if (!use_real_gamma) sqrtveig_blacs.clear();
+        }
         global::profiler.stop("epsilon_prepare_couleps_sqrt");
         librpa_int::global::lib_printf_root("Time to prepare sqrt root of Coulomb for Epsilon(q) (seconds, Wall/CPU): %f %f\n",
                 global::profiler.get_wall_time_last("epsilon_prepare_couleps_sqrt"),
@@ -3116,10 +3531,56 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 else
                 {
                     LaConnector::copy_local(chi0_block_ptr, chi0_block.ptr(), chi0_block.size(), work_desc);
-                    LaConnector::copy_local(coul_block_ptr, coul_block.ptr(), coul_block.size(), work_desc);
+                    if (!use_direct_wc_q)
+                        LaConnector::copy_local(coul_block_ptr, coul_block.ptr(), coul_block.size(), work_desc);
                 }
             }
 #endif
+            if (use_direct_wc_q)
+            {
+                profiler.start("epsilon_to_wc");
+                if (gamma_full_headwing)
+                {
+                    if (df_headwing == nullptr)
+                        throw LIBRPA_RUNTIME_ERROR("Head/wing dielectric function is not initialized");
+                    if (use_real_gamma)
+                        df_headwing->compute_gamma_headwing_wc_direct_real(
+                            ifreq, direct_lambda0, real_u0_ptr, desc_gamma_head, real_s_ptr,
+                            real_chi_ptr, real_work_ptr, work_desc,
+                            global::dev_opts.wc_direct_solver, direct_ipiv_ptr,
+                            strict_2d_complete_wc_gamma, reuse_gamma_body);
+                    else
+                        df_headwing->compute_gamma_headwing_wc_direct(
+                            ifreq, direct_lambda0, complex_u0_ptr, desc_gamma_head, coul_block_ptr,
+                            chi0_block_ptr, coul_chi0_block_ptr, work_desc,
+                            global::dev_opts.wc_direct_solver, direct_ipiv_ptr,
+                            strict_2d_complete_wc_gamma, reuse_gamma_body);
+                }
+                else
+                {
+                    double head_target = 0.0;
+                    if (gamma_head_only)
+                    {
+                        head_target = epsmac_LF_imagfreq.at(as_size(ifreq));
+                        if (!std::isfinite(head_target))
+                            throw std::invalid_argument("Imaginary-frequency dielectric head must be finite");
+                    }
+                    if (use_real_gamma)
+                        compute_standard_wc_direct<double>(
+                            n_abf, real_s_ptr, real_chi_ptr, real_work_ptr, work_desc,
+                            gamma_head_only, direct_lambda0, real_u0_ptr, desc_gamma_head,
+                            head_target, global::dev_opts.wc_direct_solver, direct_ipiv_ptr);
+                    else
+                        compute_standard_wc_direct<std::complex<double>>(
+                            n_abf, coul_block_ptr, chi0_block_ptr, coul_chi0_block_ptr, work_desc,
+                            gamma_head_only, direct_lambda0, complex_u0_ptr, desc_gamma_head,
+                            std::complex<double>(head_target, 0.0),
+                            global::dev_opts.wc_direct_solver, direct_ipiv_ptr);
+                }
+                profiler.stop("epsilon_to_wc");
+            }
+            else
+            {
             profiler.start("epsilon_compute_eps", "Compute dielectric matrix");
             const auto multiply = [&](auto alpha, const auto *left, const auto *right, auto *out) {
                 const auto zero = decltype(alpha){};
@@ -3502,6 +3963,7 @@ WcFreqQResult compute_Wc_freq_q_impl(
                 global::profiler.stop("epsilon_multiply_coulwc_2");
             }
             profiler.stop("epsilon_to_wc");
+            }
             const auto save_tile = [&](auto &block, const auto *pointer, auto &output) {
 #if defined(LIBRPA_USE_HIP) || defined(LIBRPA_USE_CUDA)
                 if (use_gpu_replace_scalapack)

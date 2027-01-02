@@ -24,6 +24,8 @@ using DdlaHandle_t = Handle*;
         return prefix + "}\n"
     declarations = ["inline constexpr bool requires_cxx17 = std::is_same_v<int, int>;"]
     declarations += ["""
+template<class T> void pheevd_krylov(const DdlaHandle_t&, char, int, int, const char*, int,
+    T*, const int*, double*, T*, const int*, double, int, int&, double, int*, int*);
 template<class T> inline void diag_logdet(const DdlaHandle_t&, int, const T*, int,
                                          std::complex<double>&) {}
 template<class T> inline void pdiag_logdet(const DdlaHandle_t&, int, const T*, const int*,
@@ -77,8 +79,16 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/library-$<CONFIG>.txt" CONTENT "$<TA
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def build_provider(self, symbol=True):
+    def build_provider(self, symbol=True, krylov=True):
         source = '#include <ddla/ddla.h>\n'
+        if krylov:
+            for scalar in ("double", "std::complex<double>"):
+                source += f"""
+namespace ddla {{
+template<> void pheevd_krylov<{scalar}>(const DdlaHandle_t&, char, int, int, const char*, int,
+    {scalar}*, const int*, double*, {scalar}*, const int*, double, int, int&, double, int*, int*) {{}}
+}}
+"""
         if symbol:
             z = "std::complex<double>"
             for a, b in (("double", z), (z, "double")):
@@ -93,7 +103,9 @@ template<> void gemm<double>(const DdlaHandle_t&, char, char, int, int, int,
         (self.provider / "fixture.cpp").write_text(source)
         build = self.root / "provider-build"
         self.run_command(["cmake", "-S", str(self.provider), "-B", str(build)])
-        self.run_command(["cmake", "--build", str(build), "--config", "Debug"])
+        # Replacing the provider within one timestamp tick must change its symbols
+        # even on build tools that compare only whole-second mtimes.
+        self.run_command(["cmake", "--build", str(build), "--clean-first", "--config", "Debug"])
         for path in build.glob("library-*.txt"):
             library = Path(path.read_text())
             if library.is_file():
@@ -156,6 +168,11 @@ endif()
         self.header.write_text(header.replace(
             native, "const std::complex<R>&, std::complex<R>*, int, void*, std::size_t);"))
         self.assert_actionable_failure(self.configure_consumer(library))
+
+    def test_missing_krylov_symbols_are_rejected_at_link(self):
+        result = self.configure_consumer(self.build_provider(krylov=False))
+        self.assert_actionable_failure(result)
+        self.assertIn("pheevd_krylov", result.stdout + result.stderr)
 
     def test_old_header_is_rejected(self):
         library = self.build_provider()

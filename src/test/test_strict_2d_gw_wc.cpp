@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../core/epsilon.h"
+#include "../utils/dev_options.h"
 #include "../io/global_io.h"
 #include "../math/utils_matrix_m_mpi.h"
 #include "../utils/constants.h"
@@ -19,6 +20,20 @@ using namespace librpa_int;
 
 namespace
 {
+struct DevOptsGuard
+{
+    bool prev_use;
+    std::string prev_solver;
+    DevOptsGuard()
+        : prev_use(global::dev_opts.use_direct_wc),
+          prev_solver(global::dev_opts.wc_direct_solver) {}
+    ~DevOptsGuard()
+    {
+        global::dev_opts.use_direct_wc = prev_use;
+        global::dev_opts.wc_direct_solver = prev_solver;
+    }
+};
+
 Matz inverse(const Matz &input)
 {
     auto matrix = input.copy();
@@ -89,10 +104,11 @@ double check_matrix(const Matz &actual, const Matz &expected)
 }
 
 void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
-                       bool gpu = false, bool filtered = false, bool kpara = false)
+                       bool gpu = false, bool filtered = false, bool kpara = false,
+                       bool negative_mode = false)
 {
     const int naux = rotation.nr();
-    const int retained = filtered ? naux - 1 : naux;
+    const int retained = filtered || negative_mode ? naux - 1 : naux;
     const int nbody = retained - 1;
     const double threshold = filtered ? 0.5 : 0.;
     PeriodicBoundaryData pbc;
@@ -127,10 +143,15 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
     for (int i = 0; i != naux; ++i) root(i, i) = 4.0 * std::pow(0.5, i);
     const auto scaled_eigenvectors = rotation * root;
     const auto full_root = scaled_eigenvectors * rotation.get_transpose(true);
-    const auto coulomb = full_root * full_root;
+    auto coulomb = full_root * full_root;
+    if (negative_mode)
+        for (int i = 0; i < naux; ++i)
+            for (int j = 0; j < naux; ++j)
+                coulomb(i, j) -= (0.25 + 1.0) *
+                    rotation(i, naux - 1) * std::conj(rotation(j, naux - 1));
     auto retained_root = root.copy();
-    if (filtered) retained_root(naux - 1, naux - 1) = 0.;
-    const auto sqrt_coulomb = filtered ? rotation * retained_root * rotation.get_transpose(true) : full_root;
+    if (retained < naux) retained_root(naux - 1, naux - 1) = 0.;
+    const auto sqrt_coulomb = retained < naux ? rotation * retained_root * rotation.get_transpose(true) : full_root;
     atpair_k_cplx_mat_t coulomb_blocks;
     // LibRI collects unique owner blocks; replicated inputs would be summed.
     for (const auto &q : pbc.klist_coul)
@@ -229,7 +250,7 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
                                                              qx, qy, weights, qmax, gamma_area);
                 wc = strict_2d_transform_pw_wc_to_auxiliary_basis(
                     wc, reference.get_strict_2d_pw_to_auxiliary_scale());
-                if (filtered)
+                if (retained < naux)
                 {
                     Matz embedded(naux, naux, MAJOR::COL);
                     for (int i = 0; i < retained; ++i)
@@ -256,23 +277,45 @@ void test_complete_wc(const BlacsCtxtHandler &blacs_h, const Matz &rotation,
                   << " retained=" << retained << " cutoff=" << threshold
                   << " nq=" << pbc.klist_coul.size()
                   << " cpu_body=physical_radial_oracle" << std::endl;
-    // The independent response/oracle above is unchanged. Select W's SCF
-    // state explicitly here to test the k-group context boundary in isolation.
-    Chi0 screened(mf, basis_wfc, basis_abf, pbc, symmetry, grids, kctx, desc_wfc, kpara, false);
-    auto response_data = response.take_chi0_q();
-    screened.swap_chi0_q(response_data);
-    const auto actual =
-        compute_Wc_freq_q(screened, coulomb_blocks, wc_coulomb_blocks, threshold, true, 3, epsmac,
-                                &headwing, blacs_h, desc, false, ".",
-                                gpu, "scalapack", gpu ? "ddla" : "scalapack").complex_q;
-    assert(actual.size() == frequencies.size());
-    double maximum_error = 0.;
-    for (const auto &frequency : expected)
+    // Preserve response blocks so legacy & direct shared-Coulomb solvers each receive a fresh Chi0.
+    const auto saved_response_data = response.take_chi0_q();
+    const auto run_and_check = [&](bool shared_coul, bool direct_wc, const std::string &solver,
+                                   const std::string &lin_alg) {
+        DevOptsGuard guard;
+        global::dev_opts.use_direct_wc = direct_wc;
+        global::dev_opts.wc_direct_solver = solver;
+        auto cloned = saved_response_data;
+        Chi0 screened(mf, basis_wfc, basis_abf, pbc, symmetry, grids, kctx, desc_wfc, kpara, false);
+        screened.swap_chi0_q(cloned);
+        diele_func headwing_copy = headwing;
+        const auto actual =
+            compute_Wc_freq_q(screened, coulomb_blocks,
+                              shared_coul ? coulomb_blocks : wc_coulomb_blocks,
+                              threshold, true, 3, epsmac, &headwing_copy, blacs_h, desc, false, ".",
+                              gpu, "scalapack", lin_alg).complex_q;
+        assert(actual.size() == frequencies.size());
+        double err = 0.;
+        for (const auto &frequency : expected)
+        {
+            assert(actual.at(frequency.first).size() == pbc.klist_coul.size());
+            for (const auto &q : frequency.second)
+                err = std::max(err,
+                    check_matrix(collect_matrix(actual.at(frequency.first).at(q.first), desc), q.second));
+        }
+        return err;
+    };
+
+    double maximum_error = run_and_check(false, false, "bpiv", gpu ? "ddla" : "scalapack");
+    if (!filtered)
     {
-        assert(actual.at(frequency.first).size() == pbc.klist_coul.size());
-        for (const auto &q : frequency.second)
-            maximum_error = std::max(maximum_error,
-                check_matrix(collect_matrix(actual.at(frequency.first).at(q.first), desc), q.second));
+        maximum_error = std::max(maximum_error,
+            run_and_check(true, false, "bpiv", gpu ? "ddla" : "scalapack"));
+        maximum_error = std::max(maximum_error,
+            run_and_check(true, true, "lu", gpu ? "ddla" : "scalapack"));
+#ifdef LIBRPA_USE_DDLA
+        maximum_error = std::max(maximum_error, run_and_check(true, true, "bpiv", "ddla"));
+        maximum_error = std::max(maximum_error, run_and_check(true, true, "nopiv", "ddla"));
+#endif
     }
     if (blacs_h.myid == 0)
         std::cout << "STRICT_2D_GW_CALLER_PASS backend=" << (gpu ? "gpu" : "cpu")
@@ -317,6 +360,9 @@ int main(int argc, char **argv)
         BlacsCtxtHandler blacs_h(MPI_COMM_WORLD);
         blacs_h.init();
         blacs_h.set_square_grid();
+#ifdef LIBRPA_USE_DDLA
+        blacs_h.init_ddla_handle(ddla::DdlaBackend::CPU);
+#endif
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (gpu)
         {
@@ -338,13 +384,18 @@ int main(int argc, char **argv)
         rotation(3, 3) = 1.0;
         test_complete_wc(blacs_h, identity, gpu, false, kpara);
         test_complete_wc(blacs_h, rotation, gpu, false, kpara);
+        test_complete_wc(blacs_h, rotation, gpu, false, kpara, true);
+        // Two channels on three ranks leave one rank without local rows.
+        Matz pair(2, 2, MAJOR::COL);
+        pair(0, 0) = pair(1, 1) = 1.0;
+        test_complete_wc(blacs_h, pair, gpu, false, kpara);
         if (gpu)
         {
             test_complete_wc(blacs_h, identity, true, true, kpara);
             test_complete_wc(blacs_h, rotation, true, true, kpara);
         }
         if (gpu && blacs_h.myid == 0)
-            std::cout << "STRICT_2D_GW_GPU_FULL_CALLER_PASS cases=4" << std::endl;
+            std::cout << "STRICT_2D_GW_GPU_FULL_CALLER_PASS cases=6" << std::endl;
     }
     global::finalize_global_io();
     global::finalize_global_mpi();

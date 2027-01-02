@@ -491,6 +491,23 @@ public:
     void rewrite_strict_2d_wc(matrix_m<std::complex<double>> &chi0_block, const int ifreq,
                               ArrayDesc &desc_nabf_nabf_opt,
                               const matrix_m<std::complex<double>> &regular_coulomb_basis, const BlacsCtxtHandler *execution_grid = nullptr);
+    /// Direct Gamma head/wing Wc solver in the full N x N ABF space without full Coulomb diagonalization.
+    /// Expects u0_ptr (dominant Coulomb eigenvector) and v_perp_ptr = V - lambda0 * u0 * u0^H.
+    /// Reads chi0 from chi0_wc_ptr and writes Wc back into chi0_wc_ptr.
+    void compute_gamma_headwing_wc_direct(
+        int ifreq, double lambda0,
+        const std::complex<double> *u0_ptr, const ArrayDesc &desc_u0,
+        const std::complex<double> *v_perp_ptr,
+        std::complex<double> *chi0_wc_ptr, std::complex<double> *m_lu_ptr,
+        const ArrayDesc &desc, const std::string &direct_solver,
+        int *ipiv_work, bool strict_2d_mode, bool reuse_body = false);
+    void compute_gamma_headwing_wc_direct_real(
+        int ifreq, double lambda0,
+        const double *u0_ptr, const ArrayDesc &desc_u0,
+        const double *v_perp_ptr,
+        double *chi0_wc_ptr, double *m_lu_ptr,
+        const ArrayDesc &desc, const std::string &direct_solver,
+        int *ipiv_work, bool strict_2d_mode, bool reuse_body = false);
     std::complex<double> compute_rpa_trace_log_average(
         matrix_m<std::complex<double>> &response_block, const int ifreq, ArrayDesc &desc_response,
         const RpaHeadwingSettings &settings);

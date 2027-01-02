@@ -576,6 +576,16 @@ public:
     {
         pzgeadd_(&transa, &m, &n, &alpha, a, &ia, &ja, desca, &beta, c, &ic, &jc, descc);
     }
+
+    static inline void pgeadd_f(const char &transa, const int &m, const int &n,
+                                const double &alpha, const double *a,
+                                const int &ia, const int &ja, const int *desca,
+                                const double &beta, double *c,
+                                const int &ic, const int &jc, const int *descc)
+    {
+        double alpha_ = alpha, beta_ = beta;
+        pdgeadd_(&transa, &m, &n, &alpha_, const_cast<double *>(a), &ia, &ja, desca, &beta_, c, &ic, &jc, descc);
+    }
 };
 
 }

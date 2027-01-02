@@ -40,7 +40,7 @@ function(librpa_check_ddla_capabilities ddla_target)
   if(NOT _librpa_ddla_capable)
     message(FATAL_ERROR
       "The external LibDDLA target '${ddla_target}' lacks the required declarations or linkable APIs: "
-      "diag_logdet/pdiag_logdet, native mixed GEMM, "
+      "pheevd_krylov (FP64 real and complex), diag_logdet/pdiag_logdet, native mixed GEMM, "
       "and mixed gemmVbatched/gemmVbatched2s. A version number alone does not establish compatibility. "
       "Rebuild/install the LibDDLA revision required by this LibRPA source, select that prefix "
       "with LIBDDLA_PATH, or remove LIBDDLA_PATH and supplied DDLA targets to use the managed dependency. "

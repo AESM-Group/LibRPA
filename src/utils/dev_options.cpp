@@ -11,6 +11,8 @@ DevOptions::DevOptions() :
     use_gpu_q_batch(false),
     use_real_dense_gw_wc(false),
     use_mixed_type_ddla(false),
+    use_direct_wc(false),
+    wc_direct_solver("bpiv"),
     tetra_full_gw(false),
     tetra_source_g(false),
     tetra_q2r_diag(false),

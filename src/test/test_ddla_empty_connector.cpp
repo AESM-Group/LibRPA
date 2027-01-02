@@ -129,11 +129,17 @@ static void check_grid(MPI_Comm comm, bool gpu)
     require(small_info == 0, "empty-owner standard LU", comm);
     ddla::vector<int> block_pivots(handle, desc.m_loc());
     upload(a, av);
+    upload(b, bv);
     LaConnector::pgetrf_bpiv(1, 1, a.data(), 1, 1, desc, block_pivots.data(), small_info);
     require(small_info == 0, "empty-owner block LU", comm);
+    LaConnector::pgetrs_bpiv('N', 1, 1, a.data(), 1, 1, desc, block_pivots.data(), b.data(), 1, 1, desc, small_info);
+    require(small_info == 0, "empty-owner block LU solve", comm);
     upload(a, av);
+    upload(b, bv);
     LaConnector::pgetrf_nopiv(1, 1, a.data(), 1, 1, desc, small_info);
     require(small_info == 0, "empty-owner no-pivot LU", comm);
+    LaConnector::pgetrs_nopiv('N', 1, 1, a.data(), 1, 1, desc, b.data(), 1, 1, desc, small_info);
+    require(small_info == 0, "empty-owner no-pivot LU solve", comm);
     // Standard pivots use backend storage and retain global-row values.
     ArrayDesc lu_desc(grid);
     lu_desc.init(3, 3, 1, 1, 0, 0);

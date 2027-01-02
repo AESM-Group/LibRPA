@@ -773,13 +773,13 @@ and `CUDART_LIBRARY` overrides are forwarded when provided.
 Other parent cache entries are not automatically forwarded. `ROCM_PATH` also accepts an environment fallback. LibRPA enables GPU collectives only for CUDA/HIP and disables LibDDLA's tests.
 
 `DDLA_USE_CCL` configures the LibDDLA child build and is not a consumer
-compile definition. Host-staged MPI is always available in GPU-enabled
-LibDDLA and selected through its runtime communication policy. The managed
+compile definition. With `DDLA_USE_CCL=ON`, GPU handles default to CCL
+(NCCL/RCCL); without CCL, GPU handles use direct device MPI. The managed
 LibRI adapter uses `DDLA_HAS_GPU` from LibDDLA's generated public header;
 LibRPA does not supply private DDLA vendor or transport definitions.
-LibRPA's HIP BLACS handles select host-staged MPI through
-`ddlaSetCommunication` before grid initialization, preserving the earlier
-HIP communication policy. CUDA handles retain LibDDLA's default policy.
+LibRPA's HIP BLACS handles explicitly select `ddla::DdlaCommunication::CCL`
+before grid initialization when `DDLA_HAS_CCL` is enabled. CUDA handles
+retain LibDDLA's default policy.
 
 Without a target, installation or source path, LibRPA prepares managed LibDDLA sources.
 

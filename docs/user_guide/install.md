@@ -138,8 +138,9 @@ Use compatible LibDDLA headers and libraries, and LibRI headers with the
 public DDLA adapter and staged GPU symmetry callbacks. See
 {ref}`third-party maintenance <backend-dependency-compatibility>`
 for dependency compatibility, exact revisions and managed patch status.
-GPU communication defaults to CCL in the managed build; host-staged MPI is
-available through LibDDLA's runtime communication policy, without a build option.
+GPU communication defaults to CCL in the managed build (`DDLA_USE_CCL=ON`);
+without CCL, direct device MPI is selected through LibDDLA's runtime
+communication policy.
 
 After loading compatible GCC, MPI, CUDA and NCCL installations, configure
 on a compute node. OpenBLAS in this example supplies both host BLAS and

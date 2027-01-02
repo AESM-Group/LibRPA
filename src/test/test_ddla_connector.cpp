@@ -33,8 +33,8 @@ int main(int argc, char** argv)
         desc.set_ddla_handle(grid.ddla_handle);
         assert(desc.ddla_handle() == gpu_handle);
         const auto handle = grid.ddla_handle;
-#ifdef LIBRPA_USE_HIP
-        assert(ddla::ddlaGetCommunication(handle) == ddla::DdlaCommunication::HostStagedMPI);
+#if defined(LIBRPA_USE_HIP) && defined(DDLA_HAS_CCL) && DDLA_HAS_CCL
+        assert(ddla::ddlaGetCommunication(handle) == ddla::DdlaCommunication::CCL);
 #endif
         const int count = desc.lld() * desc.n_loc();
         std::vector<T> original(count), identity(count), diagonal(count), result(count);
@@ -87,8 +87,19 @@ int main(int argc, char** argv)
         check(identity, 2.0);
         ddla::vector<int> pivots(handle, std::max(1, desc.m_loc()));
         upload(a, diagonal);
+        upload(c, identity);
         LaConnector::pgetrf_bpiv(7, 7, a.data(), 1, 1, desc, pivots.data(), info);
         assert(info == 0);
+        LaConnector::pgetrs_bpiv('N', 7, 7, a.data(), 1, 1, desc, pivots.data(), c.data(), 1, 1, desc, info);
+        assert(info == 0);
+        check(identity, 0.5);
+        upload(a, diagonal);
+        upload(c, identity);
+        LaConnector::pgetrf_nopiv(7, 7, a.data(), 1, 1, desc, info);
+        assert(info == 0);
+        LaConnector::pgetrs_nopiv('N', 7, 7, a.data(), 1, 1, desc, c.data(), 1, 1, desc, info);
+        assert(info == 0);
+        check(identity, 0.5);
         bool rejected = false;
         try
         {

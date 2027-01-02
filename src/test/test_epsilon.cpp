@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../core/epsilon.h"
+#include "../utils/dev_options.h"
 #include "../core/qpoint_view.h"
 #include "../io/global_io.h"
 #include "../math/lebedev_laikov.h"
@@ -2046,6 +2047,403 @@ void verify_gamma_wc_retained_identity(const BlacsCtxtHandler &blacs_h, const bo
     }
 }
 
+void test_direct_wc_parity(const BlacsCtxtHandler &blacs_h, bool gpu)
+{
+#ifdef LIBRPA_USE_LIBRI
+    struct DevOptsGuard
+    {
+        bool prev_use;
+        std::string prev_solver;
+        DevOptsGuard()
+            : prev_use(global::dev_opts.use_direct_wc),
+              prev_solver(global::dev_opts.wc_direct_solver) {}
+        ~DevOptsGuard()
+        {
+            global::dev_opts.use_direct_wc = prev_use;
+            global::dev_opts.wc_direct_solver = prev_solver;
+        }
+    };
+
+    const int n = 4;
+    Matz eigenvectors(n, n, MAJOR::COL);
+    const double c1 = 0.6, s1 = 0.8, c2 = 0.8, s2 = -0.6;
+    Matz u1(n, n, MAJOR::COL), u2(n, n, MAJOR::COL);
+    for (int i = 0; i < n; ++i) u1(i, i) = u2(i, i) = 1.0;
+    u1(0, 0) = c1; u1(0, 1) = -s1; u1(1, 0) = s1; u1(1, 1) = c1;
+    u1(2, 2) = c2; u1(2, 3) = -s2; u1(3, 2) = s2; u1(3, 3) = c2;
+    u2(1, 1) = c1; u2(1, 2) = -s1; u2(2, 1) = s1; u2(2, 2) = c1;
+    u2(0, 0) = c2; u2(0, 3) = -s2; u2(3, 0) = s2; u2(3, 3) = c2;
+    eigenvectors = u1 * u2;
+    const auto adjoint = transpose(eigenvectors, true);
+
+    using ResponseMap =
+        std::map<double, std::map<Vector3_Order<double>, atom_mapping<ComplexMatrix>::pair_t_old>>;
+
+    auto make_coulomb = [&](const std::array<double, 4> &evals) {
+        Matz diag(n, n, MAJOR::COL);
+        for (int i = 0; i < n; ++i) diag(i, i) = evals[i];
+        return eigenvectors * diag * adjoint;
+    };
+
+    auto check_against_reference = [&](const WcFreqQResult &ref, const WcFreqQResult &got,
+                                       const ArrayDesc &desc_aux, bool is_real, double tol, const char *label) {
+        double local_err = 0.0;
+        assert(got.real_q.empty() == ref.real_q.empty());
+        assert(got.complex_q.empty() == ref.complex_q.empty());
+        if (is_real)
+        {
+            for (const auto &[freq, qmap] : ref.real_q)
+                for (const auto &[q, rmat] : qmap)
+                {
+                    const auto &gmat = got.real_q.at(freq).at(q);
+                    for (int i = 0; i < desc_aux.m_loc(); ++i)
+                        for (int j = 0; j < desc_aux.n_loc(); ++j)
+                        {
+                            const double d = std::abs(gmat(i, j) - rmat(i, j));
+                            local_err = std::isfinite(d) ? std::max(local_err, d) : std::numeric_limits<double>::infinity();
+                        }
+                }
+        }
+        else
+        {
+            for (const auto &[freq, qmap] : ref.complex_q)
+                for (const auto &[q, rmat] : qmap)
+                {
+                    const auto &gmat = got.complex_q.at(freq).at(q);
+                    for (int i = 0; i < desc_aux.m_loc(); ++i)
+                        for (int j = 0; j < desc_aux.n_loc(); ++j)
+                        {
+                            const double d = std::abs(gmat(i, j) - rmat(i, j));
+                            local_err = std::isfinite(d) ? std::max(local_err, d) : std::numeric_limits<double>::infinity();
+                        }
+                }
+        }
+        double max_err = 0.0;
+        MPI_Allreduce(&local_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        if (blacs_h.myid == 0)
+            std::cout << "Direct Wc parity [" << label << " gpu=" << gpu << "]: max_err=" << max_err << std::endl;
+        if (!(max_err < tol))
+            throw std::runtime_error(std::string("Direct Wc parity mismatch in ") + label +
+                                     ": max_err=" + std::to_string(max_err));
+    };
+
+    const std::string base_alg = gpu ? "ddla" : "scalapack";
+    std::vector<std::pair<std::string, std::string>> lu_variants = {{"lu", base_alg}};
+#ifdef LIBRPA_USE_DDLA
+    lu_variants.push_back({"bpiv", "ddla"});
+    lu_variants.push_back({"nopiv", "ddla"});
+#endif
+
+    // Case 1 & 2: Single-Gamma real FP64 with exact zero eigenvalue {5.0, 1.8, 0.7, 0.0}
+    // (both without head and with negative head + zero chi0 frequency).
+    // The negative last eigenvalue checks that the direct solve drops this mode like sqrt(V).
+    for (const double last_mode : {0.0, -0.4})
+    for (const bool with_head : {false, true})
+    {
+        PeriodicBoundaryData pbc;
+        pbc.set_latvec({4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 12.0});
+        pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+        AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
+        MeanField mf(1, 1, 2, 2);
+        mf.get_eigenvals()[0](0, 0) = -1.0;
+        mf.get_eigenvals()[0](0, 1) = 1.0;
+        TFGrids grids(3);
+        grids.generate_evenspaced_tf(0.1, 0.1, 0.25, 0.1);
+        KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 1);
+        ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+        desc_wfc.init(2, 2, 1, 1, 0, 0);
+        desc_aux.init(n, n, 2, 2, 0, 0);
+        const SymmetryContext symmetry;
+        const auto bare = make_coulomb({5.0, 1.8, 0.7, last_mode});
+        Matz chi_ch(n, n, MAJOR::COL);
+        chi_ch(0, 0) = -0.22; chi_ch(1, 1) = -0.15; chi_ch(2, 2) = -0.09; chi_ch(3, 3) = -0.06;
+        chi_ch(0, 3) = chi_ch(3, 0) = 0.03;
+        chi_ch(1, 2) = chi_ch(2, 1) = -0.02;
+        const auto chi_abf = eigenvectors * chi_ch * adjoint;
+
+        atpair_k_cplx_mat_t bare_blocks;
+        ResponseMap template_chi0;
+        const auto q = pbc.klist.front();
+        if (blacs_h.myid == 0)
+        {
+            bare_blocks[0][0][q] = std::make_shared<ComplexMatrix>(n, n);
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) (*bare_blocks[0][0][q])(i, j) = bare(i, j);
+            const auto freqs = grids.get_freq_nodes();
+            for (std::size_t iw = 0; iw < freqs.size(); ++iw)
+            {
+                auto &m = template_chi0[freqs[iw]][q][0][0];
+                m.create(n, n);
+                const double s = iw == 2 ? 0.0 : 1.0 / (iw + 1);
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j) m(i, j) = s * chi_abf(i, j);
+            }
+        }
+        const std::vector<double> head_vals = with_head ? std::vector<double>{1.25, -0.5, 1.1} : std::vector<double>{};
+        auto run_real = [&](bool direct_wc, const std::string &solver, const std::string &alg) {
+            DevOptsGuard guard;
+            global::dev_opts.use_direct_wc = direct_wc;
+            global::dev_opts.wc_direct_solver = solver;
+            Chi0 chi0(mf, wfc_basis, aux_basis, pbc, symmetry, grids, kctx, desc_wfc, false, false);
+            auto copy = template_chi0;
+            chi0.swap_chi0_q(copy);
+            return compute_Wc_freq_q(chi0, bare_blocks, bare_blocks, 0.0, with_head, 0, head_vals,
+                                     nullptr, blacs_h, desc_aux, false, ".", gpu, "scalapack", alg);
+        };
+        const auto ref = run_real(false, "bpiv", base_alg);
+        for (const auto &[solver, alg] : lu_variants)
+        {
+            const auto got = run_real(true, solver, alg);
+            check_against_reference(ref, got, desc_aux, true, 1e-11,
+                (std::string(with_head ? "real_head_" : "real_nohead_") + solver).c_str());
+        }
+    }
+
+    // Case 3 & 4: Multi-k Complex (Gamma + q=(PI/4,0,0), 3D option=3 full head/wing vs option=0 head-only)
+    // with non-zero head & wing AND exact zero Coulomb mode + Cholesky_v check on SPD V.
+    for (const bool test_3d_headwing : {true, false})
+    {
+        for (const bool cholesky_spd : {false, true})
+        {
+            if (test_3d_headwing && cholesky_spd) continue;
+            PeriodicBoundaryData pbc;
+            pbc.set_latvec({4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0});
+            pbc.set_kgrids_kvec(2, 1, 1, {0.0, 0.0, 0.0, PI / 4.0, 0.0, 0.0});
+            pbc.set_kq_mapping({0, 1});
+            AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
+            MeanField mf(1, 2, 2, 2);
+            for (int k = 0; k < 2; ++k)
+            {
+                mf.get_eigenvals()[0](k, 0) = -0.5;
+                mf.get_eigenvals()[0](k, 1) = 0.5;
+                mf.get_weight()[0](k, 0) = 1.0;
+                mf.get_weight()[0](k, 1) = 0.0;
+                auto &wfc = mf.get_eigenvectors()[0][0][k];
+                wfc.create(2, 2);
+                wfc.zero_out();
+                wfc(0, 0) = wfc(1, 1) = 1.0;
+            }
+            TFGrids grids(2);
+            grids.generate_evenspaced_tf(0.2, 0.2, 0.4, 0.2);
+            const auto freqs = grids.get_freq_nodes();
+            velocity_matrix_t velocity;
+            initialize_velocity_matrix(velocity, 1, 2, 2);
+            for (int k = 0; k < 2; ++k)
+                for (int a = 0; a < 3; ++a)
+                    velocity[0][k][a](0, 1) = velocity[0][k][a](1, 0) = 0.18 + 0.07 * a;
+
+            const auto bare = make_coulomb(cholesky_spd ? std::array<double, 4>{5.0, 1.8, 0.7, 0.4}
+                                                        : std::array<double, 4>{5.0, 1.8, 0.7, test_3d_headwing ? -0.4 : 0.0});
+            atpair_k_cplx_mat_t bare_blocks;
+            ResponseMap template_chi0;
+            for (std::size_t iq = 0; iq < pbc.klist_coul.size(); ++iq)
+            {
+                const auto &q = pbc.klist_coul[iq];
+                if (blacs_h.myid != 0) continue;
+                bare_blocks[0][0][q] = std::make_shared<ComplexMatrix>(n, n);
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j) (*bare_blocks[0][0][q])(i, j) = bare(i, j);
+                const double phase = iq == 0 ? 0.0 : 0.02;
+                Matz chi_ch(n, n, MAJOR::COL);
+                chi_ch(0, 0) = -0.20; chi_ch(1, 1) = -0.14; chi_ch(2, 2) = -0.09; chi_ch(3, 3) = -0.05;
+                chi_ch(0, 2) = {0.02, phase}; chi_ch(2, 0) = {0.02, -phase};
+                chi_ch(1, 3) = {-0.015, -0.5 * phase}; chi_ch(3, 1) = {-0.015, 0.5 * phase};
+                const auto chi_abf = eigenvectors * chi_ch * adjoint;
+                for (std::size_t iw = 0; iw < freqs.size(); ++iw)
+                {
+                    auto &m = template_chi0[freqs[iw]][q][0][0];
+                    m.create(n, n);
+                    const double s = 1.0 / (iw + 1);
+                    for (int i = 0; i < n; ++i)
+                        for (int j = 0; j < n; ++j) m(i, j) = s * chi_abf(i, j);
+                }
+            }
+            Cs_LRI coefficients;
+            coefficients.use_libri = true;
+            if (blacs_h.myid == 0)
+            {
+                RI::Tensor<double> tensor({static_cast<std::size_t>(n), 2UL, 2UL});
+                const double transition[4] = {0.22, -0.13, 0.19, 0.11};
+                for (int mu = 0; mu < n; ++mu)
+                    for (int lam = 0; lam < n; ++lam)
+                    {
+                        const double val = eigenvectors(mu, lam).real() * transition[lam];
+                        tensor(mu, 0, 1) += val;
+                        tensor(mu, 1, 0) += val;
+                    }
+                coefficients.data_libri[0][{0, {0, 0, 0}}] = tensor;
+            }
+            ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+            desc_wfc.init(2, 2, 1, 1, 0, 0);
+            desc_aux.init(n, n, 1, 1, 0, 0);
+            KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 2);
+            const SymmetryContext symmetry;
+            diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis, freqs,
+                                2, 2, 1, n, pbc, global::mpi_comm_global_h, blacs_h);
+            headwing.use_2d_dielectric = false;
+            headwing.init(0.0, bare_blocks);
+            headwing.cal_head();
+            headwing.cal_wing(coefficients, 0.0, bare_blocks);
+            const auto &hv = headwing.get_head_vec();
+            const std::vector<double> epsmac = test_3d_headwing
+                ? std::vector<double>(hv.begin(), hv.end())
+                : std::vector<double>{1.25, -0.5};
+            const int opt = test_3d_headwing ? 3 : 0;
+            const bool rep_w_head = true;
+
+            auto run_complex = [&](bool direct_wc, const std::string &solver, const std::string &alg) {
+                DevOptsGuard guard;
+                global::dev_opts.use_direct_wc = direct_wc;
+                global::dev_opts.wc_direct_solver = solver;
+                Chi0 chi0(mf, wfc_basis, aux_basis, pbc, symmetry, grids, kctx, desc_wfc, false, false);
+                auto copy = template_chi0;
+                chi0.swap_chi0_q(copy);
+                return compute_Wc_freq_q(chi0, bare_blocks, bare_blocks, 0.0, rep_w_head, opt,
+                                         epsmac, test_3d_headwing ? &headwing : nullptr,
+                                         blacs_h, desc_aux, false, ".", gpu, "scalapack", alg);
+            };
+            const auto ref = run_complex(false, "bpiv", base_alg);
+            auto variants = lu_variants;
+            if (cholesky_spd) variants.push_back({"cholesky_v", base_alg});
+            for (const auto &[solver, alg] : variants)
+            {
+                const auto got = run_complex(true, solver, alg);
+                check_against_reference(ref, got, desc_aux, false, 1e-10,
+                    (std::string(test_3d_headwing ? "3d_hw_" : (cholesky_spd ? "spd_" : "zmode_")) + solver).c_str());
+            }
+        }
+    }
+
+    // Case 5: Single-Gamma real FP64 full head/wing (both 3D and strict 2D) vs complex sqrt(V) reference.
+    for (const bool strict_2d : {false, true})
+    {
+        for (const double last_mode : {0.4, -0.4})
+        {
+            PeriodicBoundaryData pbc;
+            pbc.set_latvec({4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 12.0});
+            pbc.set_kgrids_kvec(1, 1, 1, {0.0, 0.0, 0.0});
+            pbc.set_kq_mapping({0});
+            AtomicBasis wfc_basis({2}), aux_basis({static_cast<std::size_t>(n)});
+            MeanField mf(1, 1, 2, 2);
+            mf.get_eigenvals()[0](0, 0) = -0.5;
+            mf.get_eigenvals()[0](0, 1) = 0.5;
+            mf.get_weight()[0](0, 0) = 1.0;
+            mf.get_weight()[0](0, 1) = 0.0;
+            auto &wfc = mf.get_eigenvectors()[0][0][0];
+            wfc.create(2, 2);
+            wfc.zero_out();
+            wfc(0, 0) = wfc(1, 1) = 1.0;
+            TFGrids grids(2);
+            grids.generate_evenspaced_tf(0.2, 0.2, 0.4, 0.2);
+            const auto freqs = grids.get_freq_nodes();
+            velocity_matrix_t velocity;
+            initialize_velocity_matrix(velocity, 1, 1, 2);
+            for (int a = 0; a < (strict_2d ? 2 : 3); ++a)
+                velocity[0][0][a](0, 1) = velocity[0][0][a](1, 0) = 0.18 + 0.07 * a;
+
+            const auto bare = make_coulomb({5.0, 1.8, 0.7, last_mode});
+            const auto q = pbc.klist_coul.front();
+            atpair_k_cplx_mat_t bare_blocks;
+            ResponseMap template_chi0;
+            if (blacs_h.myid == 0)
+            {
+                bare_blocks[0][0][q] = std::make_shared<ComplexMatrix>(n, n);
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j) (*bare_blocks[0][0][q])(i, j) = bare(i, j);
+                Matz chi_ch(n, n, MAJOR::COL);
+                chi_ch(0, 0) = -0.20; chi_ch(1, 1) = -0.14; chi_ch(2, 2) = -0.09; chi_ch(3, 3) = -0.05;
+                chi_ch(0, 2) = chi_ch(2, 0) = 0.02;
+                chi_ch(1, 3) = chi_ch(3, 1) = -0.015;
+                const auto chi_abf = eigenvectors * chi_ch * adjoint;
+                for (std::size_t iw = 0; iw < freqs.size(); ++iw)
+                {
+                    auto &m = template_chi0[freqs[iw]][q][0][0];
+                    m.create(n, n);
+                    const double s = 1.0 / (iw + 1);
+                    for (int i = 0; i < n; ++i)
+                        for (int j = 0; j < n; ++j) m(i, j) = s * chi_abf(i, j);
+                }
+            }
+            Cs_LRI coefficients;
+            coefficients.use_libri = true;
+            if (blacs_h.myid == 0)
+            {
+                RI::Tensor<double> tensor({static_cast<std::size_t>(n), 2UL, 2UL});
+                const double transition[4] = {0.22, -0.13, 0.19, 0.11};
+                for (int mu = 0; mu < n; ++mu)
+                    for (int lam = 0; lam < n; ++lam)
+                    {
+                        const double val = eigenvectors(mu, lam).real() * transition[lam];
+                        tensor(mu, 0, 1) += val;
+                        tensor(mu, 1, 0) += val;
+                    }
+                coefficients.data_libri[0][{0, {0, 0, 0}}] = tensor;
+            }
+            ArrayDesc desc_wfc(blacs_h), desc_aux(blacs_h);
+            desc_wfc.init(2, 2, 1, 1, 0, 0);
+            desc_aux.init(n, n, 1, 1, 0, 0);
+            KPointBlacsParallelContext kctx(KPointBlacsProcessShape(1, blacs_h.nprocs), MPI_COMM_WORLD, 1);
+            const SymmetryContext symmetry;
+            diele_func headwing(mf, velocity, pbc.kfrac_list, wfc_basis, aux_basis, freqs,
+                                2, 2, 1, n, pbc, global::mpi_comm_global_h, blacs_h);
+            if (strict_2d)
+                headwing.configure_strict_2d_coulomb_head(true, TWO_PI);
+            else
+                headwing.use_2d_dielectric = false;
+            headwing.init(0.0, bare_blocks);
+            headwing.cal_head();
+            headwing.cal_wing(coefficients, 0.0, bare_blocks);
+            const auto &hv = headwing.get_head_vec();
+            const std::vector<double> epsmac(hv.begin(), hv.end());
+
+            auto run_gamma_hw = [&](bool direct_wc, const std::string &solver, const std::string &alg) {
+                DevOptsGuard guard;
+                global::dev_opts.use_direct_wc = direct_wc;
+                global::dev_opts.wc_direct_solver = solver;
+                Chi0 chi0(mf, wfc_basis, aux_basis, pbc, symmetry, grids, kctx, desc_wfc, false, false);
+                auto copy = template_chi0;
+                chi0.swap_chi0_q(copy);
+                diele_func hw_copy = headwing;
+                return compute_Wc_freq_q(chi0, bare_blocks, bare_blocks, 0.0, true, 3,
+                                         epsmac, &hw_copy, blacs_h, desc_aux, false, ".",
+                                         gpu, "scalapack", alg);
+            };
+            const auto ref = run_gamma_hw(false, "bpiv", base_alg);
+            assert(ref.real_q.empty() && !ref.complex_q.empty());
+            for (const auto &[solver, alg] : lu_variants)
+            {
+                const auto got = run_gamma_hw(true, solver, alg);
+                assert(!got.real_q.empty() && got.complex_q.empty());
+                double local_err = 0.0;
+                for (const auto &[freq, qmap] : ref.complex_q)
+                    for (const auto &[qv, rmat] : qmap)
+                    {
+                        const auto &gmat = got.real_q.at(freq).at(qv);
+                        for (int i = 0; i < desc_aux.m_loc(); ++i)
+                            for (int j = 0; j < desc_aux.n_loc(); ++j)
+                            {
+                                const double d = std::abs(std::complex<double>(gmat(i, j), 0.0) - rmat(i, j));
+                                local_err = std::isfinite(d) ? std::max(local_err, d) : std::numeric_limits<double>::infinity();
+                            }
+                    }
+                double max_err = 0.0;
+                MPI_Allreduce(&local_err, &max_err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+                const std::string label = std::string(strict_2d ? "real_gamma_2d_hw_" : "real_gamma_3d_hw_")
+                    + (last_mode < 0 ? "neg_" : "spd_") + solver;
+                if (blacs_h.myid == 0)
+                    std::cout << "Direct Wc parity [" << label << " gpu=" << gpu << "]: max_err=" << max_err << std::endl;
+                if (!(max_err < 1e-10))
+                    throw std::runtime_error("Direct Wc parity mismatch in " + label +
+                                             ": max_err=" + std::to_string(max_err));
+            }
+        }
+    }
+#else
+    (void)blacs_h;
+    (void)gpu;
+#endif
+}
+
 void verify_scalar_gamma_wc(const BlacsCtxtHandler &blacs_h, bool gpu, bool filtered)
 {
     PeriodicBoundaryData pbc;
@@ -2254,6 +2652,7 @@ int main(int argc, char *argv[])
         }
 #endif
         test_gamma_wc_retained_identity(blacs_h);
+        test_direct_wc_parity(blacs_h, false);
 #if defined(LIBRPA_USE_CUDA) || defined(LIBRPA_USE_HIP)
         if (argc > 1 && std::string(argv[1]) == "--headwing-gpu")
         {
@@ -2265,6 +2664,7 @@ int main(int argc, char *argv[])
             test_wc_layout(blacs_h, "ddla", true, {}, true, false, false, true, false, 0, 2);
             test_wc_layout(blacs_h, "ddla", true, real_head, true, false, false, true, false, 0, 2);
             test_gamma_wc_retained_identity(blacs_h, true);
+            test_direct_wc_parity(blacs_h, true);
             for (bool filtered : {false, true})
             {
                 verify_gamma_wc_retained_identity(blacs_h, filtered, false, 3, 1, true, true);
