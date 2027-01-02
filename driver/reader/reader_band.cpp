@@ -43,8 +43,8 @@ void read_band_eigenvalues(ReaderContext &ctx, const string &dir_path)
             {
                 infile >> s1 >> s2 >> s3 >> s4 >> s5;
                 const int index = i_spin * n_kb + ik * n_states + i_state;
-                wskb[index] = stod(s3);
-                eskb[index] = stod(s4);
+                wskb[index] = parse_double_flush_subnormal(s3);
+                eskb[index] = parse_double_flush_subnormal(s4);
             }
         }
         infile.close();

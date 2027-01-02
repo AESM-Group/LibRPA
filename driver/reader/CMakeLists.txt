@@ -1,6 +1,7 @@
 # Internal to the source tree: kept static so that installed executables do not
 # depend on it at run time; PIC allows linking it into shared libraries.
 add_library(librpa_file_reader STATIC
+  ../bz_sampling_utils.cpp
   ../stru_symops_parser.cpp
   file_reader.cpp
   localized_operator_io.cpp

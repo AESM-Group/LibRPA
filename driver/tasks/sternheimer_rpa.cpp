@@ -12,6 +12,7 @@
 
 #include "../../src/api/dataset_helper.h"
 #include "../../src/api/instance_manager.h"
+#include "../../src/core/epsilon.h"
 #include "../../src/io/fs.h"
 #include "../../src/io/global_io.h"
 #include "../../src/mpi/global_mpi.h"
@@ -62,14 +63,17 @@ void driver::task_sternheimer_rpa()
     const bool matrix_only = driver_params.sternheimer_matrix_only;
     const bool replace_gamma_headwing =
         driver::get_bool(driver::opts.replace_w_head) &&
-        (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4);
+        (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4 ||
+         driver::opts.option_dielect_func == 53);
     // Analytic head/wing is the Gamma replacement, so it must keep Gamma in the q sum
     // even when the ordinary direct Gamma route is disabled.
     const bool include_gamma_in_rpa = driver_params.use_rpa_gamma || replace_gamma_headwing;
     const std::string headwing_mode(driver::opts.rpa_headwing_mode);
-    if (replace_gamma_headwing && headwing_mode == "qavg" && driver::opts.option_dielect_func != 3)
+    if (replace_gamma_headwing && headwing_mode == "qavg" &&
+        driver::opts.option_dielect_func != 3 && driver::opts.option_dielect_func != 53)
     {
-        throw std::runtime_error("Sternheimer RPA qavg head/wing requires option_dielect_func=3");
+        throw std::runtime_error(
+            "Sternheimer RPA qavg head/wing requires option_dielect_func=3 or 53");
     }
     if (matrix_only && replace_gamma_headwing)
     {
@@ -197,10 +201,58 @@ void driver::task_sternheimer_rpa()
     auto pds = librpa_int::api::get_dataset_instance(driver::h);
     if (replace_gamma_headwing)
     {
+        // Verify that the Sternheimer response frequency grid matches the PBE-derived
+        // imaginary frequency grid used by ordinary task = rpa.
+        if (driver::opts.nfreq > 0)
+        {
+            std::vector<double> pbe_omegas(static_cast<std::size_t>(driver::opts.nfreq), 0.0);
+            std::vector<double> pbe_weights(static_cast<std::size_t>(driver::opts.nfreq), 0.0);
+            driver::h.get_imaginary_frequency_grids(driver::opts, pbe_omegas, pbe_weights);
+            double max_rel_diff = 0.0;
+            int worst_idx = -1;
+            for (std::size_t i = 0; i != headwing_frequencies.size(); ++i)
+            {
+                const double denom = std::max({1.0, std::abs(pbe_omegas[i]),
+                                               std::abs(headwing_frequencies[i])});
+                const double rel = std::abs(headwing_frequencies[i] - pbe_omegas[i]) / denom;
+                if (rel > max_rel_diff)
+                {
+                    max_rel_diff = rel;
+                    worst_idx = static_cast<int>(i + 1);
+                }
+            }
+            if (max_rel_diff > 1.0e-6)
+            {
+                lib_printf_root(
+                    LIBRPA_VERBOSE_WARN,
+                    "Warning: Sternheimer frequency grid differs from PBE-derived grid "
+                    "(max rel diff = %.3e at ifreq=%d: ST=%.12e vs PBE=%.12e); "
+                    "evaluating head/wing on the Sternheimer response grid.\n",
+                    max_rel_diff, worst_idx,
+                    headwing_frequencies[static_cast<std::size_t>(worst_idx - 1)],
+                    pbe_omegas[static_cast<std::size_t>(worst_idx - 1)]);
+            }
+        }
         read_headwing_input(driver_params.input_dir, headwing_mode == "qavg",
                             &headwing_frequencies);
     }
-    auto headwing_for_frequency = [&](const int ifreq)
+    std::vector<double> cached_gamma_s_head;
+    auto compute_gamma_s_head_once = [&](const librpa_int::ComplexMatrix &coulomb_gamma)
+    {
+        if (cached_gamma_s_head.empty())
+        {
+            librpa_int::matrix_m<std::complex<double>> coul_m(
+                coulomb_gamma.nr, coulomb_gamma.nc, librpa_int::MAJOR::COL);
+            for (int r = 0; r != coulomb_gamma.nr; ++r)
+                for (int c = 0; c != coulomb_gamma.nc; ++c)
+                    coul_m(r, c) = coulomb_gamma(r, c);
+            cached_gamma_s_head =
+                librpa_int::compute_gamma_s_head_vector(pds->basis_aux, coul_m, nullptr);
+        }
+        return cached_gamma_s_head;
+    };
+    auto headwing_for_frequency =
+        [&](const int ifreq, const librpa_int::ComplexMatrix &coulomb_gamma)
     {
         if (!replace_gamma_headwing || pds->p_headwing == nullptr)
         {
@@ -210,7 +262,6 @@ void driver::task_sternheimer_rpa()
         settings.enabled = true;
         settings.option_dielect_func = driver::opts.option_dielect_func;
         settings.use_2d_dielectric = driver::get_bool(driver::opts.use_2d_dielectric);
-        settings.rpa_headwing_body_start = driver::opts.rpa_headwing_body_start;
         settings.rpa_headwing_mode = headwing_mode;
         settings.sqrt_coulomb_threshold = driver::opts.sqrt_coulomb_threshold;
         const int headwing_index =
@@ -416,8 +467,9 @@ void driver::task_sternheimer_rpa()
                     continue;
                 }
                 const bool gamma_headwing = replace_gamma_headwing && is_rpa_gamma_point(point.q);
-                const auto headwing = gamma_headwing ? headwing_for_frequency(response.ifreq)
-                                                     : librpa_int::SternheimerRpaHeadwingInput{};
+                const auto headwing = gamma_headwing
+                                          ? headwing_for_frequency(response.ifreq, coulomb)
+                                          : librpa_int::SternheimerRpaHeadwingInput{};
                 const auto audit = compute_sternheimer_qstar_rpa_frequency(
                     response, coulomb_qstar, driver::opts.sqrt_coulomb_threshold,
                     gamma_headwing ? &headwing : nullptr);
@@ -528,7 +580,7 @@ void driver::task_sternheimer_rpa()
             {
                 if (replace_gamma_headwing && is_rpa_gamma_point(point.q))
                 {
-                    const auto headwing = headwing_for_frequency(response.ifreq);
+                    const auto headwing = headwing_for_frequency(response.ifreq, coulomb);
                     qresult.frequencies.push_back(
                         librpa_int::compute_sternheimer_rpa_frequency_headwing(
                             coulomb, response.matrix, headwing, response.ifreq, response.omega,

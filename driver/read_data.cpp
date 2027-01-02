@@ -6,6 +6,7 @@
 #include "reader/read_data.h"
 #include "reader_2d_coulomb_head.h"
 #include "../src/api/dataset_helper.h"
+#include "../src/core/thermal_occupation.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -262,8 +263,10 @@ void read_scf_occ_eigenvalues(const string &file_path)
                                            to_string(iline) + ", file: " + file_path);
                 }
                 iline++;
-                wskb[is * n_kb + k_index * n_states + i] = stod(ws);
-                eskb[is * n_kb + k_index * n_states + i] = stod(es);
+                wskb[is * n_kb + k_index * n_states + i] =
+                    librpa::reader::parse_double_flush_subnormal(ws);
+                eskb[is * n_kb + k_index * n_states + i] =
+                    librpa::reader::parse_double_flush_subnormal(es);
                 // cout<<" i_band: "<<i<<"    eskb: "<<eskb[is](k_index, i)<<endl;
             }
         }
@@ -671,8 +674,9 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     // full-BZ wavefunction/velocity set on a k-grid larger than the active
     // symmetry-reduced LibRPA k-list. Consolidated when those datasets gain
     // H(R)/S(R)/r(R) and can switch to option_velocity = native.
-    if (path_exists(bundle_velocity.c_str()) && wants_headwing_symmetry &&
-        scf_nk != pds->pbc.get_n_cells_bvk() && kfrac_bundle.size() != active_kfrac_list.size())
+    const bool headwing_uses_reduced_kmesh = scf_nk < pds->pbc.get_n_cells_bvk();
+    if (headwing_uses_reduced_kmesh && path_exists(bundle_velocity.c_str()) &&
+        wants_headwing_symmetry && kfrac_bundle.size() != active_kfrac_list.size())
     {
         direct_full_bz_velocity_member_source_ik =
             map_symmetry_kstar_members_to_source_kpoints(
@@ -717,8 +721,10 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     const bool use_strict_2d = driver::get_bool(driver::opts.use_2d_dielectric);
     if (use_strict_2d)
     {
-        const auto metadata = read_strict_2d_coulomb_head_metadata(
+        const auto metadata_path = resolve_strict_2d_coulomb_head_metadata_path(
+            librpa_int::join_path(dir_path, "librpa_2d_coulomb_head.dat"),
             librpa_int::join_path(dir_path, "librpa_2d_coulomb_head.txt"));
+        const auto metadata = read_strict_2d_coulomb_head_metadata(metadata_path);
         const auto normalization = librpa_int::strict_2d_coulomb_head_normalization(
             pds->pbc, metadata.auxiliary_monopole_norm_squared);
         const double area_scale = std::max(normalization.inplane_area_bohr2,
@@ -752,7 +758,10 @@ void read_headwing_input(const string &dir_path, bool need_wing,
     pds->p_headwing->debug = librpa_int::global::should_output(LIBRPA_VERBOSE_DEBUG);
     // Symmetry-aware head/wing uses the same active k-list as the main LibRPA
     // path: full BZ without symmetry, IBZ with input k-star metadata.
-    if (use_headwing_symmetry && pds->symmetry_context.available &&
+    // q-space symmetry does not imply that the active mean-field list is reduced.
+    for (const auto &[atom, c] : pds->atoms.coords_frac)
+        pds->p_headwing->coord_frac[atom] = {c.x, c.y, c.z};
+    if (use_headwing_symmetry && headwing_uses_reduced_kmesh && pds->symmetry_context.available &&
         !pds->symmetry_context.kstars.empty())
     {
         pds->p_headwing->set_symmetry_context(pds->symmetry_context);

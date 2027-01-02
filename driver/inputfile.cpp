@@ -1,6 +1,7 @@
 #include "inputfile.h"
 
 #include <librpa_enums.h>
+#include <mpi.h>
 
 #include <algorithm>
 #include <cctype>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -159,6 +161,19 @@ static void parse_qsgw_double(const InputParser &parser,
     }
 }
 
+static std::optional<bool> parse_boolean_token(std::string token, bool correct_typos = false)
+{
+    std::transform(token.begin(), token.end(), token.begin(),
+                   [](const unsigned char ch) {
+                       return static_cast<char>(std::tolower(ch));
+                   });
+    if (token == "true" || token == "t" || token == ".t." || (correct_typos && token == "ture"))
+        return true;
+    if (token == "false" || token == "f" || token == ".f." || (correct_typos && token == "flase"))
+        return false;
+    return std::nullopt;
+}
+
 static void parse_qsgw_bool(const InputParser &parser,
                             const std::string &name,
                             bool &value)
@@ -166,15 +181,8 @@ static void parse_qsgw_bool(const InputParser &parser,
     std::string token;
     if (!get_last_assigned_value(parser, name, token))
         return;
-    std::transform(token.begin(), token.end(), token.begin(),
-                   [](const unsigned char ch) {
-                       return static_cast<char>(std::tolower(ch));
-                   });
-    if (token == "true" || token == "t" || token == ".t.")
-        value = true;
-    else if (token == "false" || token == "f" || token == ".f.")
-        value = false;
-    else
+    const auto parsed = parse_boolean_token(token);
+    if (!parsed.has_value())
         throw std::runtime_error(name + " must be true or false");
 }
 
@@ -280,6 +288,13 @@ static void validate_input_parameters()
         if (params.hartree_check_tolerance > 0.0 && params.hartree_fn_reference.empty())
             throw std::runtime_error(
                 "A positive hartree_check_tolerance requires hartree_fn_reference");
+    }
+    if (!params.fn_thermal_gw_grid.empty())
+    {
+        if (task != "rpa" && task != "g0w0" && task != "g0w0_band" && task != "qsgw")
+            throw std::runtime_error("fn_thermal_gw_grid requires task=rpa, g0w0, g0w0_band or qsgw");
+        if (driver::opts.tfgrids_type != LIBRPA_TFGRID_FD_MATSUBARA)
+            throw std::runtime_error("fn_thermal_gw_grid requires tfgrids_type=fd_matsubara");
     }
     if (params.output_gw_spec_func)
     {
@@ -483,6 +498,8 @@ void parse_inputfile_to_params(const std::string &fn)
     parser.parse_string("input_preset", driver_params.input_preset, "fhi-aims", flag);
     driver_params.apply_input_preset();
     _parse_string_post(driver_params, input_dir, check_dirpath);
+    _parse_string(driver_params, fn_thermal_tau_grid);
+    _parse_string(driver_params, fn_thermal_gw_grid);
     _parse_double(driver_params, cs_threshold);
     _parse_bool(driver_params, output_energy_qp);
     _parse_int(driver_params, i_state_low);
@@ -641,6 +658,35 @@ void parse_inputfile_to_params(const std::string &fn)
     _parse_bool(dev_opts, use_delayed_ft_shrink);
     _parse_bool(dev_opts, use_real_dense_gw_wc);
     _parse_bool(dev_opts, use_mixed_type_ddla);
+    _parse_bool(dev_opts, tetra_full_gw);
+    _parse_bool(dev_opts, tetra_source_g);
+    _parse_bool(dev_opts, tetra_q2r_diag);
+    _parse_bool(dev_opts, tetra_gamma_cell_average);
+    _parse_int(dev_opts, tetra_image_factor);
+    _parse_bool(dev_opts, thermal_real_tensor);
+    _parse_bool(dev_opts, thermal_kms_fold);
+    _parse_bool(dev_opts, direct_chi0_bandpair_diag);
+    _parse_bool(dev_opts, direct_chi0_bandpair_vertex_export);
+    _parse_bool(dev_opts, direct_chi0_bandpair_tetra_diag);
+    _parse_bool(dev_opts, direct_chi0_bandpair_tetra_reference);
+    _parse_bool(dev_opts, direct_compressed_sigc_diag);
+    _parse_bool(dev_opts, disable_sigc_rspace_symmetry_diag);
+    _parse_bool(dev_opts, strict2d_qmember_diag);
+    _parse_bool(dev_opts, metal_2d_static_body_audit);
+    _parse_bool(dev_opts, use_gamma_shrink_transform_diag);
+    _parse_bool(dev_opts, wing_gpu);
+    _parse_bool(dev_opts, headwing_fast_full_bz);
+    _parse_bool(dev_opts, exx_gpu);
+    _parse_bool(dev_opts, sigc_ks_fast);
+    _parse_bool(dev_opts, chi0_q_batch_auto);
+    _parse_bool(dev_opts, chi0_q_batch_auto_gpu);
+    _parse_bool(dev_opts, wc_q_pool);
+    _parse_double(dev_opts, rpa_lambda);
+    if (dev_opts.tetra_image_factor <= 0 || dev_opts.tetra_image_factor % 2 == 0)
+        throw std::runtime_error("tetra_image_factor must be a positive odd integer");
+    if (!std::isfinite(dev_opts.rpa_lambda) || dev_opts.rpa_lambda < 0.0 ||
+        dev_opts.rpa_lambda > 1.0)
+        throw std::runtime_error("rpa_lambda must be a finite number in the interval [0, 1]");
 
     // general runtime parameters
     parser.parse_string("output_dir", stmp, flag);
@@ -671,6 +717,7 @@ void parse_inputfile_to_params(const std::string &fn)
     if (opts.tfgrids_type == LIBRPA_TFGRID_UNSET)
         opts.tfgrids_type = LIBRPA_TFGRID_MINIMAX;
     _parse_int(opts, nfreq);
+    _parse_int(opts, ntau);
     _parse_double(opts, tfgrids_freq_min);
     _parse_double(opts, tfgrids_freq_interval);
     _parse_double(opts, tfgrids_freq_max);
@@ -684,10 +731,21 @@ void parse_inputfile_to_params(const std::string &fn)
     _parse_switch(opts, use_fullcoul_eps);
     _parse_switch(opts, use_fullcoul_exx);
     _parse_switch(opts, use_fullcoul_wc);
-    _parse_switch(opts, use_symmetry_exx);
-    _parse_switch(opts, use_symmetry_gw);
-    parser.parse_bool("use_symmetry_rpa", btmp, flag);
-    opts.use_symmetry_rpa = flag == 0 ? get_switch(btmp) : opts.use_symmetry_gw;
+    // The driver-wide switch takes precedence over legacy per-stage inputs.
+    if (get_last_assigned_value(parser, "use_symmetry", stmp))
+    {
+        const auto enabled = parse_boolean_token(stmp);
+        if (!enabled.has_value())
+            throw std::runtime_error("use_symmetry must be true or false");
+        opts.use_symmetry_exx = opts.use_symmetry_gw = opts.use_symmetry_rpa = get_switch(*enabled);
+    }
+    else
+    {
+        _parse_switch(opts, use_symmetry_exx);
+        _parse_switch(opts, use_symmetry_gw);
+        parser.parse_bool("use_symmetry_rpa", btmp, flag);
+        opts.use_symmetry_rpa = flag == 0 ? get_switch(btmp) : opts.use_symmetry_gw;
+    }
     _parse_switch(opts, output_abacus_gw_gf);
 
     _parse_int(opts, n_bands_chi0);
@@ -825,9 +883,6 @@ void parse_inputfile_to_params(const std::string &fn)
         parser.parse_bool("output_gw_sigc_ks_if", btmp, flag);
         if (flag == 0) opts.output_gw_sigc_ks_kf = get_switch(btmp);
     }
-    _parse_int(opts, rpa_headwing_body_start);
-    if (opts.rpa_headwing_body_start < -1)
-        throw std::runtime_error("rpa_headwing_body_start must be at least -1");
     parser.parse_string("rpa_headwing_mode", stmp, "qavg", flag);
     if (flag == 0 || flag == 1)
     {

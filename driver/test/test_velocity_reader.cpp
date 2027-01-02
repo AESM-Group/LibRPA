@@ -44,5 +44,18 @@ int main()
     assert(read_vxc((test_dir / params.fn_vxc_scf).string(), vxc) == 0);
     assert(vxc.size() == 1 && std::abs(vxc[0](0, 0) + 0.5) < 1e-12);
 
+    // Missing FHI-aims moment files must throw rather than silently leaving velocity = 0.
+    bool threw_missing_aims = false;
+    try
+    {
+        velocity_matrix_t missing_vel;
+        read_velocity_aims(mf, (test_dir.string() + "/"), "mommat_ks_kpt_", missing_vel);
+    }
+    catch (const std::exception &)
+    {
+        threw_missing_aims = true;
+    }
+    assert(threw_missing_aims);
+
     std::filesystem::remove_all(test_dir);
 }

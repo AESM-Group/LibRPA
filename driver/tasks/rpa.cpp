@@ -30,16 +30,25 @@ void driver::task_rpa()
     // Using the internal work function, avoid copying between vector and double*
     double corr = 0.0;
     std::vector<std::complex<double>> corr_irk(n_ibz_kpoints);
+    const bool finite_temperature =
+        driver::opts.tfgrids_type == LIBRPA_TFGRID_FD_MATSUBARA;
+    const char *correlation_label = finite_temperature
+                                        ? "Finite-temperature RPA correlation grand potential Omega_c"
+                                        : "RPA correlation energy";
+    const char *total_label = finite_temperature ? "Omega_c^RPA" : "EcRPA";
 
     const bool compute_headwing =
         driver::get_bool(driver::opts.replace_w_head) &&
-        (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4);
+        (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4 ||
+         driver::opts.option_dielect_func == 53);
     const bool head_only_mode =
         compute_headwing && std::string(driver::opts.rpa_headwing_mode) == "head_only";
     if (compute_headwing)
     {
         read_headwing_input(driver_params.input_dir,
-                            driver::opts.option_dielect_func == 3 && !head_only_mode);
+                            (driver::opts.option_dielect_func == 3 ||
+                             driver::opts.option_dielect_func == 53) &&
+                                !head_only_mode);
     }
 
     corr = h.get_rpa_correlation_energy(driver::opts, corr_irk);
@@ -73,7 +82,7 @@ void driver::task_rpa()
     if (mpi_comm_global_h.is_root()
         && librpa_int::global::should_output(result_output_level))
     {
-        lib_printf(result_output_level, "RPA correlation energy (Hartree)\n");
+        lib_printf(result_output_level, "%s (Hartree)\n", correlation_label);
         lib_printf(result_output_level, "| Weighted contribution from each k:\n");
 
         const auto old_precision = std::cout.precision();
@@ -92,16 +101,14 @@ void driver::task_rpa()
         std::cout.precision(old_precision);
         if (have_q_coordinates)
         {
-            lib_printf(result_output_level,
-                       "| Gamma EcRPA contribution: %20.12e %20.12e\n",
+            lib_printf(result_output_level, "| Gamma %s contribution: %20.12e %20.12e\n", total_label,
                        qtotals.gamma.real(), qtotals.gamma.imag());
-            lib_printf(result_output_level, "| Total EcRPA including q=0: %20.12e\n", corr);
-            lib_printf(result_output_level, "| Total EcRPA excluding q=0: %20.12e\n",
+            lib_printf(result_output_level, "| Total %s including q=0: %20.12e\n", total_label, corr);
+            lib_printf(result_output_level, "| Total %s excluding q=0: %20.12e\n", total_label,
                        corr_excluding_gamma);
         }
-        lib_printf(result_output_level, "| use_rpa_gamma = %s\n",
-                   driver_params.use_rpa_gamma ? "true" : "false");
-        lib_printf(result_output_level, "| Total EcRPA: %18.9f\n", selected_corr);
+        lib_printf(result_output_level, "| use_rpa_gamma = %s\n", driver_params.use_rpa_gamma ? "true" : "false");
+        lib_printf(result_output_level, "| Total %s: %18.9f\n", total_label, selected_corr);
     }
     if (mpi_comm_global_h.is_root())
     {
@@ -111,8 +118,8 @@ void driver::task_rpa()
             if (std::abs(im) > 1.e-3)
                 lib_printf(
                     LIBRPA_VERBOSE_WARN,
-                    "Warning: considerable imaginary part of EcRPA = %f\n at IBZ k-point %d\n", im,
-                    i_irk + 1);
+                    "Warning: considerable imaginary part of %s = %f\n at IBZ k-point %d\n",
+                    total_label, im, i_irk + 1);
         }
     }
     mpi_comm_global_h.barrier();

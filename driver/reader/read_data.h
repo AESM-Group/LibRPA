@@ -1,4 +1,9 @@
 #pragma once
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -10,6 +15,25 @@ namespace librpa::reader
 using librpa_int::MeanField;
 using librpa_int::velocity_matrix_t;
 using std::string;
+
+inline double parse_double_flush_subnormal(const string &token)
+{
+    char *end = nullptr;
+    errno = 0;
+    const double value = std::strtod(token.c_str(), &end);
+    if (end == token.c_str() || *end != '\0')
+        throw std::invalid_argument("Invalid floating-point token: " + token);
+    if (errno == ERANGE)
+    {
+        // Flush IEEE-754 subnormal / underflow values (e.g. Fermi-Dirac tail
+        // occupations ~1e-315) to 0.0 instead of throwing std::out_of_range.
+        if (std::abs(value) <= std::numeric_limits<double>::min()) return 0.0;
+        throw std::out_of_range("Floating-point overflow: " + token);
+    }
+    if (std::abs(value) < std::numeric_limits<double>::min()) return 0.0;
+    return value;
+}
+
 void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_spinor_wfc);
 void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_spinor_wfc,
                               const std::vector<int> &source_ik_for_target, int source_n_kpoints);

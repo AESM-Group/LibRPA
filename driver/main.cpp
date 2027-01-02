@@ -2,6 +2,8 @@
 
 #include "driver.h"
 #include "read_data.h"
+#include "reader_thermal_grid.h"
+#include "reader_thermal_gw_grid.h"
 #include "inputfile.h"
 #include "task.h"
 
@@ -194,6 +196,13 @@ int main(int argc, char **argv)
         parse_inputfile_to_params(input_filename);
         // Early check of task to fail quickly in case
         task_t task = get_task(driver_params.task);
+        const bool gw_task =
+            task == task_t::G0W0 || task == task_t::G0W0_band || task == task_t::QSGW;
+        if (!driver_params.fn_thermal_tau_grid.empty() && task != task_t::RPA && !gw_task)
+            throw std::runtime_error("fn_thermal_tau_grid requires an RPA or GW task");
+        if (gw_task && !driver_params.fn_thermal_tau_grid.empty() &&
+            driver_params.fn_thermal_gw_grid.empty())
+            throw std::runtime_error("thermal GW also requires fn_thermal_gw_grid");
 
         // Initialize LibRPA global environment and handler
         initialize_librpa(librpa_initialized);
@@ -209,7 +218,7 @@ int main(int argc, char **argv)
                     driver::opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
                 if (driver::opts.parallel_routing != LIBRPA_ROUTING_LIBRI)
                     throw std::runtime_error(
-                        "Hartree evaluation requires parallel_routing=libri (or auto); rtau and "
+                        "Hartree evaluation requires parallel_routing=libri, libgdla, or auto; rtau and "
                         "atompair do not supply the complete directed LibRI coefficients");
             });
 
@@ -231,11 +240,13 @@ int main(int argc, char **argv)
         const string path_stru = driver_params.input_dir + driver_params.fn_stru;
         const string path_bz_sampling = driver_params.input_dir + driver_params.fn_bz_sampling;
         const string path_eigocc_scf = driver_params.input_dir + driver_params.fn_eigocc_scf;
+        const string path_thermal_occupation = driver_params.input_dir + "thermal_occupation_v1.dat";
 
         profiler.start("driver_read_common_input_data", "Driver Read Task-Common Input Data");
         const bool sternheimer_analytic_headwing =
             task == task_t::SternheimerRPA && driver::get_bool(driver::opts.replace_w_head) &&
-            (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4);
+            (driver::opts.option_dielect_func == 3 || driver::opts.option_dielect_func == 4 ||
+             driver::opts.option_dielect_func == 53);
         const bool needs_scf_eigenvalues =
             task != task_t::SternheimerRPA || sternheimer_analytic_headwing;
         const bool needs_standard_meanfield_data =
@@ -272,6 +283,59 @@ int main(int argc, char **argv)
             lib_printf_root("\n");
             profiler.stop("driver_bz");
 
+            if (needs_scf_eigenvalues)
+            {
+                apply_scf_occupation_kpoint_weights();
+                profiler.start("driver_thermal_occupation", "Finite-temperature occupations");
+                read_thermal_occupation_reference(path_thermal_occupation);
+                profiler.stop("driver_thermal_occupation");
+
+                if (!driver_params.fn_thermal_tau_grid.empty())
+                {
+                    int local_failed = 0, any_failed = 0;
+                    try
+                    {
+                        load_external_thermal_grid(
+                            driver_params.input_dir + driver_params.fn_thermal_tau_grid, h, opts);
+                    }
+                    catch (const std::exception &error)
+                    {
+                        lib_printf(LIBRPA_VERBOSE_CRITICAL, "%s\n", error.what());
+                        local_failed = 1;
+                    }
+                    mpi_comm_global_h.allreduce(&local_failed, &any_failed, 1, MPI_MAX);
+                    if (any_failed)
+                    {
+                        throw std::runtime_error("Failed to load the external thermal time grid");
+                    }
+                    lib_printf_root("External thermal time grid: %s (%d times, %d bosonic modes)\n",
+                                    driver_params.fn_thermal_tau_grid.c_str(), opts.ntau, opts.nfreq);
+                }
+                if (!driver_params.fn_thermal_gw_grid.empty())
+                {
+                    int local_failed = 0, any_failed = 0;
+                    try
+                    {
+                        load_external_thermal_gw_grid(
+                            driver_params.input_dir + driver_params.fn_thermal_gw_grid, h, opts);
+                    }
+                    catch (const std::exception &error)
+                    {
+                        lib_printf(LIBRPA_VERBOSE_CRITICAL, "Thermal GW metadata on MPI rank %d: %s\n",
+                                   mpi_comm_global_h.myid, error.what());
+                        local_failed = 1;
+                    }
+                    mpi_comm_global_h.allreduce(&local_failed, &any_failed, 1, MPI_MAX);
+                    if (any_failed)
+                    {
+                        throw std::runtime_error("Failed to load external thermal GW operators");
+                    }
+                    lib_printf_root("External thermal GW operators: %s "
+                                    "(independent bosonic and fermionic transforms)\n",
+                                    driver_params.fn_thermal_gw_grid.c_str());
+                }
+            }
+
             profiler.start("driver_basis", "Basis (wave-function and auxiliary)");
             if (task == task_t::cRPA && driver_params.crpa_analysis_only)
                 reader_basis_wfc(join_path(driver_params.input_dir, driver_params.fn_basis_wfc));
@@ -286,6 +350,11 @@ int main(int argc, char **argv)
                 // Direct k-BLACS eigenvector input is a LibRI path.  Resolve AUTO before
                 // reading wave functions so the reader can choose the final ownership
                 // layout instead of first materializing dense matrices on k-group roots.
+                if (gw_task && driver::opts.tfgrids_type == LIBRPA_TFGRID_FD_MATSUBARA &&
+                    driver::opts.parallel_routing == LIBRPA_ROUTING_AUTO)
+                {
+                    driver::opts.parallel_routing = LIBRPA_ROUTING_LIBRI;
+                }
                 if (driver::opts.parallel_routing == LIBRPA_ROUTING_AUTO)
                 {
                     driver::opts.parallel_routing = decide_auto_routing(
