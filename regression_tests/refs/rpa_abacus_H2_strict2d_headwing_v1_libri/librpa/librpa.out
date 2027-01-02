@@ -1,26 +1,31 @@
-Initialized LibRPA global environment at [2026-10-09 20:42:46.024]
-Total number of tasks    :     1
+Initialized LibRPA global environment at [2026-12-30 03:13:12.791]
+Total number of tasks    :     4
 Total number of nodes    :     1
 Maximal number of threads:   1
 MPI thread support level : MPI_THREAD_FUNNELED
 MPI tasks information:
-| Proc    0 of Size    1: mgmt
+| Proc    0 of Size    4: <node>
+| Proc    1 of Size    4: <node>
+| Proc    2 of Size    4: <node>
+| Proc    3 of Size    4: <node>
 | Global ID of master process of node     0 :     0
 
 LibRPA CMake build info:
-| Build type               : RelWithDebInfo
-| Build time               : Oct  9 2026 20:37:41
-| Source code directory    : /home/ghj/abacus/261009/pr-reader-v1-alignment/source/src
+| Build type               : Debug
+| Build time               : Dec 30 2026 03:05:15
+| Source code directory    : <build-path>
 | Source code Git reference: GITDIR-NOTFOUND
 | Source code Git hash     : GITDIR-NOTFOUND
-| C++ compiler             : /home/apps/intel20u4/compilers_and_libraries_2020.4.304/linux/bin/intel64/icpc
-| C++ compiler flags       : -g -O2 -fopenmp -DLIBRPA_VERBOSE  -qopenmp
-| Fortran compiler         : /home/apps/intel20u4/compilers_and_libraries_2020.4.304/linux/bin/intel64/ifort
-| Fortran compiler flags   :
+| C++ compiler             : <build-path>
+| C++ compiler flags       :   -fiopenmp
+| Fortran compiler         : <build-path>
+| Fortran compiler flags   : 
 | GreenX commit hash       : c90d131
 | Use LibRI                : ON
-| LibRI include directory  : /home/ghj/abacus/261009/pr-reader-v1-alignment/source/thirdparty/LibRI/include
-| LibComm include directory: /home/ghj/abacus/261009/pr-reader-v1-alignment/source/thirdparty/LibComm/include
+| LibRI include directory  : <build-path>
+| LibComm include directory: <build-path>
+| cereal include directory : <build-path>
+| Third-party sources      : LibRI=managed(589f6f8) LibComm=managed(12457e7) cereal=managed(d81e2f7) greenX=managed 
 
 ===== Begin driver parameters  =====
 task = rpa
@@ -29,16 +34,19 @@ input_preset = abacus
 input_dir = ../dataset/
 prefix_lri_coeff = Cs_
 prefix_lri_coeff_shrink = Cs_shrink_
+prefix_lri_coeff_hartree = 
 prefix_shrink_sinvS = sinvS_
 prefix_coul_full = V_full_
+prefix_coul_hartree = 
+hartree_fn_reference = 
 prefix_sternheimer_chi0 = v1_sternheimer_chi0_iq_
-fn_sternheimer_qpoints =
-fn_sternheimer_partial_manifest =
-fn_sternheimer_symmetry_routes =
-fn_sternheimer_qstar_routes =
-prefix_sternheimer_reconstructed =
-prefix_sternheimer_kresolved =
-prefix_sternheimer_symmetry_diagnostic =
+fn_sternheimer_qpoints = 
+fn_sternheimer_partial_manifest = 
+fn_sternheimer_symmetry_routes = 
+fn_sternheimer_qstar_routes = 
+prefix_sternheimer_reconstructed = 
+prefix_sternheimer_kresolved = 
+prefix_sternheimer_symmetry_diagnostic = 
 prefix_coul_cut = V_cut_
 prefix_eigvecs_scf = KS_wfc_
 fn_stru = stru_out.txt
@@ -49,7 +57,7 @@ fn_basis_aux = aux_basis.txt
 fn_basis_aux_shrink = aux_basis_s.txt
 fn_eigocc_scf = band_out.txt
 fn_dielfunc = dielecfunc_out
-fn_vxc_scf = vxc_out.txt
+fn_vxc_scf = vxc.txt
 prefix_velocity = velocity_matrix
 fn_band_kpath_info = band_kpath_info
 output_level = info
@@ -59,7 +67,6 @@ sternheimer_matrix_only = false
 output_energy_qp = false
 output_gw_spec_func = false
 output_hamgnn = false
-use_pyatb = false
 version_coul_reader = 1
 version_lri_reader = 1
 sternheimer_iq = 1
@@ -75,7 +82,11 @@ restart_from_dir = <output_dir>
 tfgrids_type = minimax
 anacon_tfgrids_type = unset
 parallel_routing = libri
+chi0_method = auto
 rpa_headwing_mode = qavg
+eigensolver_method = scalapack
+linear_algorithm = scalapack
+anacon_method = pade
 nfreq = 6
 n_bands_chi0 = -1
 n_bands_sigc = -1
@@ -112,6 +123,9 @@ libri_g0w0_threshold_G = 0
 libri_g0w0_threshold_Wc = 0
 qpe_solver_thres = 1e-06
 qpe_solver_damp_factor = 0.1
+anacon_aaa_tolerance = 1e-13
+anacon_ridge_lambda = 1e-12
+anacon_ridge_den_weight = 10
 sf_gf_omega_shift = 0.01
 sf_sigc_omega_shift = 0.01
 debug = false
@@ -125,11 +139,7 @@ use_symmetry_rpa = false
 output_abacus_gw_gf = false
 use_shrink_abfs = true
 use_shrink_chi = true
-use_scalapack_ecrpa = true
-use_scalapack_gw_wc = true
-use_cholesky_gw_wc = false
 use_gpu_replace_scalapack = false
-use_elpa_sqrt_coulomb = false
 use_kpara_scf_eigvec = true
 read_sigc_mat_rf = false
 output_gw_sigc_ks_kf = false
@@ -142,6 +152,8 @@ output_gw_sigc_mat_rf = false
 output_gw_sigc_mat_rt = false
 output_wc_rf = false
 output_wc_rf_atom_pair = true
+output_chi0_rf = false
+output_chi0_static = false
 use_qpe_adaptive_damp = false
 use_qpe_legacy_update = false
 override_qpe_solver_nan = false
@@ -155,7 +167,7 @@ Mean-field dimensions set:
 | number of NAOs            : 10
 | number of spin components : 1
 Internal two-level (SCF k-points/matrix block) parallelization for eigenvectors set:
-| processes per k-point      : 1
+| processes per k-point      : 4
 | processes per matrix block : 1
 Mean-field eigenvalues and occupation numbers set:
 | Minimal transition energy (Ha):       0.0109870530
@@ -192,7 +204,7 @@ SCF k-point to Coulomb q-point mapping:
 
 Reading wave-function basis information file: ../dataset/wfc_basis.txt
 Basis convention set:
-| Bloch phase      : -1
+| Bloch phase      : 1
 | Bloch r_atom     : 0
 | angular order    : 1
 | RSH coeff m < 0  : 1
@@ -224,60 +236,66 @@ Auxiliary basis compression summary:
 |    1 |             14 |             15 |
 +------+----------------+----------------+
 Coulomb reader (V_full_): binary v1
-| Process     0: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0002
-| Process     0: Cs with              4 non-zero keys from local atpair size       3. Data memory:       0.01 MB. Wall/CPU time [min]:       0.0000       0.0000
+| Process     0: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0000
+| Process     1: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0000
+| Process     2: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0000
+| Process     3: coulomb_mat read. Wall/CPU time [min]:       0.0000       0.0000
+| Process     0: Cs with              1 non-zero keys from local atpair size       1. Data memory:       0.00 MB. Wall/CPU time [min]:       0.0000       0.0000
+| Process     1: Cs with              1 non-zero keys from local atpair size       0. Data memory:       0.00 MB. Wall/CPU time [min]:       0.0000       0.0000
+| Process     2: Cs with              1 non-zero keys from local atpair size       1. Data memory:       0.00 MB. Wall/CPU time [min]:       0.0000       0.0000
+| Process     3: Cs with              1 non-zero keys from local atpair size       1. Data memory:       0.00 MB. Wall/CPU time [min]:       0.0000       0.0000
 Actual parallel routing used: libri
 Initialization finished, Wall/CPU time [min]:       0.0000       0.0000
-Free memory on node     0 [GB]:   79.297
+Free memory on node     0 [GB]:  376.921
 Common data parsed, task rpa will begin
 rpa: RPA correlation energy
 * Read ABACUS velocity file: ../dataset/velocity_matrix
-* Success: read velocity from pyatb_librpa_df(ABACUS).
+* Success: read head/wing velocity matrix (ABACUS).
 Strict 2D Coulomb normalization computed from reader-v1 metadata: area=  1.428425931695e+01 Bohr^2, multipole_norm_squared=  7.649541607823e+01, A_lambda=  4.228315817778e+02, PW_to_auxiliary_scale=  8.203397853042e+00
 Head k matrix (iomega=0): route=full_bz ik=0 k=( 0.000000000000, 0.000000000000, 0.000000000000)
 ( 1.45220168e-02, 0.00000000e+00) ( 1.51788304e-17, 0.00000000e+00) ( 6.83412457e-19, 0.00000000e+00)
 ( 1.43114687e-17, 0.00000000e+00) ( 1.45220168e-02, 0.00000000e+00) ( 5.98900826e-18, 0.00000000e+00)
 ( 6.83412457e-19, 0.00000000e+00) ( 5.98900826e-18, 0.00000000e+00) ( 2.54276119e-02, 0.00000000e+00)
-Freqency node & Head of dielectric function(Re, Im):
+Freqency node & Head of dielectric function(Re, Im): 
  0      0.00434915      1.01597355      0.00000000
  1      0.01651082      1.01597280      0.00000000
  2      0.04368656      1.01596799      0.00000000
  3      0.11986471      1.01593145      0.00000000
  4      0.37419746      1.01557206      0.00000000
  5      1.48443851      1.01136361      0.00000000
-The first freqency head tensor:
+The first freqency head tensor: 
 (  1.0128,   0.0000)  (  0.0000,   0.0000)  (  0.0000,   0.0000)
 (  0.0000,   0.0000)  (  1.0128,   0.0000)  (  0.0000,   0.0000)
 (  0.0000,   0.0000)  (  0.0000,   0.0000)  (  1.0224,   0.0000)
 Head tensor diagnostics (iomega=0): trace_over_3=(     1.01597355,     0.00000000) max_abs_diag_delta= 6.39602642e-03 max_abs_offdiag= 1.33533566e-17 max_abs_imag= 0.00000000e+00
 * Success: initalize and calculate lebdev points and q_gamma.
 Wing_mu k Gram (iomega=0): route=full_bz ik=0 k=( 0.000000000000, 0.000000000000, 0.000000000000)
-( 6.06068993e-05, 0.00000000e+00) ( 7.79541824e-20, 0.00000000e+00) ( 8.49354085e-21, 0.00000000e+00)
-( 7.79541824e-20, 0.00000000e+00) ( 6.06068993e-05, 0.00000000e+00) ( 3.10546074e-20, 0.00000000e+00)
-( 8.49354085e-21, 0.00000000e+00) ( 3.10546074e-20, 0.00000000e+00) ( 9.28723231e-05, 0.00000000e+00)
+( 2.80528277e-28, 0.00000000e+00) ( 5.36036825e-32, 0.00000000e+00) (-1.86886630e-28, 0.00000000e+00)
+( 5.36036825e-32, 0.00000000e+00) ( 2.75781649e-35, 0.00000000e+00) (-3.56945968e-32, 0.00000000e+00)
+(-1.86886630e-28, 0.00000000e+00) (-3.56945968e-32, 0.00000000e+00) ( 1.24503035e-28, 0.00000000e+00)
 * Success: calculate wing term.
 Wing_mu diagnostics (iomega=0): max_abs_real= 0.00000000e+00 max_abs_imag= 1.73618223e-02 max_abs_value= 1.73618223e-02 real_over_abs= 0.00000000e+00
 Wing_mu Gram (iomega=0, rows alpha, columns beta):
-( 4.26544347e-04, 0.00000000e+00) ( 5.48632519e-19, 0.00000000e+00) ( 5.97765581e-20, 0.00000000e+00)
-( 5.48632519e-19, 0.00000000e+00) ( 4.26544347e-04, 0.00000000e+00) ( 2.18558735e-19, 0.00000000e+00)
+( 4.26544347e-04, 0.00000000e+00) ( 5.65767556e-19, 0.00000000e+00) ( 5.97765581e-20, 0.00000000e+00)
+( 5.65767556e-19, 0.00000000e+00) ( 4.26544347e-04, 0.00000000e+00) ( 2.18558735e-19, 0.00000000e+00)
 ( 5.97765581e-20, 0.00000000e+00) ( 2.18558735e-19, 0.00000000e+00) ( 6.53624668e-04, 0.00000000e+00)
 Grid type: Minimax time-frequency grids
 Grid size: 6
-Frequency node & weight:
+Frequency node & weight: 
  0      0.0043491527421683      0.0092117434050881
  1      0.0165108162893942      0.0168099201836842
  2      0.0436865618051299      0.0423628598062771
  3      0.1198647097599787      0.1272660165251141
  4      0.3741974610968666      0.4602509086666289
  5      1.4844385140573728      2.3664818944876291
-Time node & weight:
+Time node & weight: 
  0      0.2345129130621654      0.6418582775272456
  1      1.6443784957666312      2.5070235169917408
  2      6.4038134462890781      7.9191870029924685
  3     20.3379373553110590     22.0864755654451415
  4     57.1735109786578093     56.5555266235107297
  5    150.5183850581357774    145.8506180828159700
-t->f transform:
+t->f transform: 
 
  Cosine transform matrix (row: freq, col: time)
 nr = 6, nc = 6
@@ -296,7 +314,7 @@ nr = 6, nc = 6
  2.69444e-01 -2.26646e-01 1.55867e+01 1.08261e+01 -1.75365e+01 1.51573e+01
  -1.55401e-01 4.41312e+00 4.12578e+00 -5.39263e+00 4.48181e+00 -4.38286e+00
  8.01412e-01 1.25081e+00 -1.24320e+00 1.02129e+00 -9.58907e-01 9.98481e-01
-f->t transform:
+f->t transform: 
 
  Cosine transform matrix (row: time, col: freq)
 nr = 6, nc = 6
@@ -307,163 +325,168 @@ nr = 6, nc = 6
  2.88045e-03 2.86813e-03 -7.68106e-03 2.40827e-03 -7.43841e-04 5.37674e-04
  2.21460e-03 -3.00524e-03 9.98349e-04 -3.17055e-04 2.04270e-04 -2.04476e-04
 
+Chi0 method: space-time
 Total count of GFs IJR: 4
-| Number of GFs IJR on Proc    0: 4
+| Number of GFs IJR on Proc    0: 1
+| Number of GFs IJR on Proc    1: 1
+| Number of GFs IJR on Proc    2: 1
+| Number of GFs IJR on Proc    3: 1
 Use LibRI for chi0
 Green's Function sums over all states.
-chi0s for time point 0.234513, spin 0. CPU time: 0.000000 (tensor), 0.000000 (trans). Wall time 0.002865
+chi0s for time point 0.234513, spin 0. CPU time: 0.011569 (tensor), 0.007317 (trans). Wall time 0.019300
 Green's Function sums over all states.
-chi0s for time point 1.644378, spin 0. CPU time: 0.000000 (tensor), 0.000000 (trans). Wall time 0.001805
+chi0s for time point 1.644378, spin 0. CPU time: 0.009191 (tensor), 0.005233 (trans). Wall time 0.014217
 Green's Function sums over all states.
-chi0s for time point 6.403813, spin 0. CPU time: 0.000000 (tensor), 0.000000 (trans). Wall time 0.001794
+chi0s for time point 6.403813, spin 0. CPU time: 0.009335 (tensor), 0.004637 (trans). Wall time 0.014187
 Green's Function sums over all states.
-chi0s for time point 20.337937, spin 0. CPU time: 0.010000 (tensor), 0.000000 (trans). Wall time 0.001800
+chi0s for time point 20.337937, spin 0. CPU time: 0.009541 (tensor), 0.005115 (trans). Wall time 0.014556
 Green's Function sums over all states.
-chi0s for time point 57.173511, spin 0. CPU time: 0.000000 (tensor), 0.000000 (trans). Wall time 0.001861
+chi0s for time point 57.173511, spin 0. CPU time: 0.010312 (tensor), 0.005211 (trans). Wall time 0.015765
 Green's Function sums over all states.
-chi0s for time point 150.518385, spin 0. CPU time: 0.000000 (tensor), 0.000000 (trans). Wall time 0.001862
+chi0s for time point 150.518385, spin 0. CPU time: 0.010617 (tensor), 0.005198 (trans). Wall time 0.015852
 
-Begin to compute_RPA_correlation_blacs_2d  myid: 0
+Begin to compute_RPA_correlation_blacs_2d
 Calculating EcRPA with BLACS/ScaLAPACK 2D
 Finish init RPA blacs 2d
-Vq Time  myid: 0  arr_time: 0.000033  comm_time: 0.000200   block_time: 0.000063   pair_size: 3
- | Total vq time: 0.000308  lri_coul: 0.000034   comm_vq: 0.000200   block_vq: 0.000074
+Vq Time  myid: 0  arr_time: 0.000080  comm_time: 0.002102   block_time: 0.000705   pair_size: 1
+Vq Time  myid: 1  arr_time: 0.000009  comm_time: 0.001570   block_time: 0.000691   pair_size: 1
+Vq Time  myid: 2  arr_time: 0.000133  comm_time: 0.001915   block_time: 0.000678   pair_size: 1
+Vq Time  myid: 3  arr_time: 0.000111  comm_time: 0.001815   block_time: 0.000691   pair_size: 1
+ | Total vq time: 0.003030  lri_coul: 0.000137   comm_vq: 0.002110   block_vq: 0.000783
 Wing_lambda diagnostics (iomega=0): max_abs_real= 0.00000000e+00 max_abs_imag= 5.06551943e-02 max_abs_value= 5.06551943e-02 real_over_abs= 0.00000000e+00
 Wing_lambda Gram (iomega=0, rows alpha, columns beta):
-( 1.16149244e-03, 0.00000000e+00) (-1.98883336e-18, 0.00000000e+00) (-1.29111035e-18, 0.00000000e+00)
-(-1.98883336e-18, 0.00000000e+00) ( 1.16149244e-03, 0.00000000e+00) (-2.82429484e-18, 0.00000000e+00)
-(-1.29111035e-18, 0.00000000e+00) (-2.82429484e-18, 0.00000000e+00) ( 2.95676322e-03, 0.00000000e+00)
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 0.004349, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  0.004349,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.002661  CHI_arr: 0.000039  CHI_comm: 0.000255, CHI_2d: 0.000061, Pi: 0.000031, Det: 0.002268
-| TIME of HW-proj-freq-q: 0.004349, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000016  right_Uchi0U: 0.000013  trace_log_or_avg: 0.002268
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 0.016511, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  0.016511,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.001233  CHI_arr: 0.000042  CHI_comm: 0.000198, CHI_2d: 0.000040, Pi: 0.000044, Det: 0.000904
-| TIME of HW-proj-freq-q: 0.016511, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000019  right_Uchi0U: 0.000023  trace_log_or_avg: 0.000904
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 0.043687, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  0.043687,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.001196  CHI_arr: 0.000038  CHI_comm: 0.000189, CHI_2d: 0.000040, Pi: 0.000044, Det: 0.000880
-| TIME of HW-proj-freq-q: 0.043687, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000020  right_Uchi0U: 0.000023  trace_log_or_avg: 0.000879
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 0.119865, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  0.119865,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.001179  CHI_arr: 0.000037  CHI_comm: 0.000186, CHI_2d: 0.000041, Pi: 0.000050, Det: 0.000860
-| TIME of HW-proj-freq-q: 0.119865, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000036  right_Uchi0U: 0.000012  trace_log_or_avg: 0.000860
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 0.374197, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  0.374197,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.001163  CHI_arr: 0.000035  CHI_comm: 0.000192, CHI_2d: 0.000050, Pi: 0.000026, Det: 0.000854
-| TIME of HW-proj-freq-q: 0.374197, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000013  right_Uchi0U: 0.000012  trace_log_or_avg: 0.000854
-Begin to clean chi0 !!!
-chi0_freq_q size: 2,  freq: 1.484439, q:( 0.000000, 0.000000, 0.000000 )
-| TIME of DET-freq-q:  1.484439,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.001161  CHI_arr: 0.000035  CHI_comm: 0.000182, CHI_2d: 0.000040, Pi: 0.000043, Det: 0.000857
-| TIME of HW-proj-freq-q: 1.484439, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000018  right_Uchi0U: 0.000024  trace_log_or_avg: 0.000857
+( 1.16149244e-03, 0.00000000e+00) ( 5.25838054e-18, 0.00000000e+00) (-7.92684263e-18, 0.00000000e+00)
+( 5.25838054e-18, 0.00000000e+00) ( 1.16149244e-03, 0.00000000e+00) ( 1.06928262e-18, 0.00000000e+00)
+(-7.92684263e-18, 0.00000000e+00) ( 1.06928262e-18, 0.00000000e+00) ( 2.95676322e-03, 0.00000000e+00)
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 0.004349, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  0.004349,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.013456  CHI_arr: 0.000226  CHI_comm: 0.001759, CHI_2d: 0.000827, Pi: 0.000176, Det: 0.009003
+| TIME of HW-proj-freq-q: 0.004349, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000086  right_Uchi0U: 0.000087  trace_log_or_avg: 0.009003
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 0.016511, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  0.016511,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.011971  CHI_arr: 0.000053  CHI_comm: 0.001559, CHI_2d: 0.000790, Pi: 0.000120, Det: 0.008086
+| TIME of HW-proj-freq-q: 0.016511, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000060  right_Uchi0U: 0.000059  trace_log_or_avg: 0.008086
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 0.043687, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  0.043687,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.015023  CHI_arr: 0.000054  CHI_comm: 0.001461, CHI_2d: 0.000992, Pi: 0.000157, Det: 0.005555
+| TIME of HW-proj-freq-q: 0.043687, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000086  right_Uchi0U: 0.000069  trace_log_or_avg: 0.005555
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 0.119865, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  0.119865,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.011724  CHI_arr: 0.000062  CHI_comm: 0.001579, CHI_2d: 0.000633, Pi: 0.000130, Det: 0.005204
+| TIME of HW-proj-freq-q: 0.119865, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000068  right_Uchi0U: 0.000061  trace_log_or_avg: 0.005204
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 0.374197, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  0.374197,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.011795  CHI_arr: 0.000055  CHI_comm: 0.001538, CHI_2d: 0.000824, Pi: 0.000102, Det: 0.005177
+| TIME of HW-proj-freq-q: 0.374197, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000050  right_Uchi0U: 0.000051  trace_log_or_avg: 0.005177
+Begin to clean chi0 !!! 
+chi0_freq_q size: 1,  freq: 1.484439, q:( 0.000000, 0.000000, 0.000000 )
+| TIME of DET-freq-q:  1.484439,  q: ( 0.000000, 0.000000, 0.000000)  TOT: 0.011784  CHI_arr: 0.000054  CHI_comm: 0.001466, CHI_2d: 0.000831, Pi: 0.000098, Det: 0.005154
+| TIME of HW-proj-freq-q: 1.484439, q: ( 0.000000, 0.000000, 0.000000)  left_chi0U: 0.000046  right_Uchi0U: 0.000051  trace_log_or_avg: 0.005154
 RPA correlation energy (Hartree)
 | Weighted contribution from each k:
-| (         0,         0,         0): (-0.0615095082056646,0)
-| Gamma EcRPA contribution:  -6.150950820566e-02   0.000000000000e+00
-| Total EcRPA including q=0:  -6.150950820566e-02
+| (         0,         0,         0): (-0.0615094758283993,0)
+| Gamma EcRPA contribution:  -6.150947582840e-02   0.000000000000e+00
+| Total EcRPA including q=0:  -6.150947582840e-02
 | Total EcRPA excluding q=0:   0.000000000000e+00
 | use_rpa_gamma = true
-| Total EcRPA:       -0.061509508
-Finalizing LibRPA global environment at [2026-10-09 20:42:46.190]
-Entry                                             #calls       CPU time (s)       Wall time (s)
+| Total EcRPA:       -0.061509476
+Finalizing LibRPA global environment at [2026-12-30 03:13:13.102]
+Entry                                             #calls       CPU time (s)       Wall time (s)     
 ----------------------------------------------------------------------------------------------------
-Total for driver                                  1            0.1200             0.1659
- Driver Read Input Parameters                     1             0.0000             0.0005
- Driver Read Task-Common Input Data               1             0.0100             0.0083
-  DFT SCF eigenvalues/occupations                 1              0.0000             0.0004
-   api_set_scf_dimension                          1               0.0000             0.0001
-   api_set_wg_ekb_efermi                          1               0.0000             0.0000
-  Structure                                       1              0.0000             0.0003
-   api_set_latvec_and_G                           1               0.0000             0.0001
-   api_set_atoms                                  1               0.0000             0.0000
-  BZ sampling                                     1              0.0000             0.0002
-   api_set_kgrids_kvec                            1               0.0000             0.0000
-   api_set_kq_mapping                             1               0.0000             0.0000
-  Basis (wave-function and auxiliary)             1              0.0000             0.0004
-   api_set_basis_convention                       1               0.0000             0.0000
-   api_set_ao_basis_wfc                           1               0.0000             0.0000
-   api_set_ao_basis_aux                           1               0.0000             0.0000
-  SCF eigenvectors                                1              0.0000             0.0048
-   driver_read_eigenvector_kblacs_2d              1               0.0000             0.0047
-    redistribute_meanfield_eigvecs_kblacs_opt     1                0.0000             0.0009
-  driver_read_ri                                  1              0.0100             0.0021
-   driver_read_Cs                                 1               0.0000             0.0006
-    handle_Cs_file_dry                            1                0.0000             0.0002
-    handle_Cs_file                                1                0.0000             0.0001
-     api_set_lri_coeff                            4                 0.0000             0.0000
-   api_set_ao_basis_aux_shrink                    1               0.0000             0.0000
-   read_Cs_shrink                                 1               0.0000             0.0004
-    handle_Cs_file_dry                            1                0.0000             0.0001
-    handle_Cs_file                                1                0.0000             0.0001
-     api_set_lri_coeff_shrink                     4                 0.0000             0.0000
-   Load shrink transformation                     1               0.0000             0.0004
-    handle_sinvS_file                             1                0.0000             0.0002
-   driver_read_Vq                                 1               0.0100             0.0004
-    read_Vq_row_v1                                1                0.0000             0.0003
-     api_set_aux_bare_coulomb_k_atom_pair_packed  3                 0.0000             0.0000
- api_get_imaginary_freq_grids                     1             0.0500             0.0450
-  initialize_ds_tfgrids                           1              0.0500             0.0449
- cal_head                                         1             0.0000             0.0001
- cal_wing_mu                                      1             0.0000             0.0042
-  headwing_transform_Cs2mnk_kblacs_para           1              0.0000             0.0031
-   headwing_Cs_fourier_world                      1               0.0000             0.0001
-   headwing_Cs_ijk_redist                         1               0.0000             0.0016
-  Comm_wing                                       1              0.0000             0.0000
- api_get_rpa_correlation_energy                   1             0.0500             0.0855
-  initialize_ds_tfgrids                           1              0.0300             0.0324
-  initialize_ds_atpairs_local                     1              0.0000             0.0001
-  redistribute_coulomb_blacs2ap                   1              0.0000             0.0000
-  initialize_ds_headwing                          1              0.0000             0.0000
-  initialize_ds_chi0                              1              0.0000             0.0000
-  Build response function chi0                    1              0.0100             0.0130
-   Loop over LibRI                                1               0.0100             0.0127
-    create_chi0_q_blocks                          1                0.0000             0.0001
-    chi0_libri_routing_set_parallel               1                0.0000             0.0002
-    Set Cs                                        1                0.0000             0.0001
-    chi0_libri_routing_prepare_gf_index           1                0.0000             0.0001
-     index_scheduler_init_pairs_unordered_map     1                 0.0000             0.0000
-     index_scheduler_ids_rc                       1                 0.0000             0.0000
-     index_scheduler_compute_map                  1                 0.0000             0.0000
-     index_scheduler_flatten                      1                 0.0000             0.0000
-    chi0_gf_pos_entry_wait                        6                0.0000             0.0000
-    build_gf_Rt_libri_kblacs_para                 12               0.0100             0.0012
-     get_gf_cplx_imagtimes_Rs_kblacs_para         12                0.0000             0.0009
-      gf_check_same_imagtimes                     12                 0.0000             0.0000
-      gf_collect_Rs                               12                 0.0000             0.0000
-      gf_check_kpoint_distribution                12                 0.0000             0.0000
-      gf_workspace_init                           12                 0.0000             0.0001
-      gf_scale_wfc                                12                 0.0000             0.0001
-      pgemm_wfc_scaled_wfc_h                      12                 0.0000             0.0004
-       pgemm_entry_wait                           12                  0.0000             0.0000
-       pgemm                                      12                  0.0000             0.0002
-       pgemm_exit_wait                            12                  0.0000             0.0000
-       pgemr2d                                    12                  0.0000             0.0001
-       pgemr2d_exit_wait                          12                  0.0000             0.0000
-      gf_pack_kmat                                12                 0.0000             0.0000
-      gf_k_to_R_local                             12                 0.0000             0.0001
-      gf_k_to_R_reduce                            12                 0.0000             0.0000
-      gf_store_R                                  12                 0.0000             0.0000
-     fill_ap_map_from_blacs_dist_scheduler        12                0.0100             0.0001
-    chi0_gf_neg_entry_wait                        6                0.0000             0.0000
-    chi0_set_Gs                                   6                0.0000             0.0003
-    chi0_cal_entry_wait                           6                0.0000             0.0000
-    Call cal_chi0s                                6                0.0000             0.0042
-    chi0_libri_routing_free_gf                    6                0.0000             0.0002
-    chi0_collect_entry_wait                       6                0.0000             0.0000
-    Collect R blocks                              6                0.0000             0.0002
-    chi0_libri_routing_ft_Rq                      6                0.0000             0.0003
-    Do shrink transformation                      6                0.0000             0.0039
-    chi0_libri_routing_ft_tw                      6                0.0000             0.0003
-    chi0_tau_malloc_trim                          6                0.0000             0.0001
-  chi0_release_free                               1              0.0000             0.0000
-  Compute RPA correlation Energy                  1              0.0100             0.0397
-   compute_RPA_correlation_blacs_2d               1               0.0100             0.0396
-    power_hemat_blacs_real                        1                0.0000             0.0303
-     power_hemat_blacs_1                          1                 0.0000             0.0233
-     power_hemat_blacs_2                          1                 0.0000             0.0063
-     power_hemat_blacs_3                          1                 0.0000             0.0000
-     power_hemat_blacs_4                          1                 0.0000             0.0006
-    cal_wing                                      1                0.0000             0.0001
-    cal_rpa_chi0v_schur                           6                0.0000             0.0006
+Total for driver                                  1            0.3064             0.3105            
+ Driver Read Input Parameters                     1             0.0002             0.0002           
+ Driver Read Task-Common Input Data               1             0.0062             0.0062           
+  DFT SCF eigenvalues/occupations                 1              0.0006             0.0006          
+   api_set_scf_dimension                          1               0.0004             0.0004         
+   api_set_wg_ekb_efermi                          1               0.0000             0.0000         
+  Structure                                       1              0.0005             0.0005          
+   api_set_latvec_and_G                           1               0.0002             0.0002         
+   api_set_atoms                                  1               0.0002             0.0002         
+  BZ sampling                                     1              0.0003             0.0003          
+   api_set_kgrids_kvec                            1               0.0002             0.0002         
+   api_set_kq_mapping                             1               0.0000             0.0000         
+  Basis (wave-function and auxiliary)             1              0.0003             0.0003          
+   api_set_basis_convention                       1               0.0001             0.0001         
+   api_set_ao_basis_wfc                           1               0.0001             0.0001         
+   api_set_ao_basis_aux                           1               0.0000             0.0000         
+  SCF eigenvectors                                1              0.0027             0.0027          
+   driver_read_eigenvector_kblacs_2d              1               0.0026             0.0026         
+    redistribute_meanfield_eigvecs_kblacs_opt     1                0.0004             0.0004        
+  driver_read_ri                                  1              0.0016             0.0017          
+   driver_read_Cs                                 1               0.0004             0.0004         
+    handle_Cs_file_dry                            1                0.0001             0.0001        
+    handle_Cs_file                                1                0.0002             0.0002        
+     api_set_lri_coeff                            1                 0.0001             0.0001       
+   api_set_ao_basis_aux_shrink                    1               0.0000             0.0000         
+   read_Cs_shrink                                 1               0.0002             0.0002         
+    handle_Cs_file_dry                            1                0.0000             0.0000        
+    handle_Cs_file                                1                0.0001             0.0001        
+     api_set_lri_coeff_shrink                     1                 0.0000             0.0000       
+   Load shrink transformation                     1               0.0003             0.0003         
+    handle_sinvS_file                             1                0.0002             0.0002        
+   driver_read_Vq                                 1               0.0004             0.0004         
+    read_Vq_row_v1                                1                0.0002             0.0002        
+     api_set_aux_bare_coulomb_k_atom_pair_packed  1                 0.0001             0.0001       
+ api_get_imaginary_freq_grids                     1             0.0525             0.0538           
+  initialize_ds_tfgrids                           1              0.0525             0.0538          
+ cal_head                                         1             0.0002             0.0002           
+ cal_wing_mu                                      1             0.0167             0.0167           
+  headwing_transform_Cs2mnk_kblacs_para           1              0.0156             0.0156          
+   headwing_Cs_fourier_world                      1               0.0003             0.0003         
+   headwing_Cs_ijk_redist                         1               0.0034             0.0033         
+  Comm_wing                                       1              0.0000             0.0000          
+ api_get_rpa_correlation_energy                   1             0.2242             0.2251           
+  initialize_ds_tfgrids                           1              0.0380             0.0380          
+  initialize_ds_atpairs_local                     1              0.0006             0.0006          
+  redistribute_coulomb_blacs2ap                   1              0.0000             0.0000          
+  initialize_ds_headwing                          1              0.0000             0.0000          
+  initialize_ds_chi0                              1              0.0001             0.0001          
+  Build response function chi0                    1              0.1008             0.1018          
+   Loop over LibRI                                1               0.1003             0.1013         
+    create_chi0_q_blocks                          1                0.0002             0.0002        
+    chi0_libri_routing_set_parallel               1                0.0008             0.0008        
+    Set Cs                                        1                0.0032             0.0036        
+    chi0_libri_routing_prepare_gf_index           1                0.0011             0.0011        
+     index_scheduler_init_pairs_unordered_map     1                 0.0001             0.0001       
+     index_scheduler_ids_rc                       1                 0.0000             0.0000       
+     index_scheduler_compute_map                  1                 0.0000             0.0000       
+     index_scheduler_flatten                      1                 0.0000             0.0000       
+    chi0_gf_pos_entry_wait                        6                0.0023             0.0023        
+    build_gf_Rt_libri_kblacs_para                 12               0.0078             0.0078        
+     get_gf_cplx_imagtimes_Rs_kblacs_para         12                0.0066             0.0066       
+      gf_check_same_imagtimes                     12                 0.0003             0.0003      
+      gf_collect_Rs                               12                 0.0001             0.0001      
+      gf_check_kpoint_distribution                12                 0.0000             0.0000      
+      gf_workspace_init                           12                 0.0003             0.0003      
+      gf_scale_wfc                                12                 0.0001             0.0001      
+      pgemm_wfc_scaled_wfc_h                      12                 0.0050             0.0050      
+       pgemm_entry_wait                           12                  0.0005             0.0005     
+       pgemm                                      12                  0.0015             0.0015     
+       pgemm_exit_wait                            12                  0.0001             0.0001     
+       pgemr2d                                    12                  0.0026             0.0026     
+       pgemr2d_exit_wait                          12                  0.0001             0.0001     
+      gf_pack_kmat                                12                 0.0000             0.0000      
+      gf_k_to_R_local                             12                 0.0001             0.0001      
+      gf_k_to_R_reduce                            12                 0.0000             0.0000      
+      gf_store_R                                  12                 0.0001             0.0001      
+     fill_ap_map_from_blacs_dist_scheduler        12                0.0005             0.0005       
+    chi0_gf_neg_entry_wait                        6                0.0003             0.0003        
+    chi0_set_Gs                                   6                0.0266             0.0263        
+    chi0_cal_entry_wait                           6                0.0040             0.0040        
+    Call cal_chi0s                                6                0.0045             0.0046        
+    chi0_libri_routing_free_gf                    6                0.0003             0.0003        
+    chi0_collect_entry_wait                       6                0.0034             0.0034        
+    Collect R blocks                              6                0.0098             0.0102        
+     chi0_collect_comm_map2_first                 6                 0.0094             0.0098       
+    chi0_libri_routing_ft_Rq                      6                0.0008             0.0008        
+    Do shrink transformation                      6                0.0308             0.0313        
+    chi0_libri_routing_ft_tw                      6                0.0005             0.0005        
+    chi0_tau_malloc_trim                          6                0.0001             0.0001        
+  chi0_release_free                               1              0.0002             0.0002          
+  Compute RPA correlation Energy                  1              0.0841             0.0840          
+   compute_RPA_correlation_blacs_2d               1               0.0840             0.0839         
+    power_hemat_la_real                           1                0.0036             0.0036        
+     power_hemat_la_real_scalapack                1                 0.0034             0.0034       
+    cal_wing                                      1                0.0006             0.0006        
+    rpa_body_schur                                6                0.0048             0.0048        
 libRPA finished successfully
