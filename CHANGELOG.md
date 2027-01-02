@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- Fixed `Exx::build` dropping distributed `V(R)` Coulomb blocks on unreduced
+  k-meshes (such as Γ-only) across multiple MPI ranks when symmetry reduction
+  is active (`use_symmetry_exx`). The obsolete local irreducible-sector
+  heuristic could match a rank's distributed blocks, restore them, and
+  partition them as if every rank held the full map, silently producing wrong
+  exchange matrices. Present in v0.7.0 through v0.10.0.
+
 - Fixed Coulomb screening, missing-block handling, and compressed-GW unfolding
   errors. Most affect positive `vq_threshold` or sparse v1 inputs where the
   producer omits zero blocks; the compressed-GW unfolding fixes also affect
