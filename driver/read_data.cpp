@@ -41,6 +41,7 @@
 #include "../src/utils/constants.h"
 #include "../src/api/instance_manager.h"
 #include "../src/core/meanfield_mpi.h"
+#include "../src/core/thermal_occupation.h"
 #include "../src/io/aux_basis_summary.h"
 #include "../src/io/fs.h"
 #include "../src/io/global_io.h"
@@ -1758,4 +1759,40 @@ void read_scf_occ_eigenvalues(const string &file_path, MeanField &mf, bool use_s
 {
     librpa::reader::read_scf_occ_eigenvalues(file_path, mf, use_spinor_wfc,
                                            source_ik_for_target, source_n_kpoints);
+}
+
+double validate_band_out_thermal_occupations(const double kbt_ha)
+{
+    if (!std::isfinite(kbt_ha) || kbt_ha <= 0.0)
+        throw LIBRPA_RUNTIME_ERROR("thermal grid beta must give a positive finite kBT");
+    const auto pds = librpa_int::api::get_dataset_instance(driver::h);
+    const auto &mf = pds->mf;
+    const auto &kweights = pds->pbc.weight_k;
+    const int n_spins = mf.get_n_spins();
+    const int n_kpoints = mf.get_n_kpoints();
+    const int n_bands = mf.get_n_states();
+    if (n_spins <= 0 || n_kpoints <= 0 || n_bands <= 0 ||
+        kweights.size() != static_cast<std::size_t>(n_kpoints))
+        throw LIBRPA_RUNTIME_ERROR(
+            "thermal occupation check requires loaded band_out dimensions and k weights");
+    for (const double weight : kweights)
+        if (!std::isfinite(weight) || weight <= 0.0)
+            throw LIBRPA_RUNTIME_ERROR("thermal occupation check requires positive k weights");
+    // The collinear spin-degenerate band_out occupation is twice the fraction;
+    // spin-polarized and spinor inputs have one state per band.
+    const double max_occupation = (n_spins == 1 && mf.get_n_spinor() == 1) ? 2.0 : 1.0;
+    std::vector<librpa_int::ThermalOccupationSample> samples;
+    samples.reserve(static_cast<std::size_t>(n_spins) * n_kpoints * n_bands);
+    for (int is = 0; is < n_spins; ++is)
+        for (int ik = 0; ik < n_kpoints; ++ik)
+            for (int ib = 0; ib < n_bands; ++ib)
+                samples.push_back(
+                    {mf.get_eigenvals()[is](ik, ib),
+                     mf.get_weight()[is](ik, ib) * static_cast<double>(n_kpoints),
+                     static_cast<double>(n_kpoints) * kweights[static_cast<std::size_t>(ik)]});
+    // Producer band_out files store a limited number of occupation digits.
+    constexpr double occupation_tolerance = 1.0e-8;
+    return librpa_int::validate_thermal_occupations(
+        kbt_ha, mf.get_efermi(), max_occupation, mf.get_efermi(), samples.size(), samples,
+        occupation_tolerance);
 }

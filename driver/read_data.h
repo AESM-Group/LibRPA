@@ -115,6 +115,13 @@ void read_stru(const std::string &file_path);
 void read_bz_sampling(const std::string &file_path);
 void read_bz_sampling_from_stru(const std::string &file_path);
 
+//! Check the already-loaded `band_out` occupations against a Fermi-Dirac
+//! distribution at kBT (Ha). `band_out` supplies the Fermi level, eigenvalues,
+//! occupations and dimensions, so no producer sidecar is needed. This is an
+//! input-contract check only: installing an FD reference into the mean field
+//! belongs to a later step. Returns the maximum normalized occupation error.
+double validate_band_out_thermal_occupations(double kbt_ha);
+
 void read_basis_wfc_aux(const std::string &input_dir, const std::string &fn_basis,
                         const std::string &fn_basis_wfc, const std::string &fn_basis_aux);
 

@@ -2,13 +2,18 @@
 
 #include "driver.h"
 #include "read_data.h"
+#include "reader_thermal_grid.h"
+#include "reader_thermal_gw_grid.h"
 #include "inputfile.h"
 #include "task.h"
 
 #include <mpi.h>
 #include <omp.h>
+#include <algorithm>
+#include <cmath>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -272,6 +277,59 @@ int main(int argc, char **argv)
             lib_printf_root("\n");
             profiler.stop("driver_bz");
 
+            if (!driver_params.fn_thermal_tau_grid.empty() ||
+                !driver_params.fn_thermal_gw_grid.empty())
+            {
+                profiler.start("driver_thermal_grid", "Finite-T grid contract validation");
+                // All ranks parse and validate before any later collective. A
+                // rank-local read or validation error is propagated to every rank.
+                double thermal_beta = 0.0;
+                collective_all_stage(
+                    mpi_comm_global_h, "finite-T grid input validation",
+                    [&]
+                    {
+                        double beta = 0.0;
+                        if (!driver_params.fn_thermal_tau_grid.empty())
+                        {
+                            const auto grid = driver::read_external_thermal_grid(
+                                join_path(driver_params.input_dir,
+                                          driver_params.fn_thermal_tau_grid));
+                            driver::validate_external_thermal_grid(grid, opts);
+                            beta = grid.beta_ha_inv;
+                        }
+                        if (!driver_params.fn_thermal_gw_grid.empty())
+                        {
+                            const auto gw = driver::read_external_thermal_gw_grid(
+                                join_path(driver_params.input_dir,
+                                          driver_params.fn_thermal_gw_grid));
+                            driver::validate_external_thermal_gw_grid(gw, opts);
+                            if (beta > 0.0 &&
+                                std::abs(gw.beta_ha_inv - beta) >
+                                    64.0 * std::numeric_limits<double>::epsilon() *
+                                        std::max({1.0, gw.beta_ha_inv, beta}))
+                                throw std::runtime_error(
+                                    "thermal tau and GW grids report different beta");
+                            beta = gw.beta_ha_inv;
+                        }
+                        // band_out is the temperature reference: its occupations
+                        // must follow the Fermi-Dirac profile at kBT = 1/beta.
+                        const double max_error = validate_band_out_thermal_occupations(1.0 / beta);
+                        if (!std::isfinite(max_error))
+                            throw std::runtime_error("thermal occupation check returned nonfinite error");
+                        thermal_beta = beta;
+                    });
+                lib_printf_root("Finite-T grid contract validated (kBT = %.10e Ha, beta = %.10e 1/Ha); "
+                                "calculation support is deferred to a later step\n",
+                                1.0 / thermal_beta, thermal_beta);
+                profiler.stop("driver_thermal_grid");
+                // Runtime installation of these grids is a later stacked step.
+                // Stop here instead of reading basis/eigenvector/RI datasets for
+                // a calculation that cannot run on this grid type yet.
+                throw std::runtime_error(
+                    "finite-T grid contract validated; calculation support is deferred to a "
+                    "later step (runtime grid installation is not available in this revision)");
+            }
+
             profiler.start("driver_basis", "Basis (wave-function and auxiliary)");
             if (task == task_t::cRPA && driver_params.crpa_analysis_only)
                 reader_basis_wfc(join_path(driver_params.input_dir, driver_params.fn_basis_wfc));
@@ -353,6 +411,7 @@ int main(int argc, char **argv)
         lib_printf_root("Common data parsed, task %s will begin\n", driver_params.task.c_str());
         lib_printf_root("%s: %s\n", driver_params.task.c_str(), get_task_string(task).c_str());
         mpi_comm_global_h.barrier();
+
         profiler.stop("driver_read_common_input_data");
 
         int any_failed = run_task_and_catch(task);

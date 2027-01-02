@@ -40,6 +40,25 @@ struct DriverParams
     //! `./`
     std::string input_dir;
 
+    //! Optional `LIBRPA_THERMAL_TAU_V1` or `LIBRPA_THERMAL_RPA_V1` file name,
+    //! relative to input_dir. This step only parses and validates the contract;
+    //! installing the grid into the response path belongs to a later step.
+    //! Requires task=rpa, g0w0 or g0w0_band and tfgrids_type=fd_matsubara.
+    //! @par Default
+    //! empty (disabled)
+    //! @par Status
+    //! Experimental: validation only, no calculation support yet
+    std::string fn_thermal_tau_grid;
+
+    //! Optional `LIBRPA_THERMAL_GW_V1` file name, relative to input_dir.
+    //! This step only parses and validates the operator contract; its dimensions
+    //! are independent of nfreq/ntau.
+    //! @par Default
+    //! empty (disabled)
+    //! @par Status
+    //! Experimental: validation only, no calculation support yet
+    std::string fn_thermal_gw_grid;
+
     //! Verbosity level for driver output.
     //!
     //! It is parsed to the global API function `set_output_level`.

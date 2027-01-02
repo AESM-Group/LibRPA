@@ -281,6 +281,14 @@ static void validate_input_parameters()
             throw std::runtime_error(
                 "A positive hartree_check_tolerance requires hartree_fn_reference");
     }
+    if (!params.fn_thermal_tau_grid.empty() || !params.fn_thermal_gw_grid.empty())
+    {
+        if (task != "rpa" && task != "g0w0" && task != "g0w0_band")
+            throw std::runtime_error(
+                "thermal grid files require task=rpa, g0w0 or g0w0_band");
+        if (driver::opts.tfgrids_type != LIBRPA_TFGRID_FD_MATSUBARA)
+            throw std::runtime_error("thermal grid files require tfgrids_type=fd_matsubara");
+    }
     if (params.output_gw_spec_func)
     {
         if (params.sf_omega_step <= 0.0)
@@ -483,6 +491,10 @@ void parse_inputfile_to_params(const std::string &fn)
     parser.parse_string("input_preset", driver_params.input_preset, "fhi-aims", flag);
     driver_params.apply_input_preset();
     _parse_string_post(driver_params, input_dir, check_dirpath);
+    // Read the complete assigned value so filenames containing '+' or other
+    // punctuation are not truncated by the generic string regex.
+    get_last_assigned_value(parser, "fn_thermal_tau_grid", driver_params.fn_thermal_tau_grid);
+    get_last_assigned_value(parser, "fn_thermal_gw_grid", driver_params.fn_thermal_gw_grid);
     _parse_double(driver_params, cs_threshold);
     _parse_bool(driver_params, output_energy_qp);
     _parse_int(driver_params, i_state_low);
