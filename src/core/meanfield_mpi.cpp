@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
 #include "../math/lapack_connector.h"
 #include "../math/matrix_m.h"
@@ -1380,6 +1381,7 @@ class StarFourierBatch
     std::size_t elements_;
     bool ready_ = false;
     bool prepared_ = true;
+    bool fft_failed_ = false;
 
 public:
     StarFourierBatch(const SymmetryContext &ctx, const std::vector<int> &counts,
@@ -1402,17 +1404,20 @@ public:
 
     //! False only when preparation threw (normally bad_alloc on this rank).
     bool prepared() const { return prepared_; }
+    //! Set when the local transform threw; agreed at a common stage before reduce.
+    bool fft_failed() const { return fft_failed_; }
     bool enabled() const { return mesh_.has_value(); }
     bool ready() const { return ready_; }
     //! Common fallback: drop the FFT workspace and use direct phase sums.
     void disable()
     {
         mesh_.reset();
-        local_k_.clear();
-        cells_.clear();
-        slots_.clear();
+        std::vector<K>().swap(local_k_);
+        std::vector<R>().swap(cells_);
+        std::vector<std::size_t>().swap(slots_);
         std::vector<cplxdb>().swap(data_);
         ready_ = false;
+        fft_failed_ = false;
     }
     void append(const K &k, const symmetry_atom_block_matrix_map_t &blocks,
                 const std::map<atpair_t, std::size_t> &offsets, double scale)
@@ -1433,24 +1438,39 @@ public:
 
     void copy_to(std::size_t start, int count, std::vector<cplxdb> &dest)
     {
-        if (!ready_ && elements_ && !local_k_.empty())
+        // The transform runs on the first call, after every rank appended its
+        // local k-star images. Its scratch allocation is rank-local, so a
+        // failure must not escape here: the caller agrees on it at a common
+        // stage before the Fourier-result reduction and, if needed, all ranks
+        // recompute the same buffers with the direct phase sum.
+        if (!ready_ && elements_ && !local_k_.empty() && !fft_failed_)
         {
-            SpatialFFT fft(SpatialFFT::Kind::q_to_r, *mesh_, Matrix3::IDENTITY, local_k_);
-            std::vector<SpatialFFT::QSource> src;
-            std::vector<cplxdb *> dst;
-            for (std::size_t i = 0; i < local_k_.size(); ++i)
-                src.push_back({data_.data() + i * elements_, false});
-            for (std::size_t i = 0; i < cells_.size(); ++i)
-                dst.push_back(data_.data() + i * elements_);
-            // The occupations include the k weight and append divided it
-            // among the images. Cancel the inverse FFT normalization once.
-            fft.q_to_r(cells_, src, dst, elements_,
-                       static_cast<double>((*mesh_)[0]) * (*mesh_)[1] * (*mesh_)[2]);
-            global::ofs_myid << "Mean-field k-star FFT: local_members=" << local_k_.size()
-                             << " cells=" << cells_.size() << " elements=" << elements_ << '\n';
+            try
+            {
+                SpatialFFT fft(SpatialFFT::Kind::q_to_r, *mesh_, Matrix3::IDENTITY, local_k_);
+                std::vector<SpatialFFT::QSource> src;
+                std::vector<cplxdb *> dst;
+                src.reserve(local_k_.size());
+                dst.reserve(cells_.size());
+                for (std::size_t i = 0; i < local_k_.size(); ++i)
+                    src.push_back({data_.data() + i * elements_, false});
+                for (std::size_t i = 0; i < cells_.size(); ++i)
+                    dst.push_back(data_.data() + i * elements_);
+                // The occupations include the k weight and append divided it
+                // among the images. Cancel the inverse FFT normalization once.
+                fft.q_to_r(cells_, src, dst, elements_,
+                           static_cast<double>((*mesh_)[0]) * (*mesh_)[1] * (*mesh_)[2]);
+                global::lib_printf_root(
+                    "Mean-field k-star FFT: local_members=%zu cells=%zu elements=%zu\n",
+                    local_k_.size(), cells_.size(), elements_);
+            }
+            catch (...)
+            {
+                fft_failed_ = true;
+            }
         }
         ready_ = true;
-        if (!elements_) return;
+        if (!elements_ || fft_failed_) return;
         for (int i = 0; i < count; ++i)
             std::copy_n(data_.data() + slots_[start + i] * elements_, elements_,
                         dest.data() + i * elements_);
@@ -1484,19 +1504,36 @@ private:
         if (cells_.size() > n || cells_.size() <= 1) return;
         mesh_ = mesh;
         data_.resize(n * elements_);
+        // Reserve during protected preparation: append() runs inside the
+        // unequal-length local k loops and must never allocate on a subset of
+        // ranks after the common agreement has selected a path.
+        local_k_.reserve(n);
     }
 };
 
 //! Collective participation for the reduced-star Fourier workspace. Agree on
-//! preparation over comm_global_h before any rank enters its local k loop; if
-//! any rank failed the extra allocation, all ranks take the direct phase-sum
-//! fallback so no k-point group can be left waiting in a reduction.
-static void agree_star_fourier_batch(StarFourierBatch &batch,
-                                    const MpiCommHandler &comm_global_h)
+//! preparation and on local transform failures over comm_global_h before any
+//! rank enters its local k loop or a Fourier-result reduction; if any rank
+//! failed, all ranks take the direct phase-sum fallback so no k-point group
+//! can be left waiting in a reduction. Returns true when a common fallback
+//! was selected (the caller may then need to recompute its ordered buffers).
+static bool agree_star_fourier_batch(StarFourierBatch &batch,
+                                     const MpiCommHandler &comm_global_h)
 {
-    int ok = batch.prepared() ? 1 : 0;
-    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, comm_global_h.comm);
-    if (!ok) batch.disable();
+    // Keep preparation and transform statuses separate: the latter is only
+    // known after all ranks left their local k loops, and it is the failure
+    // that must be propagated before the Fourier-result reduction.
+    int status[2] = {batch.prepared() ? 1 : 0, batch.fft_failed() ? 0 : 1};
+    MPI_Allreduce(MPI_IN_PLACE, status, 2, MPI_INT, MPI_MIN, comm_global_h.comm);
+    if (status[0] && !status[1])
+        global::lib_printf_root(
+            "Mean-field k-star FFT transform failed after preparation; selecting a common direct fallback\n");
+    if (!status[0] || !status[1])
+    {
+        batch.disable();
+        return true;
+    }
+    return false;
 }
 
 std::map<Vector3_Order<int>, Matz> get_symmetry_restored_dmat_cplx_Rs_kblacs_para(
@@ -1608,6 +1645,11 @@ std::map<Vector3_Order<int>, Matz> get_symmetry_restored_dmat_cplx_Rs_kblacs_par
         }
         std::vector<cplxdb> buffer(count, C_ZERO);
 
+        // The same local traversal either fills the Fourier batch or, after an
+        // agreed common fallback, recomputes the direct phase sums. Keeping it
+        // callable twice avoids any rank-local recovery inside the k loops.
+        const auto accumulate = [&]()
+        {
         for (int ik_local = 0; !batch.ready() && ik_local != nk_local; ++ik_local)
         {
             const int ik = iks_local[ik_local];
@@ -1737,8 +1779,22 @@ std::map<Vector3_Order<int>, Matz> get_symmetry_restored_dmat_cplx_Rs_kblacs_par
                 }
             }
         }
+        };
+        accumulate();
 
-        if (batch.enabled()) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
+        const bool had_batch = batch.enabled();
+        if (had_batch) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
+        // Common stage outside the unequal-length local k loops and before the
+        // Fourier-result reduction: a transform allocation that failed on one
+        // rank is now visible everywhere, so all ranks recompute together.
+        const bool fell_back = agree_star_fourier_batch(batch, kblacs_ctxt.comm_global_h);
+        if (had_batch && fell_back)
+        {
+            // Ranks whose transform succeeded already received copy_to()
+            // output; clear it so every rank accumulates the same direct sum.
+            std::fill(buffer.begin(), buffer.end(), C_ZERO);
+            accumulate();
+        }
         if (kblacs_ctxt.comm_kpoint_h.myid == pid)
         {
             kblacs_ctxt.comm_kpoint_h.reduce(
@@ -2425,6 +2481,10 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
             }
             std::vector<cplxdb> buffer(count, C_ZERO);
 
+            // As in the density builder, the local traversal can be repeated
+            // after an agreed fallback without any rank-local recovery.
+            const auto accumulate = [&]()
+            {
             for (int ik_local = 0; !batch.ready() && ik_local != nk_local; ++ik_local)
             {
                 const int ik = iks_local[ik_local];
@@ -2570,11 +2630,29 @@ get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
                 }
             }
 
+            };
+            accumulate();
+
             // Cell and k-point counts have already been reduced; agree on
             // scaling failures before the Fourier-result reduction below.
             finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
                                      kblacs_ctxt.comm_global_h);
-            if (batch.enabled()) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
+            const bool had_batch = batch.enabled();
+            if (had_batch) batch.copy_to(static_cast<std::size_t>(pid) * nR_max, nR_this, buffer);
+            // Common stage outside the unequal-length local k loops and before
+            // the Fourier-result reduction: propagate a local transform
+            // failure globally, then recompute the direct sums on every rank.
+            const bool fell_back = agree_star_fourier_batch(batch, kblacs_ctxt.comm_global_h);
+            if (had_batch && fell_back)
+            {
+                global_scaling_ok = 1;
+                global_scaling_error.clear();
+                // The successful ranks already received copy_to() output.
+                std::fill(buffer.begin(), buffer.end(), C_ZERO);
+                accumulate();
+                finish_gf_scaling_status(global_scaling_ok, global_scaling_error,
+                                         kblacs_ctxt.comm_global_h);
+            }
             if (kblacs_ctxt.comm_kpoint_h.myid == pid)
             {
                 kblacs_ctxt.comm_kpoint_h.reduce(

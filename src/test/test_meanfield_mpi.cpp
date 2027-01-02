@@ -12,6 +12,7 @@
 #include <iterator>
 #include <map>
 #include <new>
+#include <omp.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1259,7 +1260,9 @@ static void test_reduced_kstar_two_owner_signs(const int inject_target)
             ? std::vector<Vector3_Order<int>>{{-1, 0, 0}, {0, 0, 0}}
             : std::vector<Vector3_Order<int>>{{1, 0, 0}};
     const auto desc_wfc = context.create_array_desc(2, 1, 2, 1);
-    const auto desc_dm = context.create_array_desc(2, 2, 1, 1);
+    // Automatic blocking gives 1x2 blocks on the 2x1 BLACS grid, so both
+    // consecutive flags required by the distribution helper hold in Debug.
+    const auto desc_dm = context.create_array_desc(2, 2);
     const auto mf = build_three_point_reduced_meanfield(context);
     const auto mf_full = build_three_point_full_bz_meanfield();
 
@@ -1289,18 +1292,32 @@ static void test_reduced_kstar_two_owner_signs(const int inject_target)
     std::size_t elements = 0;
     for (const auto &pair : sched.atpairs)
         elements += basis.get_atom_nb(pair.first) * basis.get_atom_nb(pair.second);
-    // arm_batch() targets exactly the StarFourierBatch data_ allocation on
-    // rank 0. inject_target 1 hits the density builder, 2 the GF builder.
-    const auto arm_batch = [&](const int target) {
+    // Exact-size injection on rank 0, reported as a preparation or a
+    // transform failure rather than as one particular allocation:
+    //   inject_target 1/2 -> an allocation during protected preparation of
+    //     the density/GF builder. The 96-byte hook can be consumed by the
+    //     k-fraction staging vector before the dense batch buffer is sized;
+    //     either way preparation fails collectively on one rank.
+    //   inject_target 3/4 -> the SpatialFFT scratch allocated by the first
+    //     copy_to(), i.e. after successful preparation, in the density/GF
+    //     builder. For the 3-point mesh, SpatialFFT::prepare uses
+    //     slots = n = 3, lanes = tile = 32 and one buffer per OpenMP thread,
+    //     so that allocation is 3 * 32 * sizeof(complex double) * threads.
+    const std::size_t fft_scratch_bytes =
+        3 * 32 * sizeof(cplxdb) * static_cast<std::size_t>(omp_get_max_threads());
+    const auto arm_batch = [&](const int target_prep, const int target_transform) {
         fail_allocation_size = 0;
-        if (inject_target == target && myid_global == 0)
+        if (myid_global != 0) return;
+        if (inject_target == target_prep)
             fail_allocation_size = 3 * elements * sizeof(cplxdb);
+        else if (inject_target == target_transform)
+            fail_allocation_size = fft_scratch_bytes;
     };
     if (inject_target != 0) fail_allocation_hits = 0;
-    arm_batch(1);
+    arm_batch(1, 3);
     const auto actual_dmat = get_symmetry_restored_dmat_cplx_Rs_kblacs_para(
         0, 0, 0, mf, kfrac_ibz, Rs, context, desc_wfc, desc_dm, ctx, pbc, basis);
-    arm_batch(2);
+    arm_batch(2, 4);
     const auto actual_gf = get_symmetry_restored_gf_cplx_imagtimes_Rs_kblacs_para(
         0, 0, 0, mf, kfrac_ibz, taus, Rs, context, desc_wfc, desc_dm, ctx, pbc, basis);
     fail_allocation_size = 0;
@@ -1901,6 +1918,8 @@ int main (int argc, char *argv[])
     test_reduced_kstar_two_owner_signs(0);
     test_reduced_kstar_two_owner_signs(1);
     test_reduced_kstar_two_owner_signs(2);
+    test_reduced_kstar_two_owner_signs(3);
+    test_reduced_kstar_two_owner_signs(4);
     test_gf_kblacs_reduced_kstar_spinor_matches_serial_restore();
     test_gf_kblacs_rewritten_wfc_storage();
     test_dmat_kblacs_reduced_kstar_spinor_matches_serial_restore();
