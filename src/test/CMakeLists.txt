@@ -360,6 +360,10 @@ foreach(target
 endforeach()
 config_test(test_qsgw_fixed_basis_mpi 4)
 config_test(test_qsgw_distributed_matrix 4)
+foreach(np 1 2)
+  add_test(NAME test_qsgw_distributed_matrix_mpi${np}
+    COMMAND mpirun -np ${np} $<TARGET_FILE:test_qsgw_distributed_matrix> --broadcast-only)
+endforeach()
 
 if(LIBRPA_USE_LIBRI)
   config_test(test_crpa_window_input 1)
