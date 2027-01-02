@@ -33,8 +33,8 @@ int main(int argc, char** argv)
         desc.set_ddla_handle(grid.ddla_handle);
         assert(desc.ddla_handle() == gpu_handle);
         const auto handle = grid.ddla_handle;
-#ifdef LIBRPA_USE_HIP
-        assert(ddla::ddlaGetCommunication(handle) == ddla::DdlaCommunication::HostStagedMPI);
+#if defined(LIBRPA_USE_HIP) && defined(DDLA_HAS_CCL) && DDLA_HAS_CCL
+        assert(ddla::ddlaGetCommunication(handle) == ddla::DdlaCommunication::CCL);
 #endif
         const int count = desc.lld() * desc.n_loc();
         std::vector<T> original(count), identity(count), diagonal(count), result(count);

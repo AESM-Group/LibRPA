@@ -30,13 +30,11 @@ librpa_thirdparty_declare(cereal
   LICENSE BSD-3-Clause)
 
 librpa_thirdparty_declare(LibDDLA
-  VERSION 0.0.7
-  URL "https://github.com/userchba/LibDDLA/archive/0a65e570d3d3bc70e4d53a7e992b2de60abc884c.tar.gz"
-  ARCHIVE "LibDDLA-0.0.7.tar.gz"
-  ARCHIVE_SHA256 ef872aa94a4ca7733d51e85b8f2ba4becd0536eafb92629b99246ba945b2b63d
-  PATCHES LibDDLA/0001-macos-cpu-portability.patch
-  PRISTINE_SHA256 5876cfbd423bfba6ebc4d64d65bbcae068cb55bfd20d54d34387a7f4bf80b7c5
-  TREE_SHA256 6341a8b110533b2b8438e9e2c3a661dddcc62f8739972b7f9824c109ea4353d0
+  VERSION 0.0.8-5722c63
+  URL "https://github.com/userchba/LibDDLA/archive/5722c63c8eb381fa76c446b477079ff76e0610ce.tar.gz"
+  ARCHIVE "LibDDLA-5722c63.tar.gz"
+  ARCHIVE_SHA256 8701f3ecfc82f7217278977d1a3c364a3c3a841744156ce1c29e258cb67f2630
+  TREE_SHA256 dec71652dea695aa5afd9619c5694a6232af3222ff4578abd8915bbfcc1182a0
   LICENSE LGPL-3.0)
 
 librpa_thirdparty_declare(greenX
