@@ -1,7 +1,9 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -11,11 +13,81 @@
 #include "../io/global_io.h"
 #include "../io/stl_io_helper.h"
 #include "../mpi/global_mpi.h"
+#include "../utils/constants.h"
 #include "mpi_test_config.h"
 #include "testutils.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
 using namespace std;
 using namespace librpa_int;
+
+namespace
+{
+void require_near(const double actual, const double expected, const double tolerance)
+{
+    // Negating the positive comparison also rejects NaN, which would otherwise
+    // make abs(actual - expected) > tolerance false and silently pass.
+    if (!std::isfinite(actual) || !std::isfinite(expected) ||
+        !(std::abs(actual - expected) <= tolerance))
+        throw std::runtime_error("values differ beyond tolerance or are nonfinite");
+}
+
+void require_near_complex(const std::complex<double> actual,
+                          const std::complex<double> expected, const double tolerance)
+{
+    require_near(actual.real(), expected.real(), tolerance);
+    require_near(actual.imag(), expected.imag(), tolerance);
+}
+}
+
+// Test-only allocation hook: inject a single controlled bad_alloc on the next
+// global allocation, without depending on host overcommit behaviour or
+// actually requesting gigabytes.
+namespace
+{
+bool fail_next_allocation = false;
+
+class FailNextAllocation
+{
+public:
+    FailNextAllocation() { fail_next_allocation = true; }
+    ~FailNextAllocation() { fail_next_allocation = false; }
+};
+}
+
+void* operator new(std::size_t size)
+{
+    if (fail_next_allocation)
+    {
+        fail_next_allocation = false;
+        throw std::bad_alloc();
+    }
+    if (size == 0) size = 1;
+    if (void* p = std::malloc(size)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(size); }
+    catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new[](size); }
+    catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 void check_initialize()
 {
@@ -53,6 +125,8 @@ void check_gauss_grids()
         assert(std::isfinite(gl_weight[i]) && gl_weight[i] > 0.0);
         assert(std::fabs(gl_freq[i] - gl_ref_freq[i]) < tol);
         assert(std::fabs(gl_weight[i] - gl_ref_weight[i]) < tol);
+        require_near(gl.find_correlation_frequency_weight(gl_freq[i]), gl_ref_weight[i] / TWO_PI,
+                     tol);
         if (i > 0) assert(gl_freq[i - 1] < gl_freq[i]);
     }
 
@@ -192,6 +266,436 @@ void check_minimax_narrow_transition_interval()
     check_transform(narrow);
 }
 
+void check_finite_beta_matsubara_grid()
+{
+    constexpr std::size_t nfreq = 3;
+    constexpr std::size_t ntau = 4;
+    constexpr double beta = 8.0;
+    constexpr double tol = 1.0e-13;
+
+    TFGrids tfg(nfreq);
+    tfg.generate_finite_beta_matsubara(ntau, beta);
+    assert(tfg.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(tfg.get_n_grids() == nfreq);
+    assert(tfg.get_n_time_grids() == ntau);
+
+    const auto frequencies = tfg.get_freq_nodes();
+    const auto frequency_weights = tfg.get_freq_weights();
+    const auto times = tfg.get_time_nodes();
+    const auto time_weights = tfg.get_time_weights();
+    for (std::size_t itau = 0; itau != ntau; ++itau)
+    {
+        require_near(times[itau], (itau + 0.5) * beta / ntau, tol);
+        require_near(time_weights[itau], beta / ntau, tol);
+    }
+    for (std::size_t ifreq = 0; ifreq != nfreq; ++ifreq)
+    {
+        require_near(frequencies[ifreq], TWO_PI * ifreq / beta, tol);
+        require_near(frequency_weights[ifreq],
+                     (ifreq == 0 ? 0.5 * TWO_PI : TWO_PI) / beta, tol);
+        require_near(tfg.find_correlation_frequency_weight(frequencies[ifreq]),
+                     (ifreq == 0 ? 0.5 : 1.0) / beta, tol);
+    }
+
+    const auto &fourier = tfg.get_fourier_t2f();
+    assert(fourier.nr == static_cast<int>(nfreq));
+    assert(fourier.nc == static_cast<int>(ntau));
+    for (std::size_t ifreq = 0; ifreq != nfreq; ++ifreq)
+    {
+        std::complex<double> transformed_constant = 0.0;
+        for (std::size_t itau = 0; itau != ntau; ++itau)
+        {
+            const auto expected = (beta / ntau)
+                                  * std::exp(std::complex<double>(0.0, 1.0)
+                                             * frequencies[ifreq] * times[itau]);
+            require_near(std::abs(fourier(ifreq, itau) - expected), 0.0, tol);
+            require_near(
+                std::abs(tfg.get_time_to_frequency_factor(ifreq, itau) - expected), 0.0, tol);
+            transformed_constant += fourier(ifreq, itau);
+        }
+        require_near(std::abs(transformed_constant - (ifreq == 0 ? beta : 0.0)), 0.0, tol);
+    }
+
+    bool rejected = false;
+    try
+    {
+        tfg.generate_finite_beta_matsubara(0, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    rejected = false;
+    try
+    {
+        TFGrids aliased(4);
+        aliased.generate_finite_beta_matsubara(4, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+void check_finite_beta_external_grid_contract()
+{
+    constexpr double beta = 8.0;
+    constexpr double tol = 1.0e-12;
+    constexpr int nfreq = 3;
+    constexpr int ntau = 4;
+    const std::vector<double> times{(0.5) * beta / ntau, (1.5) * beta / ntau,
+                                    (2.5) * beta / ntau, (3.5) * beta / ntau};
+    ComplexMatrix transform(nfreq, ntau);
+    for (int row = 0; row != nfreq; ++row)
+        for (int col = 0; col != ntau; ++col)
+            transform(row, col) = (beta / ntau)
+                * std::exp(std::complex<double>(0.0, TWO_PI * row * (col + 0.5) / ntau));
+
+    // External rectangular time grid: exact factors, constant mode and the
+    // consecutive-mode contract of the next reader step.
+    TFGrids external(nfreq);
+    external.set_finite_beta_time_grid(times, beta, transform);
+    assert(external.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(external.get_n_time_grids() == ntau);
+    assert(external.get_fourier_t2f().nr == nfreq && external.get_fourier_t2f().nc == ntau);
+    assert(external.get_costrans_t2f().size == 0 && external.get_sintrans_t2f().size == 0);
+    const auto &stored = external.get_fourier_t2f();
+    for (int row = 0; row != nfreq; ++row)
+    {
+        std::complex<double> constant_mode = 0.0;
+        require_near(external.get_freq_nodes()[row], TWO_PI * row / beta, tol);
+        require_near(external.get_freq_weights()[row], (row == 0 ? 0.5 : 1.0) * TWO_PI / beta, tol);
+        require_near(external.find_correlation_frequency_weight(external.get_freq_nodes()[row]),
+                     (row == 0 ? 0.5 : 1.0) / beta, tol);
+        for (int col = 0; col != ntau; ++col)
+        {
+            require_near_complex(stored(row, col), transform(row, col), tol);
+            require_near_complex(external.get_time_to_frequency_factor(row, col),
+                                 transform(row, col), tol);
+            require_near(external.get_time_weights()[col], transform(0, col).real(), tol);
+            constant_mode += stored(row, col);
+        }
+        require_near_complex(constant_mode, std::complex<double>(row == 0 ? beta : 0.0, 0.0), tol);
+    }
+
+    // External sparse RPA grid: nonconsecutive labels and independently
+    // specified complete weights, with no additional tail correction.
+    const std::vector<int> indices{0, 2, 5};
+    const std::vector<double> weights{1.0 / (2.0 * beta), 0.3, 0.7};
+    TFGrids sparse(nfreq);
+    sparse.set_finite_beta_rpa_grid(times, beta, indices, weights, transform);
+    assert(sparse.has_sparse_finite_beta_rpa_sum());
+    for (int row = 0; row != nfreq; ++row)
+    {
+        require_near(sparse.get_freq_nodes()[row], TWO_PI * indices[row] / beta, tol);
+        require_near(sparse.get_freq_weights()[row], TWO_PI * weights[row], tol);
+        require_near(sparse.find_correlation_frequency_weight(sparse.get_freq_nodes()[row]),
+                     weights[row], tol);
+    }
+    bool rejected = false;
+    try
+    {
+        sparse.finite_beta_power4_tail_weight(1);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    auto bad_weights = weights;
+    bad_weights.front() = 0.2;
+    rejected = false;
+    try
+    {
+        TFGrids bad(nfreq);
+        bad.set_finite_beta_rpa_grid(times, beta, indices, bad_weights, transform);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+    rejected = false;
+    try
+    {
+        TFGrids bad(nfreq);
+        bad.set_finite_beta_rpa_grid(times, beta, std::vector<int>{0, 5, 2}, weights, transform);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+void check_time_grid_reuse_and_bounds()
+{
+    constexpr double beta = 8.0;
+    // Only one transform family is live at a time.
+    TFGrids grid(2);
+    grid.generate_finite_beta_matsubara(4, beta);
+    assert(grid.has_time_grids());
+    assert(grid.get_fourier_t2f().size == 8 && grid.get_costrans_t2f().size == 0);
+
+    // Independently callable generators must drop inactive time-grid state.
+    grid.generate_GaussLegendre();
+    assert(!grid.has_time_grids());
+    assert(grid.get_fourier_t2f().size == 0);
+    bool rejected = false;
+    try
+    {
+        grid.get_time_to_frequency_factor(1, 3);
+    }
+    catch (const std::exception &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    // Switching back allocates the legacy family and drops the complex one.
+    grid.generate_evenspaced_tf(1.0, 1.0, 1.0, 1.0);
+    assert(grid.get_costrans_t2f().size > 0 && grid.get_fourier_t2f().size == 0);
+    grid.generate_finite_beta_matsubara(4, beta);
+    assert(grid.get_fourier_t2f().size == 8 && grid.get_costrans_t2f().size == 0);
+
+    // Repeated generation with a different time count must replace the Fourier
+    // matrix without leaving a freed buffer behind, and same-shape reuse must
+    // clear the previous coefficients.
+    TFGrids resized(2);
+    resized.generate_finite_beta_matsubara(6, beta);
+    assert(resized.get_n_time_grids() == 6);
+    assert(resized.get_fourier_t2f().nr == 2 && resized.get_fourier_t2f().nc == 6);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 6.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(10, beta);
+    assert(resized.get_fourier_t2f().nr == 2 && resized.get_fourier_t2f().nc == 10);
+    assert(resized.get_fourier_t2f().size == 20);
+    const std::complex<double> expected_factor =
+        (beta / 10.0)
+        * std::exp(std::complex<double>(0.0, 1.0) * resized.get_freq_nodes()[1]
+                   * resized.get_time_nodes()[9]);
+    require_close(resized.get_time_to_frequency_factor(1, 9), expected_factor, 1.0e-14);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 10.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(10, beta);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 10.0, 0.0), 1.0e-14);
+    resized.generate_finite_beta_matsubara(4, beta);
+    assert(resized.get_fourier_t2f().size == 8);
+    require_close(resized.get_time_to_frequency_factor(0, 0),
+                  std::complex<double>(beta / 4.0, 0.0), 1.0e-14);
+
+    // 1024 x 4194304 would overflow the int element count of ComplexMatrix.
+    rejected = false;
+    try
+    {
+        TFGrids large(1024);
+        large.generate_finite_beta_matsubara(4194304, beta);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+
+    // 46341^2 exceeds INT_MAX: the legacy square matrices must be rejected
+    // before matrix::matrix evaluates the signed int product.
+    rejected = false;
+    try
+    {
+        TFGrids legacy(46341);
+        legacy.generate_evenspaced_tf(1.0, 1.0, 1.0, 1.0);
+    }
+    catch (const std::runtime_error &)
+    {
+        rejected = true;
+    }
+    assert(rejected);
+}
+
+void check_time_grid_allocation_failure_keeps_state()
+{
+    TFGrids grid(2);
+    grid.generate_finite_beta_matsubara(4, 8.0);
+    const auto nodes = grid.get_time_nodes();
+    const auto weights = grid.get_time_weights();
+    const std::complex<double> factor = grid.get_time_to_frequency_factor(1, 3);
+
+    // Both shapes satisfy the size and Nyquist checks, so the failure happens
+    // while preparing the replacement time vectors / transform storage.
+    bool failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            grid.generate_finite_beta_matsubara(67108864, 16.0);
+        }
+        catch (const std::bad_alloc &)
+        {
+            failed = true;
+        }
+    }
+    assert(failed);
+    assert(grid.has_time_grids());
+    assert(grid.get_n_time_grids() == 4);
+    assert(grid.get_time_nodes() == nodes);
+    assert(grid.get_time_weights() == weights);
+    require_close(grid.get_finite_beta_ha_inv(), 8.0, 0.0);
+    assert(grid.get_fourier_t2f().nr == 2 && grid.get_fourier_t2f().nc == 4);
+    require_close(grid.get_time_to_frequency_factor(1, 3), factor, 0.0);
+    grid.show(); // must not read past time_nodes after the failed regeneration
+
+    // A caught failure while switching a retained thermal grid to minimax
+    // must not relabel it as minimax. Otherwise generate_static_export would
+    // accept it and index n_grids time weights of a four-point thermal grid.
+    TFGrids thermal(16);
+    const std::vector<double> times{1.0, 3.0, 5.0, 7.0};
+    constexpr double beta = 8.0;
+    const double two_pi = 2.0 * std::acos(-1.0);
+    ComplexMatrix transform(16, 4);
+    for (int row = 0; row != 16; ++row)
+    {
+        const double w = two_pi * row / beta;
+        for (int col = 0; col != 4; ++col)
+        {
+            const double lo = 2.0 * col;
+            const double hi = lo + 2.0;
+            transform(row, col) = row == 0
+                ? std::complex<double>{2.0, 0.0}
+                : (std::exp(std::complex<double>{0.0, w * hi}) -
+                   std::exp(std::complex<double>{0.0, w * lo})) /
+                      std::complex<double>{0.0, w};
+        }
+    }
+    thermal.set_finite_beta_time_grid(times, beta, transform);
+    const auto thermal_weights = thermal.get_time_weights();
+    const std::complex<double> thermal_factor = thermal.get_time_to_frequency_factor(5, 3);
+    bool switch_failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            thermal.generate_minimax(0.0125, 10.75);
+        }
+        catch (const std::bad_alloc &)
+        {
+            switch_failed = true;
+        }
+    }
+    assert(switch_failed);
+    assert(thermal.get_grid_type() == LIBRPA_TFGRID_FD_MATSUBARA);
+    assert(thermal.get_n_time_grids() == 4);
+    assert(thermal.get_time_nodes() == times);
+    assert(thermal.get_time_weights() == thermal_weights);
+    require_close(thermal.get_finite_beta_ha_inv(), beta, 0.0);
+    require_close(thermal.get_time_to_frequency_factor(5, 3), thermal_factor, 0.0);
+    thermal.show();
+    bool export_rejected = false;
+    try
+    {
+        TFGrids export_grid(16);
+        export_grid.generate_static_export(thermal);
+    }
+    catch (const std::runtime_error &)
+    {
+        export_rejected = true;
+    }
+    assert(export_rejected);
+    cout << "caught minimax switch failure kept the thermal grid and rejected static export" << endl;
+}
+
+// A valid minimax source and a separate even-spaced destination cover the
+// remaining static-export failure case: after a caught allocation failure the
+// destination must keep its previous grid and stay safe to display.
+void check_static_export_failure_keeps_destination()
+{
+    TFGrids source(16);
+    source.generate_minimax(0.173388, 23.7738);
+    assert(source.get_grid_type() == LIBRPA_TFGRID_MINIMAX);
+    assert(source.has_time_grids());
+    const auto source_freq = source.get_freq_nodes();
+    const auto source_times = source.get_time_nodes();
+
+    TFGrids dst(16);
+    dst.generate_evenspaced(1.0, 0.5);
+    const auto dst_freq = dst.get_freq_nodes();
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_EVEN_SPACED);
+
+    bool failed = false;
+    {
+        FailNextAllocation guard;
+        try
+        {
+            dst.generate_static_export(source);
+        }
+        catch (const std::bad_alloc &)
+        {
+            failed = true;
+        }
+    }
+    assert(failed);
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_EVEN_SPACED);
+    assert(dst.get_freq_nodes() == dst_freq);
+    assert(!dst.has_time_grids());
+    // init_global_io() enables output, so show() really performs the
+    // GRID_TYPES_NOTES lookup; it must not index [-101] or shorter arrays.
+    dst.show();
+    TFGrids pristine; // default-constructed grids are unset as well
+    pristine.show();
+    assert(source.get_freq_nodes() == source_freq);
+    assert(source.get_time_nodes() == source_times);
+
+    // A successful export must still produce the documented static transform.
+    dst.generate_static_export(source);
+    assert(dst.get_grid_type() == LIBRPA_TFGRID_MINIMAX);
+    assert(dst.has_time_grids());
+    require_close(dst.get_time_to_frequency_factor(0, 0).real(),
+                  2.0 * dst.get_time_weights()[0], 0.0);
+    require_close(dst.get_freq_nodes()[0], 0.0, 0.0);
+    cout << "caught static-export allocation failure kept the destination inspectable" << endl;
+}
+
+double finite_beta_rpa_model_sum(const std::size_t nfreq, const double beta, const double pole,
+                                 const bool add_power4_tail)
+{
+    TFGrids tfg(nfreq);
+    const std::size_t ntime = std::max<std::size_t>(8, 2 * (nfreq - 1));
+    tfg.generate_finite_beta_matsubara(ntime, beta);
+    double sum = 0.0;
+    for (const double frequency : tfg.get_freq_nodes())
+    {
+        const double denominator = frequency * frequency + pole * pole;
+        const double integrand = std::pow(pole, 4) / (denominator * denominator);
+        sum += tfg.find_correlation_frequency_weight(frequency) * integrand;
+    }
+    if (add_power4_tail) sum += std::pow(pole, 4) * tfg.finite_beta_power4_tail_weight(nfreq);
+    return sum;
+}
+
+void check_finite_beta_rpa_sum_and_tail()
+{
+    constexpr double beta = 8.0;
+    constexpr double pole = 0.7;
+    const double x = 0.5 * beta * pole;
+    const double exact =
+        pole / (8.0 * std::tanh(x)) + beta * pole * pole / (16.0 * std::pow(std::sinh(x), 2));
+
+    const double raw_16_error = std::abs(finite_beta_rpa_model_sum(16, beta, pole, false) - exact);
+    const double raw_32_error = std::abs(finite_beta_rpa_model_sum(32, beta, pole, false) - exact);
+    const double corrected_32_error =
+        std::abs(finite_beta_rpa_model_sum(32, beta, pole, true) - exact);
+
+    if (!(raw_16_error > 5.0 * raw_32_error && raw_16_error < 12.0 * raw_32_error))
+        throw std::runtime_error(
+            "finite-beta RPA model tail does not show the expected N^-3 decay");
+    if (!(corrected_32_error < 0.02 * raw_32_error))
+        throw std::runtime_error("leading power-four Matsubara tail did not improve the model sum");
+}
+
 void check_minimax_ng16_diamond_k222()
 {
     TFGrids tfg(16);
@@ -322,6 +826,12 @@ int main (int argc, char **argv)
     check_gauss_grids();
     check_minimax_rejection();
     check_minimax_narrow_transition_interval();
+    check_finite_beta_matsubara_grid();
+    check_finite_beta_external_grid_contract();
+    check_time_grid_reuse_and_bounds();
+    check_time_grid_allocation_failure_keeps_state();
+    check_static_export_failure_keeps_destination();
+    check_finite_beta_rpa_sum_and_tail();
     check_minimax_ng16_diamond_k222();
     check_minimax_ng6_HF_123();
     check_minimax_ng32_H2O();

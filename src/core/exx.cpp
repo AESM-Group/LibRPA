@@ -121,45 +121,6 @@ convert_symmetry_irreducible_sector_to_libri(
     return libri_sector;
 }
 
-static bool exx_coulomb_uses_symmetry_irreducible_sector_layout(
-    const atpair_R_mat_t& coul_mat,
-    const librpa_int::SymmetryContext& symmetry_ctx,
-    const std::size_t n_R_blocks)
-{
-    if (coul_mat.empty())
-    {
-        return false;
-    }
-    const auto n_atoms = symmetry_ctx.atom_to_type.size();
-    if (symmetry_ctx.count_irreducible_blocks() >= n_atoms * n_atoms * n_R_blocks)
-    {
-        return false;
-    }
-    for (const auto& i_entry : coul_mat)
-    {
-        const auto ir_I = static_cast<atom_t>(i_entry.first);
-        for (const auto& j_entry : i_entry.second)
-        {
-            const auto ir_J = static_cast<atom_t>(j_entry.first);
-            const auto sector_iter = symmetry_ctx.irreducible_sector.find({ir_I, ir_J});
-            if (sector_iter == symmetry_ctx.irreducible_sector.end())
-            {
-                return false;
-            }
-            for (const auto& r_entry : j_entry.second)
-            {
-                const auto& R = r_entry.first;
-                const librpa_int::symmetry_R_t r_array{R.x, R.y, R.z};
-                if (sector_iter->second.count(r_array) == 0)
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
-}
-
 static void write_exx_nao_k_matrix(const Matz &mat, const ArrayDesc &desc,
                                    const std::string &output_dir, const std::string &source,
                                    const int ispin, const int ispinor_bra, const int ispinor_ket,
@@ -682,7 +643,6 @@ void Exx::build_impl(const LibrpaParallelRouting routing,
 
     const auto &symmetry_ctx = this->symmetry_context;
     const auto wfc_layouts = atbasis_wfc.build_species_basis_layouts(symmetry_ctx.atom_to_type);
-    const auto abf_layouts = atbasis_abf.build_species_basis_layouts(symmetry_ctx.atom_to_type);
     const auto n_full_rspace_blocks =
         static_cast<std::size_t>(n_atoms) * static_cast<std::size_t>(n_atoms) * Rlist.size();
     const bool symmetry_reduces_rspace =
@@ -777,94 +737,12 @@ void Exx::build_impl(const LibrpaParallelRouting routing,
     // initialize Coulomb matrix
     global::profiler.start("build_real_space_exx_2", "Prepare V libRI object");
 
-    atpair_R_mat_t exx_coul_mat_restored;
-    const atpair_R_mat_t* exx_coul_mat_ptr = &coul_mat;
-    atpair_R_mat_t* mutable_exx_coul_mat = mutable_coul_mat;
-    const bool use_input_exx_coulomb_restore =
-        use_symmetry_exx
-        && symmetry_species_layouts_match_atom_counts(
-            abf_layouts, symmetry_ctx.atom_to_type, atbasis_abf.get_atom_nb_map())
-        && exx_coulomb_uses_symmetry_irreducible_sector_layout(
-            coul_mat, symmetry_ctx, Rlist.size());
-    if (use_input_exx_coulomb_restore)
-    {
-        printf_comm_root(
-            comm_h,
-            "Restoring EXX auxiliary Coulomb blocks from the irreducible sector to the full real-space sector before LibRI contraction\n");
-        for (const auto& I_JRV : coul_mat)
-        {
-            const auto ir_I = I_JRV.first;
-            for (const auto& J_RV : I_JRV.second)
-            {
-                const auto ir_J = J_RV.first;
-                const auto sector_pair =
-                    std::make_pair(static_cast<atom_t>(ir_I), static_cast<atom_t>(ir_J));
-                const auto pair_iter = symmetry_sector_stars.find(sector_pair);
-                if (pair_iter == symmetry_sector_stars.end())
-                {
-                    throw std::runtime_error(
-                        "Failed to match an irreducible EXX Coulomb atom pair with the symmetry restore map");
-                }
-                for (const auto& R_V : J_RV.second)
-                {
-                    const auto& ir_R = R_V.first;
-                    const auto star_iter = pair_iter->second.find(ir_R);
-                    if (star_iter == pair_iter->second.end())
-                    {
-                        throw std::runtime_error(
-                            "Failed to match an irreducible EXX Coulomb real-space block with the symmetry restore map");
-                    }
-                    const ComplexMatrix v_ir(*R_V.second);
-                    if (mutable_coul_mat != nullptr)
-                    {
-                        mutable_coul_mat->at(ir_I).at(ir_J).at(ir_R).reset();
-                    }
-                    for (const auto& restore_member : star_iter->second)
-                    {
-                        // Charge-channel Coulomb blocks: the spin trace cancels
-                        // U_s, and the antiunitary conjugation is a no-op on
-                        // this real storage (V(R) is real), so only the orbital
-                        // rotation is needed even for eta = 1 members.
-                        const ComplexMatrix v_full =
-                            librpa_int::rotate_symmetry_rspace_block(
-                                symmetry_ctx, abf_layouts, restore_member.isym,
-                                static_cast<atom_t>(ir_I),
-                                static_cast<atom_t>(ir_J), v_ir);
-                        const matrix v_full_real = v_full.real();
-                        auto& target_pair_map =
-                            exx_coul_mat_restored[restore_member.full_atom_pair.first]
-                                                 [restore_member.full_atom_pair.second];
-                        if (target_pair_map.count(restore_member.full_R) != 0)
-                        {
-                            throw std::runtime_error(
-                                "Duplicate full-sector EXX Coulomb block appears during symmetry restore");
-                        }
-                        target_pair_map[restore_member.full_R] =
-                            std::make_shared<matrix>(v_full_real);
-                    }
-                }
-            }
-        }
-        if (mutable_coul_mat != nullptr)
-        {
-            mutable_coul_mat->clear();
-        }
-        exx_coul_mat_ptr = &exx_coul_mat_restored;
-        mutable_exx_coul_mat = &exx_coul_mat_restored;
-    }
-    const auto& exx_coul_mat = *exx_coul_mat_ptr;
-    // Keep FT_Vq's explicit replication receipt distinct from local
-    // irreducible-sector restoration: only a verified full-sector replica may
-    // skip LibRI's additive all-to-all communication.
+    // Only FT_Vq's explicit replication receipt marks coul_mat as a verified
+    // full-sector replica that may skip LibRI's additive all-to-all communication.
     const bool skip_coulomb_comm =
         routing != LIBRPA_ROUTING_RTAU && coul_mat_is_replicated && comm_h.nprocs > 1;
-    const bool partition_replicated_exx_coulomb =
-        routing != LIBRPA_ROUTING_RTAU && use_input_exx_coulomb_restore
-        && !coul_mat_is_replicated && comm_h.nprocs > 1;
     if (skip_coulomb_comm)
         printf_comm_root(comm_h, "Using replicated EXX Coulomb blocks locally without LibRI redistribution\n");
-    else if (partition_replicated_exx_coulomb)
-        printf_comm_root(comm_h, "Partitioning replicated EXX Coulomb blocks before additive LibRI communication\n");
 
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<double>>> V_libri;
     std::map<int, std::map<std::pair<int,std::array<int,3>>, RI::Tensor<cplxdb>>> V_libri_cplx;
@@ -894,46 +772,25 @@ void Exx::build_impl(const LibrpaParallelRouting routing,
     {
         // Full Coulomb case, have to re-distribute
         // TODO: remove as libri routing is enforced above
-        for (auto IJR: dispatch_vector_prod(get_atom_pair(exx_coul_mat), Rlist, comm_h.myid, comm_h.nprocs, true, true))
+        for (auto IJR: dispatch_vector_prod(get_atom_pair(coul_mat), Rlist, comm_h.myid, comm_h.nprocs, true, true))
         {
             const auto I = IJR.first.first;
             const auto J = IJR.first.second;
             const auto R = IJR.second;
-            const auto& VIJR = exx_coul_mat.at(I).at(J).at(R);
+            const auto& VIJR = coul_mat.at(I).at(J).at(R);
             // debug
             // printf("I J R %zu %zu %d %d %d, max(V) %f\n", I, J, R.x, R.y, R.z, VIJR->max());
             append_v_block(I, J, R, VIJR);
         }
-        if (mutable_exx_coul_mat != nullptr)
+        if (mutable_coul_mat != nullptr)
         {
-            mutable_exx_coul_mat->clear();
+            mutable_coul_mat->clear();
             release_free_mem();
         }
     }
-    else if (partition_replicated_exx_coulomb)
+    else if (mutable_coul_mat != nullptr)
     {
-        for (const auto& IJR : dispatch_vector_prod(
-                 get_atom_pair(exx_coul_mat), Rlist, comm_h.myid, comm_h.nprocs, true, true))
-        {
-            const auto I = IJR.first.first;
-            const auto J = IJR.first.second;
-            const auto& R = IJR.second;
-            if (exx_coul_mat.count(I) == 0 || exx_coul_mat.at(I).count(J) == 0
-                || exx_coul_mat.at(I).at(J).count(R) == 0)
-            {
-                continue;
-            }
-            append_v_block(I, J, R, exx_coul_mat.at(I).at(J).at(R));
-        }
-        if (mutable_exx_coul_mat != nullptr)
-        {
-            mutable_exx_coul_mat->clear();
-            release_free_mem();
-        }
-    }
-    else if (mutable_exx_coul_mat != nullptr)
-    {
-        for (auto i_it = mutable_exx_coul_mat->begin(); i_it != mutable_exx_coul_mat->end();)
+        for (auto i_it = mutable_coul_mat->begin(); i_it != mutable_coul_mat->end();)
         {
             const auto I = i_it->first;
             for (auto j_it = i_it->second.begin(); j_it != i_it->second.end();)
@@ -946,13 +803,13 @@ void Exx::build_impl(const LibrpaParallelRouting routing,
                 }
                 j_it = i_it->second.erase(j_it);
             }
-            i_it = mutable_exx_coul_mat->erase(i_it);
+            i_it = mutable_coul_mat->erase(i_it);
         }
         release_free_mem();
     }
     else
     {
-        for (const auto &I_JRV: exx_coul_mat)
+        for (const auto &I_JRV: coul_mat)
         {
             const auto I = I_JRV.first;
             for (const auto &J_RV: I_JRV.second)

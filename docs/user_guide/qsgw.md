@@ -100,6 +100,10 @@ matching band-path E/C/Vxc payload when the path channel is enabled.
 and optional band channel, with AO and projected maximum/Frobenius diagnostics
 in eV. Enabling feedback does not establish material accuracy or convergence.
 
+The output sink receives the CSV header and then a sequence of append events.
+Each append contains a complete spin and k-point block. Write the text in
+callback order, even when consecutive events have the same iteration index.
+
 For library clients, `LibrpaQsgwControls.update_hartree` enables the same task
 through the C API and the C++ `Handler::create_qsgw_task` wrapper. Supply the
 dedicated root matrix and `LibrpaQsgwLriBlock` array in `LibrpaQsgwInput`; the
@@ -245,6 +249,12 @@ is the current occupied-state count plus `qsgw_unoccupied_keep`
 is restored to its initial DFT energy plus `qsgw_cut_shift_ha`
 (default 2 eV, converted to about 0.07349864435131 Ha); all other off-diagonal entries are zero. The matrix and
 reference basis remain complete.
+
+With mode 1, the static correlation update can skip continuation fits for
+entries that the cut overwrites. The input self-energy is still checked in
+full. Set `qsgw_write_iteration_matrices = true` to evaluate and record the
+complete pre-cut potential. The diagonal QP solve uses the full input in
+either case.
 
 The selected cut applies when assembling the SCF-grid update and again after
 mixing; an optional band-path update uses the same rule. The HR exporter

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 
 #include "../interface/blas_lapack/blas_lapack.h"
@@ -674,8 +675,7 @@ AnalyContAAA::AnalyContAAA(int n_support, const std::vector<cplxdb> &xs,
     if (xs.size() != data.size())
         throw std::invalid_argument("AAA source points and data have different sizes");
     if (xs.empty()) throw std::invalid_argument("AAA requires at least one source point");
-    if (!std::isfinite(tolerance) || tolerance <= 0.0)
-        throw std::invalid_argument("AAA tolerance must be positive and finite");
+    validate_analycont_settings(LIBRPA_ANACON_AAA, 0.0, 0.0, tolerance);
 
     for (int i = 0; i != static_cast<int>(xs.size()); ++i)
     {
@@ -848,9 +848,7 @@ AnalyContRidge::AnalyContRidge(int n_pars_in, const std::vector<cplxdb> &xs,
     if (n_pars_in == 0 || n_data == 0 || xs.size() != data.size())
         throw std::invalid_argument(
             "Ridge requires matching nonempty data and a nonzero parameter count");
-    if (!std::isfinite(lambda) || lambda < 0.0 || !std::isfinite(denominator_weight) ||
-        denominator_weight < 0.0)
-        throw std::invalid_argument("Ridge penalties must be finite and nonnegative");
+    validate_analycont_settings(LIBRPA_ANACON_RIDGE, lambda, denominator_weight, 1.0);
     for (int i = 0; i < n_data; ++i)
         if (!finite_complex(xs[i]) || !finite_complex(data[i]))
             throw std::invalid_argument("Ridge source data must be finite");
@@ -1031,11 +1029,32 @@ void report_analycont_failure(const char *context, int spin, int kpoint, int sta
     dump_analycont_source_data(global::ofs_myid, xs, data, context, spin, kpoint, state);
 }
 
+void validate_analycont_settings(LibrpaAnalyContMethod method, double ridge_lambda,
+                                 double ridge_denominator_weight, double aaa_tolerance)
+{
+    if (method == LIBRPA_ANACON_PADE) return;
+    if (method == LIBRPA_ANACON_RIDGE)
+    {
+        if (!std::isfinite(ridge_lambda) || ridge_lambda < 0.0 ||
+            !std::isfinite(ridge_denominator_weight) || ridge_denominator_weight < 0.0)
+            throw std::invalid_argument("Ridge penalties must be finite and nonnegative");
+        return;
+    }
+    if (method == LIBRPA_ANACON_AAA)
+    {
+        if (!std::isfinite(aaa_tolerance) || aaa_tolerance <= 0.0)
+            throw std::invalid_argument("AAA tolerance must be positive and finite");
+        return;
+    }
+    throw std::invalid_argument("Unknown analytic continuation method");
+}
+
 std::unique_ptr<AnalyCont> make_analycont(LibrpaAnalyContMethod method, int n_params,
                                           const std::vector<cplxdb> &xs,
                                           const std::vector<cplxdb> &data, double ridge_lambda,
                                           double ridge_denominator_weight, double aaa_tolerance)
 {
+    validate_analycont_settings(method, ridge_lambda, ridge_denominator_weight, aaa_tolerance);
     if (method == LIBRPA_ANACON_PADE) return std::make_unique<AnalyContPade>(n_params, xs, data);
     if (method == LIBRPA_ANACON_RIDGE)
         return std::make_unique<AnalyContRidge>(n_params, xs, data, ridge_lambda,
@@ -1043,20 +1062,26 @@ std::unique_ptr<AnalyCont> make_analycont(LibrpaAnalyContMethod method, int n_pa
     if (method == LIBRPA_ANACON_AAA)
     {
         auto fit = std::make_unique<AnalyContAAA>(n_params, xs, data, aaa_tolerance);
-        static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-        if (!fit->reached_tolerance() && global::ofs_myid.is_open()
-            && !warned.test_and_set(std::memory_order_relaxed))
+        static std::atomic<bool> warned{false};
+        if (!fit->reached_tolerance() && !warned.load(std::memory_order_acquire))
         {
-            double scale = 0.0;
-            for (const auto &value : fit->get_source_data())
-                scale = std::max(scale, std::abs(value));
-            if (scale == 0.0) scale = 1.0;
-            global::ofs_myid << "Warning! AAA source tolerance unmet (first fit reported in this process); "
-                            << "max relative residual = " << fit->get_max_source_error() / scale
-                            << ", relative tolerance = " << aaa_tolerance
-                            << ", max absolute residual = " << fit->get_max_source_error()
-                            << ". Further AAA tolerance warnings in this process are suppressed."
-                            << std::endl;
+            static std::mutex warning_mutex;
+            std::lock_guard<std::mutex> lock(warning_mutex);
+            if (!warned.load(std::memory_order_relaxed) && global::ofs_myid.is_open())
+            {
+                double scale = 0.0;
+                for (const auto &value : fit->get_source_data())
+                    scale = std::max(scale, std::abs(value));
+                if (scale == 0.0) scale = 1.0;
+                global::ofs_myid
+                    << "Warning! AAA source tolerance unmet (first fit reported in this process); "
+                    << "max relative residual = " << fit->get_max_source_error() / scale
+                    << ", relative tolerance = " << aaa_tolerance
+                    << ", max absolute residual = " << fit->get_max_source_error()
+                    << ". Further AAA tolerance warnings in this process are suppressed."
+                    << std::endl;
+                warned.store(true, std::memory_order_release);
+            }
         }
         return fit;
     }

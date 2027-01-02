@@ -63,7 +63,13 @@ typedef struct
      */
     LibrpaParallelRouting parallel_routing;
 
-    //! Threshold for real-space Coulomb matrices.
+    //! Input screening threshold for reciprocal-space atom-pair Coulomb blocks V(q).
+    //! @par Details
+    //! Applied by the driver and atom-pair Coulomb input functions before any
+    //! Fourier transform: a block at a given q-point is discarded when every
+    //! entry has complex modulus strictly below `vq_threshold`, and equality is
+    //! retained. This is distinct from `libri_exx_threshold_V`, which screens
+    //! real-space Coulomb matrices inside LibRI EXX.
     //! @par Default
     //! 0.0
     double vq_threshold;

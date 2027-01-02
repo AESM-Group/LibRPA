@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <complex>
 #include <vector>
 #include <map>
 #include <utility>
@@ -14,12 +15,49 @@
 #include "pbc.h"
 #include "symmetry_context.h"
 #include "symmetry_spin_kernel.h"
+#include "thermal_occupation.h"
 #include "../math/matrix.h"
 #include "../math/complexmatrix.h"
 #include "../math/vector3_order.h"
 
 namespace librpa_int {
 
+//! Opt-in real-space tetrahedron transform for the finite-temperature metal path.
+bool tetrahedron_full_gw_requested();
+
+//! Opt-in source-G tetrahedron transform used by the isolated consistency control.
+bool tetrahedron_source_g_requested();
+
+//! Image multiplicity for the opt-in unfolded real-space tetrahedron path.
+Vector3_Order<int> tetrahedron_unfolded_image_factors();
+
+//! Return normalized Fourier weights for a piecewise-linear tetrahedron transform.
+//!
+//! The entries are ordered like kfrac_list and already include the BZ integration
+//! weight and exp(-i 2 pi k.R).  At R=(0,0,0) they sum to one.
+std::vector<std::complex<double>> build_tetrahedron_fourier_weights(
+    const std::vector<Vector3_Order<double>>& kfrac_list, const Vector3_Order<int>& R);
+
+//! Map the BvK real-space coefficients back to a continuous interpolant coefficient.
+//! The returned entries correspond to bvk_R and retain the full mesh twist.
+std::vector<std::complex<double>> build_tetrahedron_unfolded_coefficients(
+    const std::vector<Vector3_Order<double>>& kfrac_list,
+    const std::vector<Vector3_Order<int>>& bvk_R, const Vector3_Order<int>& X);
+
+//! Expanded real-space tile used before the four LRI contraction sectors are folded.
+struct TetrahedronUnfoldedGrid
+{
+    Vector3_Order<int> period;
+    std::vector<Vector3_Order<int>> Rlist;
+};
+
+//! Construct an odd-image real-space tile around the original centered BvK cell.
+TetrahedronUnfoldedGrid build_tetrahedron_unfolded_grid(
+    const Vector3_Order<int>& bvk_period, const Vector3_Order<int>& image_factors);
+
+//! Fold an unfolded lattice translation into the centered original BvK representative.
+Vector3_Order<int> fold_tetrahedron_unfolded_translation(
+    const Vector3_Order<int>& translation, const Vector3_Order<int>& bvk_period);
 //! For G^0(tau) = -<T_tau c(tau) c^dagger(0)>, a state of occupation f
 //! contributes -w_k (1-f) for tau > 0 and w_k f for tau < 0.
 //! occ_weight is w_k f per spin. At tau = 0 we take the limit from below
@@ -56,13 +94,19 @@ private:
 
     //! eigenvalues, (n_spins, n_kpoints, n_states)
     std::vector<matrix> eskb;
-    //! occupation weight, scaled by n_kpoints. (n_spins, n_kpoints, n_states)
+    //! Occupation multiplied by the normalized active k-point weight.
+    //! For a uniform full grid this is occupation / n_kpoints.
+    //! (n_spins, n_kpoints, n_states)
     std::vector<matrix> wg;
+    //! Raw per-state occupations before normalized k-point weights are applied.
+    std::vector<matrix> wg_unweighted;
     //! eigenvector, (n_spins, n_spinor, n_kpoints_local, n_states_local, n_aos_local)
     // TODO: parallelize
     std::map<int, std::map<int, std::map<int, ComplexMatrix>>> wfc;
     //! Fermi energy
     double efermi;
+    //! Explicit finite-temperature occupation model. Disabled by default.
+    FermiDiracReference fermi_dirac_reference;
     void resize(int ns, int nk, int nb, int nao, int n_spinor, int st_ib, int nb_local, int st_iao, int nao_local);
 
 public:
@@ -78,8 +122,10 @@ public:
           i_state_start(-1),
           eskb(),
           wg(),
+          wg_unweighted(),
           wfc(),
-          efermi(0) {};
+          efermi(0),
+          fermi_dirac_reference() {};
     MeanField(int ns, int nk, int nb, int nao, int n_spinor = 1);
     MeanField(int ns, int nk, int nb, int nao, int n_spinor, int st_ib, int nb_local, int st_iao, int nao_local);
     MeanField(int ns, int nk, int nb, int nao, int st_ib, int nb_local, int st_iao, int nao_local)  // backward compability
@@ -102,10 +148,18 @@ public:
     inline int get_n_spinor() const { return n_spinor; }
     inline double& get_efermi() { return efermi; }
     inline const double& get_efermi() const { return efermi; }
+    inline const FermiDiracReference& get_fermi_dirac_reference() const
+    {
+        return fermi_dirac_reference;
+    }
+    void set_fermi_dirac_reference(const FermiDiracReference& reference);
+    void clear_fermi_dirac_reference();
+    void apply_kpoint_weights(const std::vector<double>& kpoint_weights);
     std::vector<matrix>& get_eigenvals() { return eskb; }
     const std::vector<matrix>& get_eigenvals() const { return eskb; }
     std::vector<matrix>& get_weight() { return wg; }
     const std::vector<matrix>& get_weight() const { return wg; }
+    std::vector<matrix>& get_unweighted_weight() { return wg_unweighted; }
     std::map<int, std::map<int, std::map<int, ComplexMatrix>>>& get_eigenvectors() { return wfc; }
     const std::map<int, std::map<int, std::map<int, ComplexMatrix>>>& get_eigenvectors() const { return wfc; }
     ComplexMatrix* find_wfc(int ispin, int ispinor, int ikpt) noexcept;
@@ -132,6 +186,12 @@ public:
     ComplexMatrix get_dmat_cplx(int ispin, int ispinor_bra, int ispinor_ket, int ikpt) const;
 
     // Density matrix and green's function calculation, serial version
+    //! Signed imaginary-time Green-function band weight, including the k-point
+    //! weight and the time-ordered branch sign of gf_imagtime_weight. Covers
+    //! both zero-temperature occupations and a finite-temperature Fermi-Dirac
+    //! reference. Callers must not apply an additional tau branch sign.
+    double green_spectral_amplitude(int ispin, int ikpt, int iband,
+                                    double tau, double kpoint_weight) const;
     ComplexMatrix get_dmat_cplx_R(int ispin, int ispinor_bra, int ispinor_ket,
                                   const std::vector<Vector3_Order<double>>& kfrac_list,
                                   const Vector3_Order<int>& R) const;
@@ -178,6 +238,17 @@ ComplexMatrix get_symmetry_restored_dmat_cplx_R(
     const symmetry_kstar_member_kfrac_targets_t* member_kfrac_targets = nullptr,
     const symmetry_kstar_representative_indices_t* representative_k_indices = nullptr);
 
+std::map<Vector3_Order<int>, ComplexMatrix> get_symmetry_restored_dmat_cplx_Rs(
+    const SymmetryContext& ctx,
+    const std::vector<SpeciesBasisLayout>& wfc_layouts,
+    const MeanField& mf,
+    int ispin, int ispinor_bra, int ispinor_ket,
+    const std::vector<Vector3_Order<double>>& kfrac_list,
+    const std::vector<Vector3_Order<int>>& Rs,
+    const std::map<atom_t, size_t>& atom_nw,
+    const symmetry_kstar_member_kfrac_targets_t* member_kfrac_targets = nullptr,
+    const symmetry_kstar_representative_indices_t* representative_k_indices = nullptr);
+
 /*!
  * @brief Four-channel spinor variant of get_symmetry_restored_dmat_cplx_R.
  *
@@ -203,6 +274,13 @@ SpinorBlocks4<ComplexMatrix> get_symmetry_restored_dmat_cplx_R_spinor(
     const SymmetryContext& ctx, const std::vector<SpeciesBasisLayout>& wfc_layouts,
     const MeanField& mf, int ispin, const std::vector<Vector3_Order<double>>& kfrac_list,
     const Vector3_Order<int>& R, const std::map<atom_t, size_t>& atom_nw,
+    const symmetry_kstar_member_kfrac_targets_t* member_kfrac_targets = nullptr,
+    const symmetry_kstar_representative_indices_t* representative_k_indices = nullptr);
+
+std::map<Vector3_Order<int>, SpinorBlocks4<ComplexMatrix>> get_symmetry_restored_dmat_cplx_Rs_spinor(
+    const SymmetryContext& ctx, const std::vector<SpeciesBasisLayout>& wfc_layouts,
+    const MeanField& mf, int ispin, const std::vector<Vector3_Order<double>>& kfrac_list,
+    const std::vector<Vector3_Order<int>>& Rs, const std::map<atom_t, size_t>& atom_nw,
     const symmetry_kstar_member_kfrac_targets_t* member_kfrac_targets = nullptr,
     const symmetry_kstar_representative_indices_t* representative_k_indices = nullptr);
 
