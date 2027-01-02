@@ -3254,48 +3254,42 @@ void Chi0::free_chi0_q(const double freq, const Vector3_Order<double> q)
     ap_n_map<ComplexMatrix>().swap(chi0_for_free);
 }
 
-static bool nearly_same_qpoint(const Vector3_Order<double> &lhs,
-                               const Vector3_Order<double> &rhs,
-                               const double tol = 1e-5)
+static std::pair<const ComplexMatrix *, Vector3_Order<int>> resolve_sinvS_for_qpoint(
+    const map<Vector3_Order<double>, ComplexMatrix> &sinvS,
+    const PeriodicBoundaryData &pbc,
+    const Vector3_Order<double> &q)
 {
-    const auto same_component = [tol](const double lhs_component,
-                                      const double rhs_component) {
-        return std::abs((lhs_component - rhs_component) -
-                        std::round(lhs_component - rhs_component)) < tol;
-    };
-    return same_component(lhs.x, rhs.x) && same_component(lhs.y, rhs.y) &&
-           same_component(lhs.z, rhs.z);
-}
-
-template <typename QMap>
-static typename QMap::iterator find_matching_qpoint(QMap &q_map,
-                                                    const Vector3_Order<double> &q_target)
-{
-    const auto exact_iter = q_map.find(q_target);
-    if (exact_iter != q_map.end())
+    const auto exact_iter = sinvS.find(q);
+    if (exact_iter != sinvS.end())
     {
-        return exact_iter;
+        return {&exact_iter->second, Vector3_Order<int>{0, 0, 0}};
     }
 
-    return std::find_if(q_map.begin(), q_map.end(), [&q_target](const auto &entry) {
-        return nearly_same_qpoint(entry.first, q_target);
-    });
-}
-
-template <typename QMap>
-static typename QMap::const_iterator find_matching_qpoint(
-    const QMap &q_map,
-    const Vector3_Order<double> &q_target)
-{
-    const auto exact_iter = q_map.find(q_target);
-    if (exact_iter != q_map.end())
+    const Vector3_Order<double> q_frac{pbc.latvec * q};
+    auto match = sinvS.end();
+    Vector3_Order<int> shift{0, 0, 0};
+    for (auto it = sinvS.begin(); it != sinvS.end(); ++it)
     {
-        return exact_iter;
+        const Vector3_Order<double> stored_frac{pbc.latvec * it->first};
+        if (same_fractional_kpoint(stored_frac, q_frac, 1e-8))
+        {
+            if (match != sinvS.end())
+            {
+                throw LIBRPA_RUNTIME_ERROR(
+                    "Cannot unfold Wc: ambiguous shrink sinvS entries for equivalent q point");
+            }
+            match = it;
+            shift = Vector3_Order<int>{
+                static_cast<int>(std::llround(q_frac.x - stored_frac.x)),
+                static_cast<int>(std::llround(q_frac.y - stored_frac.y)),
+                static_cast<int>(std::llround(q_frac.z - stored_frac.z))};
+        }
     }
-
-    return std::find_if(q_map.begin(), q_map.end(), [&q_target](const auto &entry) {
-        return nearly_same_qpoint(entry.first, q_target);
-    });
+    if (match == sinvS.end())
+    {
+        throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing shrink sinvS for q point");
+    }
+    return {&match->second, shift};
 }
 
 void Chi0::unfold_abfs_Wc(
@@ -3376,12 +3370,40 @@ void Chi0::unfold_abfs_Wc_q(
     {
         const auto &q = qlist[iq];
         std::array<double, 3> qa = {q.x, q.y, q.z};
-        const auto sinv_iter = find_matching_qpoint(sinvS, q);
-        if (sinv_iter == sinvS.end())
+        const auto [u_ptr, sinv_shift] = resolve_sinvS_for_qpoint(sinvS, this->pbc, q);
+        const auto &U = *u_ptr;
+        if (U.nr != all_mu_s || U.nc != all_mu)
         {
-            throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing shrink sinvS for q point");
+            throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: shrink sinvS dimensions do not match descriptors");
         }
-        const auto &U = sinv_iter->second;
+        std::vector<complex<double>> atom_gauge_phases(static_cast<std::size_t>(natom), {1.0, 0.0});
+        const bool need_gauge =
+            !(sinv_shift == Vector3_Order<int>{0, 0, 0}) &&
+            is_basis_bloch_convention_set(this->symmetry_context.basis_convention) &&
+            this->symmetry_context.basis_convention.bloch_ratom != 0;
+        if (need_gauge)
+        {
+            for (int atom = 0; atom < natom; ++atom)
+            {
+                const auto coord_it =
+                    this->symmetry_context.input_coord_frac.find(static_cast<atom_t>(atom));
+                if (coord_it == this->symmetry_context.input_coord_frac.end())
+                {
+                    throw LIBRPA_RUNTIME_ERROR(
+                        "Cannot unfold Wc: missing atomic coordinates for reciprocal-gauge phase");
+                }
+                const auto &tau = coord_it->second;
+                const double phase_arg =
+                    -TWO_PI *
+                    static_cast<double>(this->symmetry_context.basis_convention.bloch_phase) *
+                    static_cast<double>(this->symmetry_context.basis_convention.bloch_ratom) *
+                    (static_cast<double>(sinv_shift.x) * tau[0] +
+                     static_cast<double>(sinv_shift.y) * tau[1] +
+                     static_cast<double>(sinv_shift.z) * tau[2]);
+                atom_gauge_phases[static_cast<std::size_t>(atom)] =
+                    complex<double>(std::cos(phase_arg), std::sin(phase_arg));
+            }
+        }
 
         profiler.start("unfold_prepare_Wc_2d", "Prepare Wc 2D block for unfold");
         Wc_block.zero_out();
@@ -3393,31 +3415,53 @@ void Chi0::unfold_abfs_Wc_q(
                                    RI::Tensor<complex<double>>>>
                 wc_libri;
             atom_mapping<ComplexMatrix>::pair_t_old Wc_IJ;
+            std::string shape_error;
             for (const auto &IJqc : Wc_q)
             {
                 const auto &atom_i = IJqc.first;
+                const int expected_nr = as_int(atbasis_abf[atom_i]);
                 for (const auto &Jqc : IJqc.second)
                 {
                     const auto &atom_j = Jqc.first;
-                    if (!Wc_IJ[atom_i].count(atom_j))
+                    const int expected_nc = as_int(atbasis_abf[atom_j]);
+                    auto &dst = Wc_IJ[atom_i][atom_j];
+                    if (dst.size == 0)
                     {
-                        Wc_IJ[atom_i][atom_j].create(atbasis_abf[atom_i], atbasis_abf[atom_j]);
+                        dst.create(expected_nr, expected_nc);
                     }
-                    for (const auto &qc : Jqc.second)
+                    const auto q_iter = Jqc.second.find(q);
+                    if (q_iter == Jqc.second.end()) continue;
+                    const auto &c = q_iter->second;
+                    if (c.nr() != expected_nr || c.nc() != expected_nc)
                     {
-                        if (nearly_same_qpoint(qc.first, q))
+                        if (shape_error.empty())
                         {
-                            const auto &c = qc.second;
-                            for (int ir = 0; ir < c.nr(); ir++)
-                            {
-                                for (int ic = 0; ic < c.nc(); ic++)
-                                {
-                                    Wc_IJ[atom_i][atom_j](ir, ic) = c(ir, ic);
-                                }
-                            }
+                            shape_error =
+                                "Cannot unfold Wc: compressed block dimensions mismatch for atom pair (" +
+                                std::to_string(atom_i) + "," + std::to_string(atom_j) + ")";
+                        }
+                        continue;
+                    }
+                    for (int ir = 0; ir < expected_nr; ir++)
+                    {
+                        for (int ic = 0; ic < expected_nc; ic++)
+                        {
+                            dst(ir, ic) = c(ir, ic);
                         }
                     }
                 }
+            }
+            int local_bad = shape_error.empty() ? 0 : 1;
+            int any_bad = 0;
+            comm_h.allreduce(&local_bad, &any_bad, 1, MPI_SUM);
+            if (any_bad != 0)
+            {
+                profiler.stop("unfold_prepare_Wc_2d");
+                const std::string msg =
+                    shape_error.empty()
+                        ? "Cannot unfold Wc: compressed block dimensions mismatch on another rank"
+                        : shape_error;
+                throw LIBRPA_RUNTIME_ERROR(msg);
             }
 
             for (const auto &M_Nchi : Wc_IJ)
@@ -3441,7 +3485,7 @@ void Chi0::unfold_abfs_Wc_q(
                 comm_h.comm, wc_libri, s0_s1.first, s0_s1.second);
             profiler.stop("unfold_prepare_Wc_2d_comm_map2");
             profiler.start("unfold_prepare_Wc_2d_collect_block");
-            collect_block_from_ALL_IJ_Tensor(Wc_block, desc_nabf_nabf_ss,
+            collect_block_from_ALL_IJ_Tensor_sparse_zero_missing(Wc_block, desc_nabf_nabf_ss,
                                              atbasis_abf, qa, true, CONE, IJq_wc,
                                              MAJOR::ROW);
             profiler.stop("unfold_prepare_Wc_2d_collect_block");
@@ -3452,11 +3496,25 @@ void Chi0::unfold_abfs_Wc_q(
         {
             const int ilo = desc_nabf_nabf_sl.indx_g2l_r(ir);
             if (ilo < 0) continue;
+            int atom_r = 0, loc_r = 0;
+            if (need_gauge) this->atbasis_abf.get_local_index(ir, atom_r, loc_r);
+            const auto phase_r = atom_gauge_phases[static_cast<std::size_t>(atom_r)];
             for (int ic = 0; ic < U.nc; ic++)
             {
                 const int jlo = desc_nabf_nabf_sl.indx_g2l_c(ic);
                 if (jlo < 0) continue;
-                u_block(ilo, jlo) = U(ir, ic);
+                if (need_gauge)
+                {
+                    int atom_c = 0, loc_c = 0;
+                    abf_unfold.get_local_index(ic, atom_c, loc_c);
+                    u_block(ilo, jlo) =
+                        phase_r * std::conj(atom_gauge_phases[static_cast<std::size_t>(atom_c)]) *
+                        U(ir, ic);
+                }
+                else
+                {
+                    u_block(ilo, jlo) = U(ir, ic);
+                }
             }
         }
 
@@ -3510,32 +3568,30 @@ void Chi0::unfold_abfs_Wc_q(
             for (auto &Jqc : IJqc.second)
             {
                 const auto atom_j = Jqc.first;
-                for (auto &qc : Jqc.second)
+                const auto q_iter = Jqc.second.find(q);
+                if (q_iter == Jqc.second.end()) continue;
+                const auto I_iter = IJq_chi.find(atom_i);
+                if (I_iter == IJq_chi.end())
                 {
-                    if (!nearly_same_qpoint(qc.first, q)) continue;
-                    const auto I_iter = IJq_chi.find(atom_i);
-                    if (I_iter == IJq_chi.end())
-                    {
-                        throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing output atom block");
-                    }
-                    const auto block_iter = I_iter->second.find({atom_j, qa});
-                    if (block_iter == I_iter->second.end())
-                    {
-                        throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing output atom-pair block");
-                    }
-
-                    Matz matz_Wc(abf_unfold[atom_i], abf_unfold[atom_j]);
-                    const int nr = as_int(abf_unfold[atom_i]);
-                    const int nc = as_int(abf_unfold[atom_j]);
-                    for (int ir = 0; ir < nr; ir++)
-                    {
-                        for (int ic = 0; ic < nc; ic++)
-                        {
-                            matz_Wc(ir, ic) = block_iter->second(ir, ic);
-                        }
-                    }
-                    qc.second = matz_Wc.copy();
+                    throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing output atom block");
                 }
+                const auto block_iter = I_iter->second.find({atom_j, qa});
+                if (block_iter == I_iter->second.end())
+                {
+                    throw LIBRPA_RUNTIME_ERROR("Cannot unfold Wc: missing output atom-pair block");
+                }
+
+                Matz matz_Wc(abf_unfold[atom_i], abf_unfold[atom_j]);
+                const int nr = as_int(abf_unfold[atom_i]);
+                const int nc = as_int(abf_unfold[atom_j]);
+                for (int ir = 0; ir < nr; ir++)
+                {
+                    for (int ic = 0; ic < nc; ic++)
+                    {
+                        matz_Wc(ir, ic) = block_iter->second(ir, ic);
+                    }
+                }
+                q_iter->second = matz_Wc.copy();
             }
         }
     }

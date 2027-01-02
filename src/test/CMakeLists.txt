@@ -101,6 +101,7 @@ foreach(target
     test_symmetry_context
     test_si_density_symmetry
     test_task_helper
+    test_thermal_occupation
     test_arbitrary_float
     test_geometry
     test_lebedev_laikov
